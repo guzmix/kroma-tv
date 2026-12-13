@@ -564,4 +564,71 @@ http://provider.test/series/u/p/9002.mkv
       skip: !Platform.isWindows,
     );
   });
+
+  group('Playback stop on section switch & desktop volume stepping', () {
+    test('stops active Live TV when switching to Movies or Series tabs', () {
+      expect(
+        KromaController.shouldStopLiveForSection(
+          AppSection.movies,
+          hasPlayingChannel: true,
+        ),
+        isTrue,
+      );
+      expect(
+        KromaController.shouldStopLiveForSection(
+          AppSection.series,
+          hasPlayingChannel: true,
+        ),
+        isTrue,
+      );
+      expect(
+        KromaController.shouldStopLiveForSection(
+          AppSection.live,
+          hasPlayingChannel: true,
+        ),
+        isFalse,
+      );
+      expect(
+        KromaController.shouldStopLiveForSection(
+          AppSection.movies,
+          hasPlayingChannel: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('computes clamped volume and mute transitions cleanly', () {
+      final down = KromaController.computeNextVolume(
+        currentVolume: 100,
+        isMuted: false,
+        delta: -5,
+      );
+      expect(down.volume, 95);
+      expect(down.isMuted, isFalse);
+
+      final muted = KromaController.computeNextVolume(
+        currentVolume: 5,
+        isMuted: false,
+        delta: -5,
+      );
+      expect(muted.volume, 0);
+      expect(muted.isMuted, isTrue);
+
+      final unmuted = KromaController.computeNextVolume(
+        currentVolume: 0,
+        isMuted: true,
+        delta: 5,
+      );
+      expect(unmuted.volume, 5);
+      expect(unmuted.isMuted, isFalse);
+
+      final capped = KromaController.computeNextVolume(
+        currentVolume: 98,
+        isMuted: false,
+        delta: 5,
+      );
+      expect(capped.volume, 100);
+      expect(capped.isMuted, isFalse);
+    });
+  });
 }

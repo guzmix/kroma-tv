@@ -20,6 +20,7 @@ import 'widgets/hero_preview_section.dart';
 import 'widgets/osd_channel_banner.dart';
 import 'widgets/quick_search_overlay.dart';
 import 'widgets/top_header_bar.dart';
+import 'widgets/volume_scroll_listener.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({super.key});
@@ -436,6 +437,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           SizedBox(height: 12),
                           _ShortcutLine('↑ / ↓', 'Zapping TV o controles VOD'),
                           _ShortcutLine('← / →', 'Volumen TV o ±10s en VOD'),
+                          _ShortcutLine('Rueda ratón', 'Subir o bajar volumen'),
                           _ShortcutLine('Enter', 'Mostrar controles'),
                           _ShortcutLine('Espacio', 'Pausar o reanudar'),
                           _ShortcutLine('M', 'Silenciar sonido'),
@@ -1047,9 +1049,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               focusNode: _videoSurfaceNode,
               autofocus: true,
               onKeyEvent: _handleVideoKeyEvent,
-              child: MouseRegion(
-                onHover: (_) => _kickOsdTimer(),
-                child: Stack(
+              child: VolumeScrollListener(
+                enabled: state.hasActivePlayback && !state.isSearchOpen,
+                onVolumeDelta: (delta) {
+                  ctrl.adjustVolume(delta);
+                  _kickOsdTimer();
+                },
+                child: MouseRegion(
+                  onHover: (_) => _kickOsdTimer(),
+                  child: Stack(
                 fit: StackFit.expand,
                 children: [
                   GestureDetector(
@@ -1182,6 +1190,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                 ],
+              ),
               ),
               ),
             ),

@@ -1002,6 +1002,12 @@ class KromaController extends Notifier<KromaAppState> {
 
   // ---- Top Section Switching (TV en directo | Películas | Series) ----
 
+  static bool shouldStopLiveForSection(
+    AppSection targetSection, {
+    required bool hasPlayingChannel,
+  }) =>
+      targetSection != AppSection.live && hasPlayingChannel;
+
   Future<void> setActiveSection(AppSection section) async {
     if (state.activeSection == section && state.isGuideOpen) {
       // Clicking active Movies or Series tab again returns to Cinematic Home if inside Explorer
@@ -1013,11 +1019,18 @@ class KromaController extends Notifier<KromaAppState> {
       return;
     }
     await _persistActiveVodResume();
+    final shouldStopLive = shouldStopLiveForSection(
+      section,
+      hasPlayingChannel: state.playingChannel != null,
+    );
     state = state.copyWith(
       activeSection: section,
       isGuideOpen: true,
       isSearchOpen: false,
     );
+    if (shouldStopLive) {
+      await stopLivePlayback();
+    }
     if (section == AppSection.movies) {
       await _refreshMoviesList();
     } else if (section == AppSection.series) {
@@ -1072,6 +1085,9 @@ class KromaController extends Notifier<KromaAppState> {
     String searchQuery = '',
     VodSortMode? sortMode,
   }) async {
+    if (state.playingChannel != null) {
+      await stopLivePlayback();
+    }
     final mode = sortMode ?? state.movieSortMode;
     final movies = await _repo.queryUnifiedMovies(
       playlistId: state.activePlaylistId,
@@ -1162,6 +1178,9 @@ class KromaController extends Notifier<KromaAppState> {
     String searchQuery = '',
     VodSortMode? sortMode,
   }) async {
+    if (state.playingChannel != null) {
+      await stopLivePlayback();
+    }
     final mode = sortMode ?? state.seriesSortMode;
     final series = await _repo.queryUnifiedSeries(
       playlistId: state.activePlaylistId,
@@ -2096,9 +2115,9 @@ class KromaController extends Notifier<KromaAppState> {
       _reconnectAttempts = 0;
     }
     _lastAutoSignature = '';
-    _streamLoadEpoch++;
+    final epoch = ++_streamLoadEpoch;
     if (isSoftwareFallback) {
-      _swFallbackTriedEpoch = _streamLoadEpoch;
+      _swFallbackTriedEpoch = epoch;
     }
     _pendingResumeVodId = null;
     _pendingResumeSec = 0;
@@ -2130,6 +2149,7 @@ class KromaController extends Notifier<KromaAppState> {
     );
 
     await _repo.markWatched(channel);
+    if (_streamLoadEpoch != epoch) return;
 
     final platform = player.platform;
     if (platform is NativePlayer) {
@@ -2147,8 +2167,10 @@ class KromaController extends Notifier<KromaAppState> {
         await platform.setProperty('sid', 'no');
       } catch (_) {}
     }
+    if (_streamLoadEpoch != epoch) return;
 
     await _applySilentAutoQuality();
+    if (_streamLoadEpoch != epoch) return;
 
     if (PlatformCapabilities.isAndroid) {
       try {
@@ -2159,6 +2181,7 @@ class KromaController extends Notifier<KromaAppState> {
         await Future<void>.delayed(const Duration(milliseconds: 60));
       }
     }
+    if (_streamLoadEpoch != epoch) return;
 
     final httpHeaders = <String, String>{
       'User-Agent': (channel.userAgent != null && channel.userAgent!.isNotEmpty)
@@ -2325,6 +2348,28 @@ class KromaController extends Notifier<KromaAppState> {
     );
   }
 
+  Future<void> stopLivePlayback({bool showFeedback = false}) async {
+    if (state.playingChannel == null) return;
+    _reconnectTimer?.cancel();
+    _codecFallbackTimer?.cancel();
+    _reconnectAttempts = 0;
+    _lastAutoSignature = '';
+    _streamLoadEpoch++;
+    state = state.copyWith(
+      clearPlayingChannel: true,
+      isPlaying: false,
+      isBuffering: false,
+      clearError: true,
+      streamMetrics: const StreamMetrics(),
+    );
+    if (showFeedback) {
+      showToast('Reproducción detenida');
+    }
+    try {
+      await player.stop();
+    } catch (_) {}
+  }
+
   Future<void> togglePlayPause() async {
     if (!state.hasActivePlayback) return;
     await player.playOrPause();
@@ -2333,17 +2378,32 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> toggleMute() async {
     final next = !state.isMuted;
-    await player.setVolume(next ? 0 : state.volume);
     state = state.copyWith(isMuted: next);
     showToast(next ? 'Silenciado' : 'Volumen ${state.volume.round()}%');
+    await player.setVolume(next ? 0 : state.volume);
+  }
+
+  static ({double volume, bool isMuted}) computeNextVolume({
+    required double currentVolume,
+    required bool isMuted,
+    required double delta,
+  }) {
+    final base = isMuted ? 0.0 : currentVolume;
+    final next = (base + delta).clamp(0.0, 100.0);
+    return (volume: next, isMuted: next <= 0.1);
   }
 
   Future<void> adjustVolume(double delta) async {
-    final base = state.isMuted ? 0.0 : state.volume;
-    final next = (base + delta).clamp(0.0, 100.0);
-    await player.setVolume(next);
-    state = state.copyWith(volume: next, isMuted: next <= 0.1);
-    showToast(next <= 0.1 ? 'Silenciado' : 'Volumen ${next.round()}%');
+    final resolved = computeNextVolume(
+      currentVolume: state.volume,
+      isMuted: state.isMuted,
+      delta: delta,
+    );
+    state = state.copyWith(volume: resolved.volume, isMuted: resolved.isMuted);
+    showToast(
+      resolved.isMuted ? 'Silenciado' : 'Volumen ${resolved.volume.round()}%',
+    );
+    await player.setVolume(resolved.volume);
   }
 
   Future<void> _applySilentAutoQuality() async {
