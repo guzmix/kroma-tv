@@ -529,6 +529,142 @@ class AppUpdateService {
     return 'Instalación automática no soportada en esta plataforma.';
   }
 
+  static String _psEscape(String value) => value.replaceAll("'", "''");
+
+  @visibleForTesting
+  static String buildWindowsUpdaterCmdWrapper({
+    String psScriptName = 'apply_kromatv_update.ps1',
+    String bootstrapLogName = 'update_bootstrap.log',
+  }) {
+    // Do NOT invoke `chcp 65001` inside a consoleless DETACHED_PROCESS cmd.exe:
+    // on Windows 10/11 chcp.com can emit a spurious ^C that terminates child PowerShell.
+    // Rely on Process.start(workingDirectory: workDir) with pure-ASCII relative filenames
+    // and a UTF-8 BOM on the .ps1 script for full Unicode path support.
+    return '@echo off\r\n'
+        '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" '
+        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden '
+        '-File "$psScriptName" < NUL >> "$bootstrapLogName" 2>&1\r\n';
+  }
+
+  @visibleForTesting
+  static String buildWindowsUpdaterPowerShellScript({
+    required int targetPid,
+    required String zipPath,
+    required String extractDir,
+    required String installDir,
+    required String exePath,
+    required String logPath,
+    bool launchAfterUpdate = true,
+  }) {
+    final exeName = p.basename(exePath);
+    final escapedZip = _psEscape(zipPath);
+    final escapedExtract = _psEscape(extractDir);
+    final escapedInstall = _psEscape(installDir);
+    final escapedExe = _psEscape(exePath);
+    final escapedExeName = _psEscape(exeName);
+    final escapedLog = _psEscape(logPath);
+
+    return '\uFEFF'
+        '''
+\$ErrorActionPreference = 'Stop'
+\$ProgressPreference = 'SilentlyContinue'
+\$logFile = '$escapedLog'
+\$installDir = '$escapedInstall'
+\$exePath = '$escapedExe'
+function Write-Log([string]\$msg) {
+  \$ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
+  \$line = "[\$ts] \$msg" + [Environment]::NewLine
+  for (\$try = 0; \$try -lt 6; \$try++) {
+    try {
+      [System.IO.File]::AppendAllText(\$logFile, \$line, [System.Text.Encoding]::UTF8)
+      return
+    } catch {
+      Start-Sleep -Milliseconds 60
+    }
+  }
+}
+try {
+  Write-Log 'Starting KromaTV Windows OTA update...'
+  \$targetPid = $targetPid
+  \$zipPath = '$escapedZip'
+  \$extractDir = '$escapedExtract'
+  \$exeName = '$escapedExeName'
+
+  for (\$i = 0; \$i -lt 100; \$i++) {
+    if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 300
+  }
+
+  \$exeBaseName = [System.IO.Path]::GetFileNameWithoutExtension(\$exeName)
+  for (\$i = 0; \$i -lt 30; \$i++) {
+    \$sameExe = @(Get-Process -Name \$exeBaseName -ErrorAction SilentlyContinue | Where-Object {
+      try { \$_.MainModule.FileName -ieq \$exePath } catch { \$false }
+    })
+    if (\$sameExe.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 300
+  }
+
+  Start-Sleep -Milliseconds 700
+
+  Write-Log "Extracting \$zipPath to \$extractDir"
+  if (Test-Path -LiteralPath \$extractDir) {
+    Remove-Item -LiteralPath \$extractDir -Recurse -Force
+  }
+  New-Item -ItemType Directory -Path \$extractDir -Force | Out-Null
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory(\$zipPath, \$extractDir)
+
+  \$exeMatch = Get-ChildItem -LiteralPath \$extractDir -Filter \$exeName -Recurse -File | Select-Object -First 1
+  if (-not \$exeMatch) {
+    throw "Extracted archive does not contain \$exeName"
+  }
+  \$srcDir = \$exeMatch.Directory.FullName.TrimEnd('\\')
+  \$destDir = \$installDir.TrimEnd('\\')
+  Write-Log "Resolved payload directory: \$srcDir -> \$destDir"
+
+  \$robocopyExe = Join-Path \$env:SystemRoot 'System32\\robocopy.exe'
+  if (Test-Path -LiteralPath \$robocopyExe) {
+    & \$robocopyExe \$srcDir \$destDir /E /IS /IT /R:20 /W:1 /NP /NFL /NDL | Out-Null
+    \$rc = \$LASTEXITCODE
+    Write-Log "Robocopy finished with exit code \$rc"
+    if (\$rc -ge 8) {
+      throw "Robocopy failed with exit code \$rc"
+    }
+  } else {
+    Copy-Item -Path (Join-Path \$srcDir '*') -Destination \$destDir -Recurse -Force
+    Write-Log 'Copy-Item fallback completed'
+  }
+
+  Remove-Item -LiteralPath \$extractDir -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath \$zipPath -Force -ErrorAction SilentlyContinue
+  Write-Log 'Update applied successfully.'
+} catch {
+  Write-Log "UPDATE FAILED: \$(\$_.Exception.Message)"
+} finally {
+  if (${launchAfterUpdate ? r'$true' : r'$false'} -and (Test-Path -LiteralPath \$exePath)) {
+    Write-Log "Launching \$exePath"
+    Start-Process -FilePath \$exePath -WorkingDirectory \$installDir
+  }
+}
+''';
+  }
+
+  @visibleForTesting
+  static Future<Process> launchWindowsUpdaterCmd({
+    required String workDir,
+    String cmdFileName = 'apply_kromatv_update.cmd',
+  }) {
+    // Launch via cmd.exe /d /c + < NUL redirection inside the .cmd wrapper so
+    // PowerShell 5.1 ConsoleHost gets valid stdio handles under DETACHED_PROCESS
+    // (launching powershell.exe directly with ProcessStartMode.detached crashes on startup).
+    return Process.start(
+      'cmd.exe',
+      ['/d', '/c', cmdFileName],
+      workingDirectory: workDir,
+      mode: ProcessStartMode.detached,
+    );
+  }
+
   Future<String?> _applyWindowsZipUpdate(File zipFile) async {
     final exePath = Platform.resolvedExecutable;
     final installDir = File(exePath).parent.path;
@@ -539,44 +675,52 @@ class AppUpdateService {
       return 'Descargado en: ${zipFile.path}\n(Ejecutando en modo desarrollo; extráelo manualmente o usa la carpeta Release).';
     }
 
+    // Verify write permission on installDir before closing the app
+    try {
+      final probe = File(p.join(installDir, '.kroma_update_write_test.tmp'));
+      await probe.writeAsString('ok', flush: true);
+      await probe.delete();
+    } catch (_) {
+      return 'Sin permisos de escritura en $installDir.\n'
+          'Ejecuta KromaTV como administrador o extrae manualmente: ${zipFile.path}';
+    }
+
     final workDir = zipFile.parent.path;
     final extractDir = p.join(workDir, 'extracted');
-    final scriptFile = File(p.join(workDir, 'apply_kromatv_update.ps1'));
-    final exeName = p.basename(exePath);
+    const psName = 'apply_kromatv_update.ps1';
+    const cmdName = 'apply_kromatv_update.cmd';
+    const logName = 'update.log';
+    const bootstrapLogName = 'update_bootstrap.log';
 
-    String psEscape(String s) => s.replaceAll("'", "''");
+    final scriptFile = File(p.join(workDir, psName));
+    final cmdFile = File(p.join(workDir, cmdName));
+    final logFile = File(p.join(workDir, logName));
+    final bootstrapLogFile = File(p.join(workDir, bootstrapLogName));
 
-    final script = '''
-\$ErrorActionPreference = 'Stop'
-\$targetPid = $pid
-for (\$i = 0; \$i -lt 30; \$i++) {
-  if (-not (Get-Process -Id \$targetPid -ErrorAction SilentlyContinue)) { break }
-  Start-Sleep -Milliseconds 500
-}
-\$extractDir = '${psEscape(extractDir)}'
-if (Test-Path \$extractDir) { Remove-Item -Recurse -Force \$extractDir }
-Expand-Archive -Path '${psEscape(zipFile.path)}' -DestinationPath \$extractDir -Force
-\$srcDir = \$extractDir
-\$exeMatch = Get-ChildItem -Path \$extractDir -Filter '${psEscape(exeName)}' -Recurse | Select-Object -First 1
-if (\$exeMatch) { \$srcDir = \$exeMatch.Directory.FullName }
-Copy-Item -Path (Join-Path \$srcDir '*') -Destination '${psEscape(installDir)}' -Recurse -Force
-Start-Process -FilePath '${psEscape(exePath)}' -WorkingDirectory '${psEscape(installDir)}'
-''';
+    for (final oldLog in [logFile, bootstrapLogFile]) {
+      try {
+        if (await oldLog.exists()) await oldLog.delete();
+      } catch (_) {}
+    }
 
-    await scriptFile.writeAsString(script, flush: true);
-    await Process.start(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        scriptFile.path,
-      ],
-      mode: ProcessStartMode.detached,
+    final script = buildWindowsUpdaterPowerShellScript(
+      targetPid: pid,
+      zipPath: zipFile.path,
+      extractDir: extractDir,
+      installDir: installDir,
+      exePath: exePath,
+      logPath: logFile.path,
     );
+    final cmdWrapper = buildWindowsUpdaterCmdWrapper(
+      psScriptName: psName,
+      bootstrapLogName: bootstrapLogName,
+    );
+
+    await scriptFile.writeAsBytes(utf8.encode(script), flush: true);
+    await cmdFile.writeAsString(cmdWrapper, flush: true);
+
+    await launchWindowsUpdaterCmd(workDir: workDir, cmdFileName: cmdName);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
     exit(0);
   }
 }

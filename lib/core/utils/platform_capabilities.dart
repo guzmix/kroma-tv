@@ -37,11 +37,17 @@ class PlatformCapabilities {
   static String get androidVideoOutput =>
       androidDirectSurfaceMode ? 'mediacodec_embed' : 'gpu';
 
+  /// Resolves a safe Android `hwdec` policy matching the active video output.
+  /// - Default (`vo=gpu`): `auto-safe` (`mediacodec-copy` with silent SW fallback).
+  ///   Using zero-copy `mediacodec` on `vo=gpu` triggers `Could not open codec.` on Fire TV.
+  /// - Direct surface (`vo=mediacodec_embed`): zero-copy `mediacodec` with safe copy/SW fallback.
+  static String hwdecForAndroid({required bool directSurfaceMode}) =>
+      directSurfaceMode ? 'mediacodec,mediacodec-copy,auto-safe' : 'auto-safe';
+
   static String get hwdecValue {
     if (Platform.isWindows) return 'auto-copy';
-    // Zero-copy hardware MediaCodec straight to Android SurfaceTexture / SurfaceProducer.
     if (Platform.isAndroid) {
-      return androidDirectSurfaceMode ? 'mediacodec' : 'mediacodec,auto-safe';
+      return hwdecForAndroid(directSurfaceMode: androidDirectSurfaceMode);
     }
     return 'auto-copy';
   }

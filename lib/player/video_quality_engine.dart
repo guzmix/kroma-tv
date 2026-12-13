@@ -49,7 +49,6 @@ class VideoQualityEngine {
       await _safeSet(platform, 'gamut-mapping-mode', 'perceptual');
     } else {
       await _safeSet(platform, 'profile', 'fast');
-      await _safeSet(platform, 'gpu-dumb-mode', 'yes');
       await _safeSet(platform, 'scale', 'bilinear');
       await _safeSet(platform, 'cscale', 'bilinear');
       await _safeSet(platform, 'dscale', 'bilinear');
@@ -284,9 +283,6 @@ class VideoQualityEngine {
     if (resolved.preset == VideoQualityPreset.original ||
         !PlatformCapabilities.isDesktop) {
       await _safeSet(platform, 'glsl-shaders', '');
-      if (!PlatformCapabilities.isDesktop) {
-        await _safeSet(platform, 'gpu-dumb-mode', 'yes');
-      }
       await _safeSet(platform, 'deband', 'no');
       await _safeSet(platform, 'deinterlace', 'no');
       await _safeSet(platform, 'interpolation', 'no');

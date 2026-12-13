@@ -16,6 +16,7 @@ import 'package:kroma_tv/data/services/vod_taxonomy.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:kroma_tv/player/video_quality_engine.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   group('ChannelNameNormalizer', () {
@@ -333,6 +334,44 @@ http://provider.test/series/u/p/9002.mkv
     });
   });
 
+  group('Fire TV / Android codec policy & Live TV error classification', () {
+    test('uses safe mediacodec-copy default on vo=gpu and fallback list on direct surface', () {
+      expect(
+        PlatformCapabilities.hwdecForAndroid(directSurfaceMode: false),
+        'auto-safe',
+      );
+      expect(
+        PlatformCapabilities.hwdecForAndroid(directSurfaceMode: true),
+        'mediacodec,mediacodec-copy,auto-safe',
+      );
+    });
+
+    test('treats decoder/hwdec/mid-GOP warnings as transient and never triggers Live TV reconnect', () {
+      for (final msg in const [
+        'Could not open codec.',
+        'Failed to initialize hardware decoding for h264.',
+        'mediacodec: configure failed',
+        'Error while decoding frame!',
+        'Invalid data found when processing input',
+      ]) {
+        expect(KromaController.isTransientDecoderError(msg), isTrue, reason: msg);
+        expect(KromaController.isReconnectableStreamError(msg), isFalse, reason: msg);
+      }
+    });
+
+    test('identifies genuine network/stream drops as reconnectable', () {
+      for (final msg in const [
+        'Failed to open http://iptv.example/live/123.ts.',
+        'tcp: Connection to iptv.example failed: Connection timed out',
+        'HTTP error 503 Service Unavailable',
+        'End of file',
+      ]) {
+        expect(KromaController.isTransientDecoderError(msg), isFalse, reason: msg);
+        expect(KromaController.isReconnectableStreamError(msg), isTrue, reason: msg);
+      }
+    });
+  });
+
   group('AppUpdateService OTA version & asset resolution', () {
     test('compares semantic versions accurately including multi-digit & pre-releases', () {
       expect(AppUpdateService.compareVersions('v1.0.1', '1.0.0'), greaterThan(0));
@@ -384,5 +423,145 @@ http://provider.test/series/u/p/9002.mkv
       );
       expect(winAsset?['name'], 'KromaTV-v1.1.0-windows-x64.zip');
     });
+
+    test('builds UTF-8 BOM PowerShell updater and NUL-redirected cmd wrapper', () {
+      final cmd = AppUpdateService.buildWindowsUpdaterCmdWrapper();
+      expect(cmd, isNot(contains('chcp')));
+      expect(cmd, contains('< NUL'));
+      expect(cmd, contains('apply_kromatv_update.ps1'));
+
+      final ps = AppUpdateService.buildWindowsUpdaterPowerShellScript(
+        targetPid: 99999,
+        zipPath: r"C:\Temp\O'Brien\KromaTV-v1.1.2-windows-x64.zip",
+        extractDir: r"C:\Temp\O'Brien\extracted",
+        installDir: r'C:\Users\Adrián\KromaTV',
+        exePath: r'C:\Users\Adrián\KromaTV\kroma_tv.exe',
+        logPath: r"C:\Temp\O'Brien\update.log",
+      );
+      expect(ps.startsWith('\uFEFF'), isTrue);
+      expect(ps, contains("O''Brien"));
+      expect(ps, contains(r'C:\Users\Adrián\KromaTV'));
+      expect(ps, contains('ZipFile]::ExtractToDirectory'));
+      expect(ps, contains('robocopy.exe'));
+    });
+
+    test(
+      'Windows detached updater extracts zip and overwrites install dir end-to-end',
+      () async {
+        final tempRoot = await Directory.systemTemp.createTemp('kromatv_ota_test_');
+        try {
+          final workDir = Directory(p.join(tempRoot.path, 'work Adrián'));
+          final payloadDir = Directory(p.join(tempRoot.path, 'payload'));
+          final installDir = Directory(p.join(tempRoot.path, 'install Adrián'));
+          await Future.wait([
+            workDir.create(recursive: true),
+            Directory(p.join(payloadDir.path, 'data', 'flutter_assets'))
+                .create(recursive: true),
+            Directory(p.join(installDir.path, 'data', 'flutter_assets'))
+                .create(recursive: true),
+          ]);
+
+          // Old installed files + extra user file that must be preserved
+          final installedExe = File(p.join(installDir.path, 'kroma_tv.exe'));
+          final installedAppSo = File(p.join(installDir.path, 'data', 'app.so'));
+          final userExtraFile = File(p.join(installDir.path, 'custom_note.txt'));
+          await installedExe.writeAsString('OLD_EXE_1.1.0');
+          await installedAppSo.writeAsString('OLD_APP_SO_1.1.0');
+          await userExtraFile.writeAsString('KEEP_ME');
+
+          // New payload files to zip
+          await File(p.join(payloadDir.path, 'kroma_tv.exe'))
+              .writeAsString('NEW_EXE_1.1.2');
+          await File(p.join(payloadDir.path, 'data', 'app.so'))
+              .writeAsString('NEW_APP_SO_1.1.2');
+          await File(
+            p.join(payloadDir.path, 'data', 'flutter_assets', 'font.txt'),
+          ).writeAsString('NEW_FONT');
+
+          final zipPath = p.join(workDir.path, 'KromaTV-v1.1.2-windows-x64.zip');
+          final zipResult = await Process.run('powershell.exe', [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            'Add-Type -AssemblyName System.IO.Compression.FileSystem; '
+                "[System.IO.Compression.ZipFile]::CreateFromDirectory('${payloadDir.path}', '$zipPath')",
+          ]);
+          expect(zipResult.exitCode, 0, reason: '${zipResult.stderr}');
+
+          final logFile = File(p.join(workDir.path, 'update.log'));
+          final psFile = File(p.join(workDir.path, 'apply_kromatv_update.ps1'));
+          final cmdFile = File(p.join(workDir.path, 'apply_kromatv_update.cmd'));
+
+          final script = AppUpdateService.buildWindowsUpdaterPowerShellScript(
+            targetPid: 999999,
+            zipPath: zipPath,
+            extractDir: p.join(workDir.path, 'extracted'),
+            installDir: installDir.path,
+            exePath: installedExe.path,
+            logPath: logFile.path,
+            launchAfterUpdate: false,
+          );
+          await psFile.writeAsBytes(utf8.encode(script), flush: true);
+          await cmdFile.writeAsString(
+            AppUpdateService.buildWindowsUpdaterCmdWrapper(),
+            flush: true,
+          );
+
+          final bootFile = File(p.join(workDir.path, 'update_bootstrap.log'));
+          final proc = await AppUpdateService.launchWindowsUpdaterCmd(
+            workDir: workDir.path,
+          );
+
+          var succeeded = false;
+          for (var i = 0; i < 60; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 250));
+            if (await logFile.exists()) {
+              final text = await logFile.readAsString();
+              if (text.contains('Update applied successfully.')) {
+                succeeded = true;
+                break;
+              }
+              if (text.contains('UPDATE FAILED:')) {
+                fail('Updater script failed:\n$text');
+              }
+            }
+          }
+
+          if (!succeeded) {
+            final entries = await workDir.list().map((e) => e.path).toList();
+            final boot = await bootFile.exists()
+                ? await bootFile.readAsString()
+                : '<no bootstrap log>';
+            final ulog = await logFile.exists()
+                ? await logFile.readAsString()
+                : '<no update.log>';
+            fail(
+              'Updater did not succeed (pid=${proc.pid}, SystemRoot=${Platform.environment['SystemRoot']}, '
+              'ComSpec=${Platform.environment['ComSpec']})\n'
+              'workDir=$entries\nbootstrapLog=$boot\nupdateLog=$ulog',
+            );
+          }
+          expect(await installedExe.readAsString(), 'NEW_EXE_1.1.2');
+          expect(await installedAppSo.readAsString(), 'NEW_APP_SO_1.1.2');
+          expect(
+            await File(
+              p.join(installDir.path, 'data', 'flutter_assets', 'font.txt'),
+            ).readAsString(),
+            'NEW_FONT',
+          );
+          expect(await userExtraFile.readAsString(), 'KEEP_ME');
+          expect(await File(zipPath).exists(), isFalse);
+          expect(
+            await Directory(p.join(workDir.path, 'extracted')).exists(),
+            isFalse,
+          );
+        } finally {
+          try {
+            await tempRoot.delete(recursive: true);
+          } catch (_) {}
+        }
+      },
+      skip: !Platform.isWindows,
+    );
   });
 }

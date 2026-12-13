@@ -401,10 +401,12 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _metricsTimer;
   Timer? _epgRefreshTimer;
   Timer? _reconnectTimer;
+  Timer? _codecFallbackTimer;
   Timer? _resumeSaveTimer;
   Timer? _toastTimer;
 
   int _reconnectAttempts = 0;
+  int _swFallbackTriedEpoch = -1;
   String _lastAutoSignature = '';
   List<String> _activeShaders = const [];
   String _autoDecisionSummary = '';
@@ -423,6 +425,55 @@ class KromaController extends Notifier<KromaAppState> {
   // Reliable VOD resume seek fallback once libmpv reports valid duration
   int? _pendingResumeVodId;
   int _pendingResumeSec = 0;
+
+  /// Returns true when a libmpv error log is a transient/recoverable decoder
+  /// fallback or mid-GOP frame warning (e.g. hwdec falling back to swdec or
+  /// live MPEG-TS tuning before the first IDR keyframe) that must NOT trigger
+  /// Live TV reconnect loops or flash fatal banners while video recovers.
+  static bool isTransientDecoderError(String rawError) {
+    final e = rawError.toLowerCase();
+    return e.contains('could not open codec') ||
+        e.contains('hardware decoding') ||
+        e.contains('hwdec') ||
+        e.contains('mediacodec') ||
+        e.contains('error while decoding frame') ||
+        e.contains('error submitting packet to decoder') ||
+        e.contains('invalid data found when processing input') ||
+        e.contains('missing picture in access unit') ||
+        e.contains('non-existing pps') ||
+        (e.contains('sps') && e.contains('decode')) ||
+        e.contains('no frame') ||
+        e.contains('broken frame') ||
+        e.contains('corrupt');
+  }
+
+  /// Returns true when an error indicates a genuine unreachable/dropped stream
+  /// that merits automatic reconnection on Live TV.
+  static bool isReconnectableStreamError(String rawError) {
+    if (isTransientDecoderError(rawError)) return false;
+    final e = rawError.toLowerCase();
+    return e.contains('failed to open') ||
+        e.contains('tcp:') ||
+        e.contains('http') ||
+        e.contains('tls') ||
+        e.contains('ssl') ||
+        e.contains('connection') ||
+        e.contains('timed out') ||
+        e.contains('timeout') ||
+        e.contains('unreachable') ||
+        e.contains('refused') ||
+        e.contains('reset by peer') ||
+        e.contains('end of file') ||
+        e.contains('eof') ||
+        e.contains('403') ||
+        e.contains('404') ||
+        e.contains('500') ||
+        e.contains('502') ||
+        e.contains('503') ||
+        e.contains('504') ||
+        e.contains('network') ||
+        e.contains('io error');
+  }
 
   /// Picks the best Spanish (Spain / Castilian) audio track, strictly preferring
   /// explicit Spain/Castilian labels over neutral Spanish, and neutral Spanish
@@ -506,6 +557,10 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   Future<void> _boot() async {
+    try {
+      await videoController.platform.future
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
     await _qualityEngine.configurePlayerBaseline(player);
     final prefs = await SharedPreferences.getInstance();
     final savedPlId = prefs.getInt('kroma_active_playlist_id');
@@ -539,12 +594,24 @@ class KromaController extends Notifier<KromaAppState> {
     _subs.add(
       player.stream.playing.listen((playing) {
         if (playing) {
-          _reconnectAttempts = 0;
           _reconnectTimer?.cancel();
         } else if (!state.isGuideOpen && state.playingVod != null) {
           _persistActiveVodResume();
         }
-        state = state.copyWith(isPlaying: playing, clearError: playing);
+        state = state.copyWith(isPlaying: playing);
+      }),
+    );
+
+    _subs.add(
+      player.stream.videoParams.listen((params) {
+        if ((params.w ?? 0) > 0 && (params.h ?? 0) > 0) {
+          _reconnectAttempts = 0;
+          _reconnectTimer?.cancel();
+          _codecFallbackTimer?.cancel();
+          if (state.errorMessage != null) {
+            state = state.copyWith(clearError: true);
+          }
+        }
       }),
     );
 
@@ -561,6 +628,16 @@ class KromaController extends Notifier<KromaAppState> {
         if (state.playingVod != null &&
             (pos.inSeconds - state.playbackPosition.inSeconds).abs() >= 1) {
           state = state.copyWith(playbackPosition: pos);
+        }
+        if (pos >= const Duration(seconds: 2) &&
+            state.playingChannel != null &&
+            (_reconnectAttempts > 0 || state.errorMessage != null)) {
+          _reconnectAttempts = 0;
+          _reconnectTimer?.cancel();
+          _codecFallbackTimer?.cancel();
+          if (state.errorMessage != null) {
+            state = state.copyWith(clearError: true);
+          }
         }
       }),
     );
@@ -605,9 +682,18 @@ class KromaController extends Notifier<KromaAppState> {
 
     _subs.add(
       player.stream.error.listen((err) {
-        if (err.trim().isEmpty) return;
-        state = state.copyWith(errorMessage: err);
-        if (state.playingChannel != null) {
+        final msg = err.trim();
+        if (msg.isEmpty) return;
+
+        // Recoverable decoder fallback or mid-GOP MPEG-TS frame warning:
+        // do not flash fatal errors or enter a Live TV reconnect loop.
+        if (isTransientDecoderError(msg)) {
+          _handleTransientCodecError(msg);
+          return;
+        }
+
+        state = state.copyWith(errorMessage: msg);
+        if (state.playingChannel != null && isReconnectableStreamError(msg)) {
           _scheduleAutoReconnect();
         }
       }),
@@ -1334,11 +1420,17 @@ class KromaController extends Notifier<KromaAppState> {
     VodItem item, {
     bool startFromBeginning = false,
     List<VodItem>? seriesEpisodes,
+    bool isSoftwareFallback = false,
   }) async {
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
+    _codecFallbackTimer?.cancel();
     _lastAutoSignature = '';
     _streamLoadEpoch++;
+    if (isSoftwareFallback) {
+      _swFallbackTriedEpoch = _streamLoadEpoch;
+    }
+    final wasGuideOpen = state.isGuideOpen;
 
     final shouldResume = !startFromBeginning && item.hasResume;
     final resumeSec = shouldResume ? item.resumePositionSec : 0;
@@ -1369,6 +1461,10 @@ class KromaController extends Notifier<KromaAppState> {
           ? item.userAgent!
           : AppConstants.defaultUserAgent;
       try {
+        await platform.setProperty(
+          'hwdec',
+          isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
+        );
         await platform.setProperty('user-agent', ua);
         await platform.setProperty('referrer', item.referrer ?? '');
         await platform.setProperty(
@@ -1380,6 +1476,16 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _applySilentAutoQuality();
+
+    if (PlatformCapabilities.isAndroid) {
+      try {
+        await videoController.platform.future
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
+      if (wasGuideOpen && !state.isGuideOpen) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    }
 
     final httpHeaders = <String, String>{
       'User-Agent': (item.userAgent != null && item.userAgent!.isNotEmpty)
@@ -1980,14 +2086,23 @@ class KromaController extends Notifier<KromaAppState> {
     Channel channel, {
     bool keepGuideOpen = false,
     EpgProgram? selectedProgram,
+    bool isReconnect = false,
+    bool isSoftwareFallback = false,
   }) async {
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
-    _reconnectAttempts = 0;
+    _codecFallbackTimer?.cancel();
+    if (!isReconnect) {
+      _reconnectAttempts = 0;
+    }
     _lastAutoSignature = '';
     _streamLoadEpoch++;
+    if (isSoftwareFallback) {
+      _swFallbackTriedEpoch = _streamLoadEpoch;
+    }
     _pendingResumeVodId = null;
     _pendingResumeSec = 0;
+    final wasGuideOpen = state.isGuideOpen;
 
     final prog =
         selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
@@ -2022,6 +2137,10 @@ class KromaController extends Notifier<KromaAppState> {
           ? channel.userAgent!
           : AppConstants.defaultUserAgent;
       try {
+        await platform.setProperty(
+          'hwdec',
+          isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
+        );
         await platform.setProperty('user-agent', ua);
         await platform.setProperty('referrer', channel.referrer ?? '');
         await platform.setProperty('start', 'none');
@@ -2030,6 +2149,16 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _applySilentAutoQuality();
+
+    if (PlatformCapabilities.isAndroid) {
+      try {
+        await videoController.platform.future
+            .timeout(const Duration(seconds: 4));
+      } catch (_) {}
+      if (wasGuideOpen && !state.isGuideOpen) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    }
 
     final httpHeaders = <String, String>{
       'User-Agent': (channel.userAgent != null && channel.userAgent!.isNotEmpty)
@@ -2254,6 +2383,49 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  void _handleTransientCodecError(String rawError) {
+    final epoch = _streamLoadEpoch;
+    final currentVp = player.state.videoParams;
+    if ((currentVp.w ?? 0) > 0 && (currentVp.h ?? 0) > 0) {
+      // Video is already rendering (e.g. minor mid-GOP TS corruption) — ignore silently.
+      return;
+    }
+
+    if (_codecFallbackTimer?.isActive == true) return;
+
+    _codecFallbackTimer = Timer(const Duration(seconds: 3), () async {
+      if (_streamLoadEpoch != epoch || !state.hasActivePlayback) return;
+      final vp = player.state.videoParams;
+      if ((vp.w ?? 0) > 0 && (vp.h ?? 0) > 0) return;
+
+      // On Android / Fire TV, if hardware decode failed to produce any frame after 3s,
+      // automatically retry once with software decoding instead of looping forever.
+      if (PlatformCapabilities.isAndroid && _swFallbackTriedEpoch != epoch) {
+        showToast('Usando decodificación compatible (software)...');
+        final ch = state.playingChannel;
+        final vod = state.playingVod;
+        if (ch != null) {
+          await playChannel(
+            ch,
+            keepGuideOpen: state.isGuideOpen,
+            isSoftwareFallback: true,
+          );
+          return;
+        }
+        if (vod != null) {
+          await playVod(
+            vod,
+            seriesEpisodes: state.playingSeriesEpisodes,
+            isSoftwareFallback: true,
+          );
+          return;
+        }
+      }
+
+      state = state.copyWith(errorMessage: rawError);
+    });
+  }
+
   void _scheduleAutoReconnect() {
     final channel = state.playingChannel;
     if (channel == null || _reconnectAttempts >= 4) return;
@@ -2263,7 +2435,11 @@ class KromaController extends Notifier<KromaAppState> {
     showToast('Reconectando señal en ${delaySec}s...');
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
       if (state.playingChannel?.id == channel.id) {
-        playChannel(channel, keepGuideOpen: state.isGuideOpen);
+        playChannel(
+          channel,
+          keepGuideOpen: state.isGuideOpen,
+          isReconnect: true,
+        );
       }
     });
   }
@@ -2287,6 +2463,7 @@ class KromaController extends Notifier<KromaAppState> {
     _metricsTimer?.cancel();
     _epgRefreshTimer?.cancel();
     _reconnectTimer?.cancel();
+    _codecFallbackTimer?.cancel();
     _resumeSaveTimer?.cancel();
     _toastTimer?.cancel();
     for (final s in _subs) {
