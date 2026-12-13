@@ -284,7 +284,27 @@ class AppUpdateService {
     }
 
     try {
-      final resp = await http
+      // 1. Prefer CDN-served latest.json (zero GitHub API rate limits, works behind WARP/VPN/CGNAT)
+      http.Response? resp;
+      try {
+        final cdnResp = await http
+            .get(
+              Uri.parse(AppConstants.githubLatestManifestUrl),
+              headers: {
+                'Accept': 'application/json',
+                'User-Agent': '${AppConstants.appName}/$currentVersion',
+              },
+            )
+            .timeout(const Duration(seconds: 12));
+        if (cdnResp.statusCode == 200) {
+          resp = cdnResp;
+        }
+      } catch (_) {
+        // Fall through to GitHub REST API
+      }
+
+      // 2. Fallback to GitHub Releases REST API (for releases without latest.json)
+      resp ??= await http
           .get(
             Uri.parse(AppConstants.githubReleasesApiUrl),
             headers: {

@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Java 21
         uses: actions/setup-java@v4
@@ -71,14 +71,14 @@ jobs:
           KROMA_KEY_ALIAS: ${{ secrets.KROMA_KEY_ALIAS }}
         run: |
           if [ -n "$KROMA_KEYSTORE_BASE64" ]; then
-            echo "$KROMA_KEYSTORE_BASE64" | base64 --decode > android/kroma-tv-release.jks
-            cat <<EOF > android/key.properties
-          storePassword=$KROMA_STORE_PASSWORD
-          keyPassword=$KROMA_KEY_PASSWORD
-          keyAlias=${KROMA_KEY_ALIAS:-kromatv}
-          storeFile=kroma-tv-release.jks
-          EOF
-            echo "Release keystore configured."
+            KEYSTORE_ABS="$GITHUB_WORKSPACE/android/kroma-tv-release.jks"
+            echo "$KROMA_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_ABS"
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+              "$KROMA_STORE_PASSWORD" \
+              "$KROMA_KEY_PASSWORD" \
+              "${KROMA_KEY_ALIAS:-kromatv}" \
+              "$KEYSTORE_ABS" > android/key.properties
+            echo "Release keystore configured at $KEYSTORE_ABS"
           else
             echo "::warning::KROMA_KEYSTORE_BASE64 secret not set; falling back to debug signing."
           fi
@@ -112,7 +112,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Flutter (stable)
         uses: subosito/flutter-action@v2
@@ -160,6 +160,37 @@ jobs:
           name: windows-zip
           path: dist
 
+      - name: Generate CDN latest.json manifest (no GitHub API rate limits)
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve-version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          dist = pathlib.Path("dist")
+          assets = []
+          for f in sorted(dist.iterdir()):
+              if f.is_file() and f.suffix in (".apk", ".zip"):
+                  assets.append({
+                      "name": f.name,
+                      "browser_download_url": f"https://github.com/{repo}/releases/download/{tag}/{f.name}",
+                      "size": f.stat().st_size,
+                  })
+          manifest = {
+              "tag_name": tag,
+              "name": f"KromaTV {tag}",
+              "body": f"Actualización oficial KromaTV {tag} (Fire TV / Android TV + Windows).",
+              "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "published_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "assets": assets,
+          }
+          (dist / "latest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+          print((dist / "latest.json").read_text(encoding="utf-8"))
+          PY
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -169,3 +200,4 @@ jobs:
           files: |
             dist/*.apk
             dist/*.zip
+            dist/latest.json

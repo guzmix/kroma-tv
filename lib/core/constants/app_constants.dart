@@ -9,6 +9,8 @@ class AppConstants {
   // Public GitHub repository for OTA Releases (source code only, never playlists/secrets)
   static const String githubOwner = 'guzmix';
   static const String githubRepo = 'kroma-tv';
+  static String get githubLatestManifestUrl =>
+      'https://github.com/$githubOwner/$githubRepo/releases/latest/download/latest.json';
   static String get githubReleasesApiUrl =>
       'https://api.github.com/repos/$githubOwner/$githubRepo/releases/latest';
   static String get githubReleasesPageUrl =>
