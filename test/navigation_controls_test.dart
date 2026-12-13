@@ -4,7 +4,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/core/widgets/tv_focusable.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
+import 'package:kroma_tv/features/player_screen/widgets/volume_scroll_listener.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -553,5 +555,177 @@ void main() {
     await tester.tap(find.byType(PersonShelfCardTile));
     await tester.pumpAndSettle();
     expect(tapped, isTrue);
+  });
+
+  testWidgets(
+    'VolumeScrollListener adjusts volume only while pointer is over the player area on desktop',
+    (tester) async {
+      final deltas = <double>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Row(
+              children: [
+                VolumeScrollListener(
+                  enabled: true,
+                  isDesktopOverride: true,
+                  onVolumeDelta: deltas.add,
+                  child: const SizedBox(
+                    key: ValueKey('mini-player'),
+                    width: 320,
+                    height: 180,
+                    child: ColoredBox(color: Colors.black),
+                  ),
+                ),
+                const SizedBox(
+                  key: ValueKey('outside-area'),
+                  width: 320,
+                  height: 180,
+                  child: ColoredBox(color: Colors.grey),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final playerCenter = tester.getCenter(find.byKey(const ValueKey('mini-player')));
+      final outsideCenter = tester.getCenter(find.byKey(const ValueKey('outside-area')));
+
+      // Wheel up over player -> volume +5
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: playerCenter,
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      // Wheel down over player -> volume -5
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: playerCenter,
+          scrollDelta: const Offset(0, 100),
+        ),
+      );
+      // Pure horizontal scroll over player -> ignored
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: playerCenter,
+          scrollDelta: const Offset(100, 0),
+        ),
+      );
+      // Wheel scroll outside player bounds -> ignored
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: outsideCenter,
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      await tester.pump();
+
+      expect(deltas, [5.0, -5.0]);
+    },
+  );
+
+  testWidgets(
+    'VolumeScrollListener ignores wheel events when disabled or on non-desktop platforms',
+    (tester) async {
+      final deltas = <double>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                VolumeScrollListener(
+                  enabled: false,
+                  isDesktopOverride: true,
+                  onVolumeDelta: deltas.add,
+                  child: const SizedBox(
+                    key: ValueKey('disabled-player'),
+                    width: 200,
+                    height: 120,
+                    child: ColoredBox(color: Colors.black),
+                  ),
+                ),
+                VolumeScrollListener(
+                  enabled: true,
+                  isDesktopOverride: false,
+                  onVolumeDelta: deltas.add,
+                  child: const SizedBox(
+                    key: ValueKey('android-player'),
+                    width: 200,
+                    height: 120,
+                    child: ColoredBox(color: Colors.black),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: tester.getCenter(find.byKey(const ValueKey('disabled-player'))),
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      tester.binding.handlePointerEvent(
+        PointerScrollEvent(
+          position: tester.getCenter(find.byKey(const ValueKey('android-player'))),
+          scrollDelta: const Offset(0, -100),
+        ),
+      );
+      await tester.pump();
+
+      expect(deltas, isEmpty);
+    },
+  );
+
+  testWidgets('MiniPlayerControlBar exposes Stop button and triggers onStop', (
+    tester,
+  ) async {
+    var stopped = false;
+    var mutedToggled = false;
+    var videoOnlyTapped = false;
+    var fullscreenTapped = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            child: MiniPlayerControlBar(
+              channelName: 'La 1 FHD',
+              resolutionBadge: '1080p',
+              fpsBadge: '50fps',
+              isMuted: false,
+              onStop: () => stopped = true,
+              onToggleMute: () => mutedToggled = true,
+              onVideoOnly: () => videoOnlyTapped = true,
+              onEnterMonitorFullscreen: () => fullscreenTapped = true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('La 1 FHD'), findsOneWidget);
+    expect(find.byTooltip('Parar vídeo'), findsOneWidget);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Parar vídeo'));
+    await tester.pumpAndSettle();
+    expect(stopped, isTrue);
+    expect(mutedToggled, isFalse);
+    expect(videoOnlyTapped, isFalse);
+    expect(fullscreenTapped, isFalse);
   });
 }
