@@ -9,7 +9,7 @@ import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import 'vod_poster_card.dart';
 
-/// Rich Cinema Detail Modal for Movies (backdrop, IMDb rating, synopsis, resume/play).
+/// Clean Cinema Detail Modal for Movies (zero chip boxes, unboxed ratings).
 class MovieDetailDialog extends ConsumerStatefulWidget {
   final VodItem movie;
 
@@ -26,7 +26,9 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
   void initState() {
     super.initState();
     _movie = widget.movie;
-    if (!_movie.metadataFetched || _movie.plot == null || _movie.plot!.isEmpty) {
+    if (!_movie.metadataFetched ||
+        _movie.plot == null ||
+        _movie.plot!.isEmpty) {
       Future.microtask(() async {
         final enriched = await ref
             .read(kromaControllerProvider.notifier)
@@ -44,6 +46,16 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
     final modalW = (screen.width - 40).clamp(320.0, 760.0);
     final modalMaxH = (screen.height - 32).clamp(320.0, 560.0);
 
+    final metaItems = <String>[
+      if (_movie.year != null) '${_movie.year}',
+      if (_movie.runtime != null && _movie.runtime!.isNotEmpty) _movie.runtime!,
+      if (_movie.platform != 'Otros') _movie.platform,
+      if (_movie.genres != null && _movie.genres!.isNotEmpty)
+        _movie.genres!
+      else if (_movie.canonicalGenre != 'Otros')
+        _movie.canonicalGenre,
+    ];
+
     return Center(
       child: Material(
         color: Colors.transparent,
@@ -52,28 +64,27 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
           constraints: BoxConstraints(maxHeight: modalMaxH),
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: AppColors.bgSurface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.borderStrong),
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.hairlineStrong),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.75),
+                color: Colors.black.withValues(alpha: 0.72),
                 blurRadius: 36,
               ),
             ],
           ),
           child: Stack(
             children: [
-              // Subtle blurred backdrop image at top
               if (_movie.backdropUrl != null &&
                   _movie.backdropUrl!.startsWith('http'))
                 Positioned(
                   left: 0,
                   right: 0,
                   top: 0,
-                  height: 240,
+                  height: 230,
                   child: Opacity(
-                    opacity: 0.35,
+                    opacity: 0.28,
                     child: CachedNetworkImage(
                       imageUrl: _movie.backdropUrl!,
                       fit: BoxFit.cover,
@@ -87,56 +98,37 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      stops: const [0.0, 0.42, 1.0],
+                      stops: const [0.0, 0.44, 1.0],
                       colors: [
-                        AppColors.bgSurface.withValues(alpha: 0.45),
-                        AppColors.bgSurface.withValues(alpha: 0.96),
-                        AppColors.bgSurface,
+                        AppColors.surface.withValues(alpha: 0.45),
+                        AppColors.surface.withValues(alpha: 0.96),
+                        AppColors.surface,
                       ],
                     ),
                   ),
                 ),
               ),
-
               Padding(
-                padding: const EdgeInsets.all(24),
+                padding: const EdgeInsets.all(26),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Poster
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(8),
                       child: SizedBox(
-                        width: 210,
-                        height: 315,
+                        width: 204,
+                        height: 306,
                         child: (_movie.posterUrl != null &&
                                 _movie.posterUrl!.startsWith('http'))
                             ? CachedNetworkImage(
                                 imageUrl: _movie.posterUrl!,
                                 fit: BoxFit.cover,
-                                errorWidget: (_, _, _) => Container(
-                                  color: AppColors.bgElevated,
-                                  child: const Icon(
-                                    Icons.movie_rounded,
-                                    size: 48,
-                                    color: AppColors.textMuted,
-                                  ),
-                                ),
+                                errorWidget: (_, _, _) => _posterPlaceholder(),
                               )
-                            : Container(
-                                color: AppColors.bgElevated,
-                                child: const Icon(
-                                  Icons.movie_rounded,
-                                  size: 48,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
+                            : _posterPlaceholder(),
                       ),
                     ),
-
-                    const SizedBox(width: 22),
-
-                    // Details + Actions
+                    const SizedBox(width: 24),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,22 +141,52 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                 child: Text(
                                   _movie.cleanTitle,
                                   style: const TextStyle(
-                                    fontSize: 23,
-                                    fontWeight: FontWeight.w800,
-                                    height: 1.15,
-                                    color: AppColors.textPrimary,
+                                    fontFamily: AppFonts.display,
+                                    fontSize: 32,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.05,
+                                    color: AppColors.ink,
                                   ),
                                 ),
                               ),
                               IconButton(
-                                icon: const Icon(Icons.close_rounded),
+                                icon: const Icon(Icons.close_rounded, size: 20),
+                                color: AppColors.inkSecondary,
                                 onPressed: () => Navigator.of(context).pop(),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
 
-                          // Multi-source Ratings (Average + IMDb + Letterboxd + TMDB)
+                          // Single unboxed metadata strip (replaces all _InfoChips)
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              ...metaItems.map(
+                                (item) => Text(
+                                  item,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                    color: AppColors.inkSecondary,
+                                  ),
+                                ),
+                              ),
+                              if (badge != null)
+                                Text(
+                                  badge,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.signalAmber,
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+
                           MultiSourceRatingBreakdown(
                             compositeRating: _movie.rating,
                             imdbRating: _movie.imdbRating,
@@ -173,62 +195,26 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                             voteCount: _movie.voteCount,
                             loading: !_movie.metadataFetched,
                           ),
-                          const SizedBox(height: 10),
-
-                          // Platform + Genre + Year + Runtime + Quality
-                          Wrap(
-                            spacing: 7,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (_movie.platform != 'Otros')
-                                _InfoChip(_movie.platform, cyan: true),
-                              if (_movie.canonicalGenre != 'Otros')
-                                _InfoChip(_movie.canonicalGenre),
-                              if (_movie.year != null)
-                                _InfoChip('${_movie.year}'),
-                              if (_movie.runtime != null &&
-                                  _movie.runtime!.isNotEmpty)
-                                _InfoChip(_movie.runtime!),
-                              if (badge != null) _InfoChip(badge, cyan: true),
-                            ],
-                          ),
-
-                          if (_movie.genres != null &&
-                              _movie.genres!.isNotEmpty) ...[
-                            const SizedBox(height: 10),
-                            Text(
-                              _movie.genres!,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.accentCyan,
-                              ),
-                            ),
-                          ],
-
-                          const SizedBox(height: 14),
+                          const SizedBox(height: 16),
 
                           ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 165),
+                            constraints: const BoxConstraints(maxHeight: 160),
                             child: SingleChildScrollView(
                               child: Text(
                                 (_movie.plot != null &&
                                         _movie.plot!.trim().isNotEmpty)
                                     ? _movie.plot!.trim()
-                                    : 'Sin sinopsis disponible. Pulsa Reproducir para verla con mejora de imagen GPU automática.',
+                                    : 'Sin sinopsis disponible.',
                                 style: const TextStyle(
                                   fontSize: 13.5,
-                                  height: 1.48,
-                                  color: AppColors.textSecondary,
+                                  height: 1.52,
+                                  color: AppColors.inkSecondary,
                                 ),
                               ),
                             ),
                           ),
+                          const SizedBox(height: 22),
 
-                          const SizedBox(height: 20),
-
-                          // Action Buttons
                           Wrap(
                             spacing: 10,
                             runSpacing: 8,
@@ -239,42 +225,14 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                   Navigator.of(context).pop();
                                   ctrl.playVod(_movie);
                                 },
-                                style: ButtonStyle(
-                                  backgroundColor: WidgetStateProperty.all(
-                                    Colors.white,
-                                  ),
-                                  foregroundColor: WidgetStateProperty.all(
-                                    const Color(0xFF090C12),
-                                  ),
-                                  side: WidgetStateProperty.resolveWith(
-                                    (states) =>
-                                        states.contains(WidgetState.focused)
-                                            ? const BorderSide(
-                                                color: AppColors.accentCyan,
-                                                width: 2.2,
-                                              )
-                                            : BorderSide.none,
-                                  ),
-                                  shape: WidgetStateProperty.all(
-                                    RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(24),
-                                    ),
-                                  ),
-                                  padding: WidgetStateProperty.all(
-                                    const EdgeInsets.symmetric(
-                                      horizontal: 22,
-                                      vertical: 13,
-                                    ),
-                                  ),
+                                icon: const Icon(
+                                  Icons.play_arrow_rounded,
+                                  size: 20,
                                 ),
-                                icon: const Icon(Icons.play_arrow_rounded),
                                 label: Text(
                                   _movie.hasResume
                                       ? 'Continuar (${_fmtSec(_movie.resumePositionSec)})'
                                       : 'Reproducir',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                  ),
                                 ),
                               ),
                               if (_movie.hasResume)
@@ -286,13 +244,10 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                       startFromBeginning: true,
                                     );
                                   },
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                      vertical: 13,
-                                    ),
+                                  icon: const Icon(
+                                    Icons.replay_rounded,
+                                    size: 17,
                                   ),
-                                  icon: const Icon(Icons.replay_rounded, size: 18),
                                   label: const Text('Desde el inicio'),
                                 ),
                               OutlinedButton.icon(
@@ -306,23 +261,17 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                     );
                                   }
                                 },
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 13,
-                                  ),
-                                ),
                                 icon: Icon(
                                   _movie.isFavorite
                                       ? Icons.favorite_rounded
                                       : Icons.favorite_border_rounded,
-                                  size: 18,
+                                  size: 17,
                                   color: _movie.isFavorite
-                                      ? AppColors.accentLive
-                                      : AppColors.textSecondary,
+                                      ? AppColors.onAirRed
+                                      : AppColors.inkSecondary,
                                 ),
                                 label: Text(
-                                  _movie.isFavorite ? 'Favorita' : 'Favorito',
+                                  _movie.isFavorite ? 'En favoritos' : 'Favorito',
                                 ),
                               ),
                             ],
@@ -340,6 +289,15 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
     );
   }
 
+  Widget _posterPlaceholder() => Container(
+        color: AppColors.surfaceElevated,
+        child: const Icon(
+          Icons.movie_rounded,
+          size: 42,
+          color: AppColors.inkMuted,
+        ),
+      );
+
   String _fmtSec(int sec) {
     final d = Duration(seconds: sec);
     final h = d.inHours;
@@ -349,7 +307,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
   }
 }
 
-/// Rich Series Detail Modal with IMDb rating, Season tabs, and Episode list.
+/// Clean Series Detail Modal: unboxed metadata, underline season tabs, flat hairline episode list.
 class SeriesDetailDialog extends ConsumerStatefulWidget {
   final SeriesSummary series;
 
@@ -388,9 +346,12 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
       seriesSummary: _series,
     );
     if (mounted) {
-      final seasons = eps.map((e) => e.seasonNumber ?? 1).toSet().toList()..sort();
+      final seasons = eps.map((e) => e.seasonNumber ?? 1).toSet().toList()
+        ..sort();
       final inProgress = eps.where((e) => e.hasResume).toList()
-        ..sort((a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0));
+        ..sort(
+          (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
+        );
       final defaultSeason = inProgress.isNotEmpty
           ? (inProgress.first.seasonNumber ?? 1)
           : (seasons.isNotEmpty ? seasons.first : 1);
@@ -425,6 +386,22 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     final modalW = (screen.width - 40).clamp(320.0, 820.0);
     final modalH = (screen.height - 32).clamp(320.0, 620.0);
 
+    final seasonCountText = _episodes.isNotEmpty
+        ? '${seasons.length} ${seasons.length == 1 ? "temporada" : "temporadas"}, ${_episodes.length} episodios'
+        : (_series.episodeCount > 0
+            ? '${_series.seasonCount} temp., ${_series.episodeCount} ep.'
+            : null);
+
+    final metaItems = <String>[
+      if (_series.year != null) '${_series.year}',
+      ?seasonCountText,
+      if (_series.platform != 'Otros') _series.platform,
+      if (_series.genres != null && _series.genres!.isNotEmpty)
+        _series.genres!
+      else if (_series.canonicalGenre != 'Otros')
+        _series.canonicalGenre,
+    ];
+
     return Center(
       child: Material(
         color: Colors.transparent,
@@ -433,60 +410,44 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
           height: modalH,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: AppColors.bgSurface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: AppColors.borderStrong),
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.hairlineStrong),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.75),
+                color: Colors.black.withValues(alpha: 0.72),
                 blurRadius: 36,
               ),
             ],
           ),
           child: Column(
             children: [
-              // Top Hero Banner
+              // Top Summary Header (clean flat surface)
               Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: AppColors.bgPanel,
-                  border: const Border(
-                    bottom: BorderSide(color: AppColors.borderSubtle),
-                  ),
+                padding: const EdgeInsets.fromLTRB(24, 22, 20, 18),
+                decoration: const BoxDecoration(
+                  color: AppColors.surface,
+                  border: Border(bottom: BorderSide(color: AppColors.hairline)),
                 ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(8),
                       child: SizedBox(
-                        width: 112,
-                        height: 164,
+                        width: 108,
+                        height: 158,
                         child: (_series.posterUrl != null &&
                                 _series.posterUrl!.startsWith('http'))
                             ? CachedNetworkImage(
                                 imageUrl: _series.posterUrl!,
                                 fit: BoxFit.cover,
-                                errorWidget: (_, _, _) => Container(
-                                  color: AppColors.bgElevated,
-                                  child: const Icon(
-                                    Icons.live_tv_rounded,
-                                    size: 34,
-                                    color: AppColors.textMuted,
-                                  ),
-                                ),
+                                errorWidget: (_, _, _) => _seriesPlaceholder(),
                               )
-                            : Container(
-                                color: AppColors.bgElevated,
-                                child: const Icon(
-                                  Icons.live_tv_rounded,
-                                  size: 34,
-                                  color: AppColors.textMuted,
-                                ),
-                              ),
+                            : _seriesPlaceholder(),
                       ),
                     ),
-                    const SizedBox(width: 18),
+                    const SizedBox(width: 20),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -499,9 +460,11 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.textPrimary,
+                                    fontFamily: AppFonts.display,
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1.05,
+                                    color: AppColors.ink,
                                   ),
                                 ),
                               ),
@@ -513,9 +476,10 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                   _series.isFavorite
                                       ? Icons.favorite_rounded
                                       : Icons.favorite_border_rounded,
+                                  size: 19,
                                   color: _series.isFavorite
-                                      ? AppColors.accentLive
-                                      : AppColors.textSecondary,
+                                      ? AppColors.onAirRed
+                                      : AppColors.inkSecondary,
                                 ),
                                 onPressed: () async {
                                   await ctrl.toggleSeriesFavorite(_series);
@@ -529,12 +493,32 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                 },
                               ),
                               IconButton(
-                                icon: const Icon(Icons.close_rounded),
+                                icon: const Icon(Icons.close_rounded, size: 20),
+                                color: AppColors.inkSecondary,
                                 onPressed: () => Navigator.of(context).pop(),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 14,
+                            runSpacing: 4,
+                            children: metaItems
+                                .map(
+                                  (m) => Text(
+                                    m,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: AppColors.inkSecondary,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                          ),
+                          const SizedBox(height: 10),
                           MultiSourceRatingBreakdown(
                             compositeRating: _series.rating,
                             imdbRating: _series.imdbRating,
@@ -543,43 +527,18 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                             voteCount: _series.voteCount,
                             loading: !_series.metadataFetched,
                           ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 7,
-                            runSpacing: 6,
-                            crossAxisAlignment: WrapCrossAlignment.center,
-                            children: [
-                              if (_series.platform != 'Otros')
-                                _InfoChip(_series.platform, cyan: true),
-                              if (_series.canonicalGenre != 'Otros')
-                                _InfoChip(_series.canonicalGenre),
-                              if (_series.year != null)
-                                _InfoChip('${_series.year}'),
-                              _InfoChip(
-                                _episodes.isNotEmpty
-                                    ? '${seasons.length} Temp · ${_episodes.length} Ep'
-                                    : (_series.episodeCount > 0
-                                        ? '${_series.seasonCount} Temp · ${_series.episodeCount} Ep'
-                                        : 'Serie'),
-                                cyan: true,
-                              ),
-                              if (_series.genres != null &&
-                                  _series.genres!.isNotEmpty)
-                                _InfoChip(_series.genres!),
-                            ],
-                          ),
                           const SizedBox(height: 10),
                           Text(
                             (_series.plot != null &&
                                     _series.plot!.trim().isNotEmpty)
                                 ? _series.plot!.trim()
-                                : 'Selecciona una temporada y un episodio para reproducir con mejora de imagen GPU.',
+                                : 'Elige una temporada y un episodio para reproducir.',
                             maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 12.5,
-                              height: 1.4,
-                              color: AppColors.textSecondary,
+                              fontSize: 13,
+                              height: 1.45,
+                              color: AppColors.inkSecondary,
                             ),
                           ),
                         ],
@@ -589,16 +548,16 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                 ),
               ),
 
-              // Season Selector Bar
+              // Underline Season Tabs (zero boxes!)
               if (seasons.isNotEmpty)
                 Container(
-                  height: 48,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  height: 44,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
                   alignment: Alignment.centerLeft,
                   decoration: const BoxDecoration(
-                    color: AppColors.bgVoid,
+                    color: AppColors.canvas,
                     border: Border(
-                      bottom: BorderSide(color: AppColors.borderSubtle),
+                      bottom: BorderSide(color: AppColors.hairline),
                     ),
                   ),
                   child: FocusTraversalGroup(
@@ -606,49 +565,58 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                       scrollDirection: Axis.horizontal,
                       scrollCacheExtent: const ScrollCacheExtent.pixels(600),
                       itemCount: seasons.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 8),
+                      separatorBuilder: (_, _) => const SizedBox(width: 6),
                       itemBuilder: (_, idx) {
                         final s = seasons[idx];
                         final active = s == _selectedSeason;
-                        return Center(
-                          child: TvFocusable(
-                            onTap: () => setState(() => _selectedSeason = s),
-                            builder: (context, highlighted, focused) =>
-                                AnimatedContainer(
-                              duration: const Duration(milliseconds: 110),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 13,
-                                vertical: 7,
-                              ),
-                              decoration: BoxDecoration(
-                                color: focused
-                                    ? const Color(0xFF153654)
-                                    : (active
-                                        ? AppColors.accentBluePill
-                                        : AppColors.bgElevated),
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: (focused || active)
-                                      ? AppColors.accentCyan
-                                      : AppColors.borderSubtle,
-                                  width: focused ? 1.8 : 1,
+                        return TvFocusable(
+                          onTap: () => setState(() => _selectedSeason = s),
+                          builder: (context, highlighted, focused) => Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
                                 ),
-                              ),
-                              child: Text(
-                                'Temporada $s',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: (focused || active)
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
+                                decoration: BoxDecoration(
                                   color: focused
-                                      ? Colors.white
-                                      : (active
-                                          ? AppColors.accentCyan
-                                          : AppColors.textSecondary),
+                                      ? AppColors.surfaceLift
+                                      : (highlighted
+                                          ? AppColors.ink.withValues(alpha: 0.05)
+                                          : Colors.transparent),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: focused
+                                        ? AppColors.focusRing
+                                        : Colors.transparent,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: Text(
+                                  'Temporada $s',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: (focused || active)
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: (focused || active || highlighted)
+                                        ? AppColors.ink
+                                        : AppColors.inkMuted,
+                                  ),
                                 ),
                               ),
-                            ),
+                              if (active)
+                                Positioned(
+                                  left: 12,
+                                  right: 12,
+                                  bottom: 0,
+                                  child: Container(
+                                    height: 2,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                            ],
                           ),
                         );
                       },
@@ -656,21 +624,30 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                   ),
                 ),
 
-              // Episodes List
+              // Flat Hairline Episode Rows (zero cards, zero boxed episode codes)
               Expanded(
                 child: _loadingEpisodes
                     ? const Center(
                         child: CircularProgressIndicator(
-                          color: AppColors.accentCyan,
+                          strokeWidth: 2,
+                          color: AppColors.ink,
                         ),
                       )
                     : FocusTraversalGroup(
                         child: ListView.separated(
-                          padding: const EdgeInsets.all(14),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
                           scrollCacheExtent:
                               const ScrollCacheExtent.pixels(600),
                           itemCount: seasonEpisodes.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 6),
+                          separatorBuilder: (_, _) => const Divider(
+                            height: 1,
+                            indent: 12,
+                            endIndent: 12,
+                            color: AppColors.hairline,
+                          ),
                           itemBuilder: (context, idx) {
                             final ep = seasonEpisodes[idx];
                             return TvFocusable(
@@ -681,52 +658,43 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                 ctrl.playVod(ep, seriesEpisodes: _episodes);
                               },
                               builder: (context, highlighted, focused) =>
-                                  AnimatedContainer(
-                                duration: const Duration(milliseconds: 110),
+                                  Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 14,
-                                  vertical: 11,
+                                  vertical: 12,
                                 ),
                                 decoration: BoxDecoration(
                                   color: focused
-                                      ? const Color(0xFF153654)
+                                      ? AppColors.surfaceLift
                                       : (highlighted
-                                          ? AppColors.bgElevated
-                                          : AppColors.bgPanel),
-                                  borderRadius: BorderRadius.circular(10),
+                                          ? AppColors.ink.withValues(alpha: 0.04)
+                                          : Colors.transparent),
+                                  borderRadius: BorderRadius.circular(7),
                                   border: Border.all(
                                     color: focused
-                                        ? AppColors.accentCyan
-                                        : (highlighted
-                                            ? AppColors.borderStrong
-                                            : AppColors.borderSubtle),
-                                    width: focused ? 1.6 : 1,
+                                        ? AppColors.focusRing
+                                        : Colors.transparent,
+                                    width: 1.5,
                                   ),
                                 ),
                                 child: Row(
                                   children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: focused
-                                            ? AppColors.accentCyan
-                                                .withValues(alpha: 0.22)
-                                            : AppColors.accentBluePill,
-                                        borderRadius: BorderRadius.circular(7),
-                                      ),
+                                    SizedBox(
+                                      width: 58,
                                       child: Text(
                                         ep.episodeCode,
-                                        style: const TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: AppColors.accentCyan,
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                          color: focused
+                                              ? AppColors.signalAmber
+                                              : AppColors.inkMuted,
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 12),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment:
@@ -739,29 +707,27 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                             style: TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: focused
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w600,
-                                              color: focused
-                                                  ? Colors.white
-                                                  : AppColors.textPrimary,
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color: AppColors.ink,
                                             ),
                                           ),
                                           if (ep.watchProgress > 0) ...[
-                                            const SizedBox(height: 5),
+                                            const SizedBox(height: 6),
                                             SizedBox(
-                                              width: 180,
+                                              width: 160,
                                               child: ClipRRect(
                                                 borderRadius:
                                                     BorderRadius.circular(2),
                                                 child: LinearProgressIndicator(
                                                   value: ep.watchProgress,
-                                                  minHeight: 3,
+                                                  minHeight: 2.5,
                                                   backgroundColor:
-                                                      AppColors.borderSubtle,
+                                                      AppColors.hairline,
                                                   valueColor:
                                                       const AlwaysStoppedAnimation<
                                                           Color>(
-                                                    AppColors.accentCyan,
+                                                    AppColors.signalAmber,
                                                   ),
                                                 ),
                                               ),
@@ -770,10 +736,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                         ],
                                       ),
                                     ),
-                                    const Icon(
-                                      Icons.play_circle_fill_rounded,
-                                      color: AppColors.accentCyan,
-                                      size: 26,
+                                    const SizedBox(width: 10),
+                                    Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: (focused || highlighted)
+                                          ? AppColors.ink
+                                          : AppColors.inkMuted,
+                                      size: 21,
                                     ),
                                   ],
                                 ),
@@ -789,35 +758,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
       ),
     );
   }
-}
 
-class _InfoChip extends StatelessWidget {
-  final String text;
-  final bool cyan;
-
-  const _InfoChip(this.text, {this.cyan = false});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: cyan ? AppColors.accentBluePill : AppColors.bgElevated,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: cyan
-              ? AppColors.accentCyan.withValues(alpha: 0.5)
-              : AppColors.borderSubtle,
+  Widget _seriesPlaceholder() => Container(
+        color: AppColors.surfaceElevated,
+        child: const Icon(
+          Icons.live_tv_rounded,
+          size: 32,
+          color: AppColors.inkMuted,
         ),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          color: cyan ? AppColors.accentCyan : AppColors.textSecondary,
-        ),
-      ),
-    );
-  }
+      );
 }

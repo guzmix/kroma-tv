@@ -66,7 +66,9 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
     try {
       final saved = await task();
       if (saved?.id != null) {
-        await ref.read(kromaControllerProvider.notifier).selectPlaylist(saved!.id);
+        await ref
+            .read(kromaControllerProvider.notifier)
+            .selectPlaylist(saved!.id);
       } else {
         await ref
             .read(kromaControllerProvider.notifier)
@@ -102,7 +104,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
   Future<void> _importM3uUrl() async {
     final url = _m3uUrlCtrl.text.trim();
     if (url.isEmpty) {
-      setState(() => _errorText = 'Introduce la URL de la lista M3U / M3U8.');
+      setState(() => _errorText = 'Introduce la URL de la lista M3U o M3U8.');
       return;
     }
     await _runImport(() async {
@@ -113,7 +115,8 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             : _m3uNameCtrl.text.trim(),
         type: PlaylistType.m3uUrl,
         urlOrPath: url,
-        epgUrl: _m3uEpgCtrl.text.trim().isEmpty ? null : _m3uEpgCtrl.text.trim(),
+        epgUrl:
+            _m3uEpgCtrl.text.trim().isEmpty ? null : _m3uEpgCtrl.text.trim(),
         userAgent: _m3uUaCtrl.text.trim().isEmpty
             ? AppConstants.defaultUserAgent
             : _m3uUaCtrl.text.trim(),
@@ -145,7 +148,9 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
 
   Future<void> _importLocalFile() async {
     if (_pickedFilePath == null || _pickedFilePath!.isEmpty) {
-      setState(() => _errorText = 'Selecciona primero un archivo .m3u o .m3u8.');
+      setState(
+        () => _errorText = 'Selecciona primero un archivo .m3u o .m3u8.',
+      );
       return;
     }
     await _runImport(() async {
@@ -201,18 +206,18 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
   Widget build(BuildContext context) {
     final playlists = ref.watch(kromaControllerProvider).playlists;
     final screen = MediaQuery.sizeOf(context);
-    final maxW = (screen.width - 32).clamp(320.0, 680.0);
-    final maxH = (screen.height - 28).clamp(320.0, 620.0);
+    final maxW = (screen.width - 32).clamp(320.0, 660.0);
+    final maxH = (screen.height - 28).clamp(320.0, 610.0);
 
     return Container(
       constraints: BoxConstraints(maxWidth: maxW, maxHeight: maxH),
       decoration: BoxDecoration(
-        color: AppColors.bgSurface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: AppColors.borderSubtle, width: 1.2),
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.hairlineStrong),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.65),
+            color: Colors.black.withValues(alpha: 0.68),
             blurRadius: 36,
             offset: const Offset(0, 14),
           ),
@@ -221,23 +226,11 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Header
+          // Clean typographic header (no gradient icon box)
           Padding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 16, 12),
+            padding: const EdgeInsets.fromLTRB(24, 20, 16, 14),
             child: Row(
               children: [
-                Container(
-                  width: 38,
-                  height: 38,
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [AppColors.accentCyan, AppColors.accentEmerald],
-                    ),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(Icons.live_tv_rounded, color: AppColors.bgVoid),
-                ),
-                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -245,18 +238,20 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                       Text(
                         widget.isFirstRun
                             ? 'Bienvenido a ${AppConstants.appName}'
-                            : 'Listas IPTV y Guía EPG',
+                            : 'Listas IPTV y guía EPG',
                         style: const TextStyle(
-                          fontSize: 18,
+                          fontSize: 19,
                           fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                          letterSpacing: -0.25,
+                          color: AppColors.ink,
                         ),
                       ),
+                      const SizedBox(height: 3),
                       const Text(
-                        'Añade tus listas M3U / Xtream o carga canales públicos legales para probar el motor GPU',
+                        'Añade una lista M3U o credenciales Xtream, o carga canales públicos para empezar.',
                         style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.textSecondary,
+                          fontSize: 12.5,
+                          color: AppColors.inkSecondary,
                         ),
                       ),
                     ],
@@ -264,133 +259,105 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                 ),
                 if (!widget.isFirstRun)
                   IconButton(
-                    icon: const Icon(Icons.close, color: AppColors.textSecondary),
-                    onPressed: _isBusy ? null : () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    color: AppColors.inkSecondary,
+                    onPressed:
+                        _isBusy ? null : () => Navigator.of(context).pop(),
                   ),
               ],
             ),
           ),
 
-          // Quick 1-click legal public Spanish test playlist banner
+          // Quiet inset quick-test strip (no cyan/emerald gradient border)
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
+            padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
               decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    AppColors.accentCyan.withValues(alpha: 0.14),
-                    AppColors.accentEmerald.withValues(alpha: 0.08),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: AppColors.accentCyan.withValues(alpha: 0.35),
-                ),
+                color: AppColors.surfaceElevated,
+                borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.auto_awesome,
-                    color: AppColors.accentCyan,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 10),
                   const Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Prueba rápida en 1 clic — TV Pública España + Guía EPG',
+                          'Probar con TV pública de España',
                           style: TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 13,
-                            color: AppColors.textPrimary,
+                            color: AppColors.ink,
                           ),
                         ),
+                        SizedBox(height: 2),
                         Text(
-                          'Canales legales abiertos (RTVE 24h, autonómicas, etc.) + XMLTV para validar shaders y A/B',
+                          'Canales legales abiertos (RTVE 24h, autonómicas) con guía EPG.',
                           style: TextStyle(
-                            fontSize: 11,
-                            color: AppColors.textSecondary,
+                            fontSize: 11.5,
+                            color: AppColors.inkMuted,
                           ),
                         ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  FilledButton.icon(
+                  const SizedBox(width: 12),
+                  FilledButton(
                     onPressed: _isBusy ? null : _importPublicTest,
                     style: FilledButton.styleFrom(
-                      backgroundColor: AppColors.accentCyan,
-                      foregroundColor: AppColors.bgVoid,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 10,
                       ),
                     ),
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: const Text(
-                      'Cargar prueba',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
+                    child: const Text('Cargar prueba'),
                   ),
                 ],
               ),
             ),
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
-          // Trap-free keyboard & Fire TV remote Tab Bar (focus switches tab immediately)
-          Padding(
+          // Trap-free underline tabs (zero boxes at rest)
+          Container(
+            height: 40,
             padding: const EdgeInsets.symmetric(horizontal: 20),
+            decoration: const BoxDecoration(
+              border: Border(bottom: BorderSide(color: AppColors.hairline)),
+            ),
             child: FocusTraversalGroup(
               child: Row(
                 children: [
-                  Expanded(
-                    child: _DialogTabPill(
-                      label: 'URL M3U',
-                      icon: Icons.link_rounded,
-                      active: _activeTab == 0,
-                      autofocus: true,
-                      onActivate: () => setState(() => _activeTab = 0),
-                    ),
+                  _DialogUnderlineTab(
+                    label: 'URL M3U',
+                    active: _activeTab == 0,
+                    autofocus: true,
+                    onActivate: () => setState(() => _activeTab = 0),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _DialogTabPill(
-                      label: 'Archivo M3U',
-                      icon: Icons.folder_open_rounded,
-                      active: _activeTab == 1,
-                      onActivate: () => setState(() => _activeTab = 1),
-                    ),
+                  const SizedBox(width: 6),
+                  _DialogUnderlineTab(
+                    label: 'Archivo',
+                    active: _activeTab == 1,
+                    onActivate: () => setState(() => _activeTab = 1),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _DialogTabPill(
-                      label: 'Xtream Codes',
-                      icon: Icons.dns_rounded,
-                      active: _activeTab == 2,
-                      onActivate: () => setState(() => _activeTab = 2),
-                    ),
+                  const SizedBox(width: 6),
+                  _DialogUnderlineTab(
+                    label: 'Xtream Codes',
+                    active: _activeTab == 2,
+                    onActivate: () => setState(() => _activeTab = 2),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: _DialogTabPill(
-                      label: 'Mis listas (${playlists.length})',
-                      icon: Icons.playlist_play_rounded,
-                      active: _activeTab == 3,
-                      onActivate: () => setState(() => _activeTab = 3),
-                    ),
+                  const SizedBox(width: 6),
+                  _DialogUnderlineTab(
+                    label: 'Mis listas (${playlists.length})',
+                    active: _activeTab == 3,
+                    onActivate: () => setState(() => _activeTab = 3),
                   ),
                 ],
               ),
             ),
           ),
-
-          const SizedBox(height: 8),
-          const Divider(height: 1, color: AppColors.borderSubtle),
 
           Expanded(
             child: switch (_activeTab) {
@@ -405,21 +372,21 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
           if (_isBusy || _errorText != null)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
               decoration: const BoxDecoration(
-                color: AppColors.bgElevated,
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(18)),
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+                color: AppColors.canvas,
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(14)),
+                border: Border(top: BorderSide(color: AppColors.hairline)),
               ),
               child: _isBusy
                   ? Row(
                       children: [
                         const SizedBox(
-                          width: 18,
-                          height: 18,
+                          width: 16,
+                          height: 16,
                           child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: AppColors.accentCyan,
+                            strokeWidth: 2,
+                            color: AppColors.signalAmber,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -427,8 +394,8 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                           child: Text(
                             _progressText ?? 'Procesando...',
                             style: const TextStyle(
-                              fontSize: 13,
-                              color: AppColors.textPrimary,
+                              fontSize: 12.5,
+                              color: AppColors.ink,
                             ),
                           ),
                         ),
@@ -438,16 +405,16 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                       children: [
                         const Icon(
                           Icons.error_outline,
-                          color: AppColors.accentLive,
-                          size: 18,
+                          color: AppColors.onAirRed,
+                          size: 17,
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
                             _errorText!,
                             style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.accentLive,
+                              fontSize: 12.5,
+                              color: AppColors.onAirRed,
                             ),
                           ),
                         ),
@@ -461,7 +428,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
 
   Widget _buildM3uUrlTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -481,8 +448,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
           TvTextField(
             controller: _m3uEpgCtrl,
             enabled: !_isBusy,
-            labelText:
-                'URL EPG XMLTV (opcional — detecta url-tvg automáticamente)',
+            labelText: 'URL EPG XMLTV (opcional)',
             hintText: 'https://ejemplo.com/epg.xml.gz',
           ),
           const SizedBox(height: 10),
@@ -491,13 +457,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             enabled: !_isBusy,
             labelText: 'User-Agent personalizado (opcional)',
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Align(
             alignment: Alignment.centerRight,
-            child: FilledButton.icon(
+            child: FilledButton(
               onPressed: _isBusy ? null : _importM3uUrl,
-              icon: const Icon(Icons.download_rounded),
-              label: const Text('Importar lista M3U'),
+              child: const Text('Importar lista'),
             ),
           ),
         ],
@@ -507,7 +472,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
 
   Widget _buildLocalFileTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -516,13 +481,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
               Expanded(
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 13,
+                    horizontal: 13,
+                    vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.bgElevated,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: AppColors.borderSubtle),
+                    color: AppColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _pickedFilePath ??
@@ -532,17 +496,16 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                     style: TextStyle(
                       fontSize: 13,
                       color: _pickedFilePath != null
-                          ? AppColors.textPrimary
-                          : AppColors.textMuted,
+                          ? AppColors.ink
+                          : AppColors.inkMuted,
                     ),
                   ),
                 ),
               ),
               const SizedBox(width: 10),
-              OutlinedButton.icon(
+              OutlinedButton(
                 onPressed: _isBusy ? null : _pickM3uFile,
-                icon: const Icon(Icons.folder_open_rounded),
-                label: const Text('Elegir archivo'),
+                child: const Text('Elegir archivo'),
               ),
             ],
           ),
@@ -559,13 +522,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             labelText: 'URL EPG XMLTV (opcional)',
             hintText: 'https://ejemplo.com/epg.xml.gz',
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Align(
             alignment: Alignment.centerRight,
-            child: FilledButton.icon(
+            child: FilledButton(
               onPressed: _isBusy ? null : _importLocalFile,
-              icon: const Icon(Icons.upload_file_rounded),
-              label: const Text('Cargar archivo M3U'),
+              child: const Text('Cargar archivo'),
             ),
           ),
         ],
@@ -575,7 +537,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
 
   Widget _buildXtreamTab() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -612,13 +574,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             enabled: !_isBusy,
             labelText: 'Nombre de la conexión',
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 18),
           Align(
             alignment: Alignment.centerRight,
-            child: FilledButton.icon(
+            child: FilledButton(
               onPressed: _isBusy ? null : _importXtream,
-              icon: const Icon(Icons.cloud_download_rounded),
-              label: const Text('Conectar Xtream (Live + EPG)'),
+              child: const Text('Conectar Xtream'),
             ),
           ),
         ],
@@ -632,14 +593,19 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
       return const Center(
         child: Text(
           'Todavía no has añadido ninguna lista.',
-          style: TextStyle(color: AppColors.textMuted),
+          style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
         ),
       );
     }
     return ListView.separated(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       itemCount: playlists.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const Divider(
+        height: 1,
+        indent: 10,
+        endIndent: 10,
+        color: AppColors.hairline,
+      ),
       itemBuilder: (context, index) {
         final pl = playlists[index];
         final isActive = pl.id != null && activeId == pl.id;
@@ -654,33 +620,32 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                     Navigator.of(context).pop(true);
                   }
                 },
-          builder: (context, highlighted, focused) => AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          builder: (context, highlighted, focused) => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: focused
-                  ? const Color(0xFF153654)
-                  : (isActive ? AppColors.accentBluePill : AppColors.bgElevated),
-              borderRadius: BorderRadius.circular(10),
+                  ? AppColors.surfaceLift
+                  : (highlighted
+                      ? AppColors.ink.withValues(alpha: 0.04)
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: focused
-                    ? AppColors.accentCyan
-                    : (isActive ? AppColors.accentCyan : AppColors.borderSubtle),
-                width: focused ? 1.6 : 1,
+                color: focused ? AppColors.focusRing : Colors.transparent,
+                width: 1.5,
               ),
             ),
             child: Row(
               children: [
                 Icon(
                   isActive
-                      ? Icons.check_circle_rounded
+                      ? Icons.check_rounded
                       : (pl.type == PlaylistType.xtream
-                          ? Icons.dns_rounded
+                          ? Icons.dns_outlined
                           : pl.type == PlaylistType.m3uFile
-                              ? Icons.description_rounded
+                              ? Icons.description_outlined
                               : Icons.link_rounded),
-                  color: AppColors.accentCyan,
-                  size: 20,
+                  color: isActive ? AppColors.signalAmber : AppColors.inkMuted,
+                  size: 18,
                 ),
                 const SizedBox(width: 12),
                 Expanded(
@@ -689,9 +654,10 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                     children: [
                       Text(
                         pl.name,
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                        style: TextStyle(
+                          fontWeight:
+                              isActive ? FontWeight.w600 : FontWeight.w500,
+                          color: AppColors.ink,
                         ),
                       ),
                       Text(
@@ -699,16 +665,17 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textMuted,
+                          fontSize: 11.5,
+                          color: AppColors.inkMuted,
                         ),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Actualizar canales, Pelis/Series y EPG',
-                  icon: const Icon(Icons.refresh_rounded, size: 20),
+                  tooltip: 'Actualizar lista y EPG',
+                  icon: const Icon(Icons.refresh_rounded, size: 19),
+                  color: AppColors.inkSecondary,
                   onPressed: _isBusy
                       ? null
                       : () => _runImport(() async {
@@ -728,8 +695,8 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                   tooltip: 'Eliminar lista',
                   icon: const Icon(
                     Icons.delete_outline_rounded,
-                    color: AppColors.accentLive,
-                    size: 20,
+                    color: AppColors.onAirRed,
+                    size: 19,
                   ),
                   onPressed: _isBusy || pl.id == null
                       ? null
@@ -751,26 +718,24 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
   }
 }
 
-class _DialogTabPill extends StatefulWidget {
+class _DialogUnderlineTab extends StatefulWidget {
   final String label;
-  final IconData icon;
   final bool active;
   final bool autofocus;
   final VoidCallback onActivate;
 
-  const _DialogTabPill({
+  const _DialogUnderlineTab({
     required this.label,
-    required this.icon,
     required this.active,
     this.autofocus = false,
     required this.onActivate,
   });
 
   @override
-  State<_DialogTabPill> createState() => _DialogTabPillState();
+  State<_DialogUnderlineTab> createState() => _DialogUnderlineTabState();
 }
 
-class _DialogTabPillState extends State<_DialogTabPill> {
+class _DialogUnderlineTabState extends State<_DialogUnderlineTab> {
   bool _focused = false;
   bool _hovered = false;
 
@@ -791,54 +756,49 @@ class _DialogTabPillState extends State<_DialogTabPill> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           onTap: widget.onActivate,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: _focused
-                  ? const Color(0xFF153654)
-                  : (active
-                      ? AppColors.accentBluePill
-                      : (_hovered ? AppColors.bgElevated : AppColors.bgPanel)),
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                color: _focused
-                    ? AppColors.accentCyan
-                    : (active
-                        ? AppColors.accentCyan.withValues(alpha: 0.55)
-                        : AppColors.borderSubtle),
-                width: _focused ? 1.6 : 1,
-              ),
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  widget.icon,
-                  size: 14,
-                  color: (_focused || active)
-                      ? AppColors.accentCyan
-                      : AppColors.textMuted,
-                ),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: (_focused || active)
-                          ? FontWeight.w800
-                          : FontWeight.w600,
-                      color: (_focused || active)
-                          ? Colors.white
-                          : AppColors.textSecondary,
-                    ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                decoration: BoxDecoration(
+                  color: _focused
+                      ? AppColors.surfaceLift
+                      : (_hovered
+                          ? AppColors.ink.withValues(alpha: 0.05)
+                          : Colors.transparent),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: _focused ? AppColors.focusRing : Colors.transparent,
+                    width: 1.5,
                   ),
                 ),
-              ],
-            ),
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight:
+                        (_focused || active) ? FontWeight.w600 : FontWeight.w500,
+                    color: (_focused || active || _hovered)
+                        ? AppColors.ink
+                        : AppColors.inkMuted,
+                  ),
+                ),
+              ),
+              if (active)
+                Positioned(
+                  left: 11,
+                  right: 11,
+                  bottom: 0,
+                  child: Container(
+                    height: 2,
+                    color: AppColors.ink,
+                  ),
+                ),
+            ],
           ),
         ),
       ),

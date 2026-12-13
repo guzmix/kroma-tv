@@ -10,7 +10,7 @@ import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../vod/widgets/vod_poster_card.dart';
 
-/// Unified bottom HUD for both Live TV and VOD (Movies / Series).
+/// Clean cinematic bottom HUD for both Live TV and VOD (zero metadata boxes).
 class OsdChannelBanner extends ConsumerWidget {
   final bool visible;
   final bool isOsFullscreen;
@@ -60,513 +60,440 @@ class OsdChannelBanner extends ConsumerWidget {
       child: IgnorePointer(
         ignoring: !visible,
         child: AnimatedOpacity(
-        opacity: visible ? 1.0 : 0.0,
-        duration: const Duration(milliseconds: 200),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(26, 26, 26, 20),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.transparent,
-                AppColors.bgVoid.withValues(alpha: 0.86),
-                AppColors.bgVoid.withValues(alpha: 0.97),
-              ],
+          opacity: visible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 190),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(28, 34, 28, 22),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.transparent,
+                  AppColors.canvas.withValues(alpha: 0.84),
+                  AppColors.canvas.withValues(alpha: 0.96),
+                ],
+              ),
             ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (isVod && durSec > 0)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Row(
-                    children: [
-                      Text(
-                        _fmtDuration(state.playbackPosition),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                          color: AppColors.textPrimary,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (isVod && durSec > 0)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
+                      children: [
+                        Text(
+                          _fmtDuration(state.playbackPosition),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                            color: AppColors.ink,
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: ExcludeFocus(
-                          child: SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 4,
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 7,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: ExcludeFocus(
+                            child: SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 3.5,
+                                thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6,
+                                ),
                               ),
-                            ),
-                            child: Slider(
-                              value: posSec.clamp(0.0, durSec),
-                              min: 0.0,
-                              max: durSec,
-                              activeColor: AppColors.accentCyan,
-                              inactiveColor: AppColors.borderStrong,
-                              onChanged: (v) =>
-                                  ctrl.seekTo(Duration(seconds: v.round())),
+                              child: Slider(
+                                value: posSec.clamp(0.0, durSec),
+                                min: 0.0,
+                                max: durSec,
+                                activeColor: AppColors.signalAmber,
+                                inactiveColor: AppColors.hairlineStrong,
+                                onChanged: (v) =>
+                                    ctrl.seekTo(Duration(seconds: v.round())),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        _fmtDuration(state.playbackDuration),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                          color: AppColors.textSecondary,
+                        const SizedBox(width: 10),
+                        Text(
+                          _fmtDuration(state.playbackDuration),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                            color: AppColors.inkSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Unboxed channel logo or clean borderless VOD poster
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(isVod ? 6 : 0),
+                      child: SizedBox(
+                        width: isVod ? 40 : 52,
+                        height: isVod ? 56 : 36,
+                        child: _thumb(
+                          isVod ? vod?.posterUrl : channel?.logoUrl,
+                          isVod,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Container(
-                    width: isVod ? 42 : 58,
-                    height: isVod ? 58 : 44,
-                    padding: EdgeInsets.all(isVod ? 0 : 5),
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      color: AppColors.bgElevated,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.borderSubtle),
                     ),
-                    child: _thumb(isVod ? vod?.posterUrl : channel?.logoUrl, isVod),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            if (isVod &&
-                                vod!.contentType == MediaContentType.series) ...[
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2.5,
-                                ),
-                                margin: const EdgeInsets.only(right: 8),
-                                decoration: BoxDecoration(
-                                  color: AppColors.accentBluePill,
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.baseline,
+                            textBaseline: TextBaseline.alphabetic,
+                            children: [
+                              if (isVod &&
+                                  vod!.contentType ==
+                                      MediaContentType.series) ...[
+                                Text(
                                   vod.episodeCode,
                                   style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.accentCyan,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                    color: AppColors.signalAmber,
                                   ),
                                 ),
-                              ),
-                            ],
-                            Flexible(
-                              child: Text(
-                                isVod
-                                    ? (vod!.seriesName ?? vod.cleanTitle)
-                                    : channel!.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 18.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            if (isVod && vod!.rating != null) ...[
-                              const SizedBox(width: 10),
-                              RatingBadge(rating: vod.rating),
-                            ],
-                            if (metrics.resolutionBadge.isNotEmpty) ...[
-                              const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.accentBluePill,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: AppColors.accentCyan
-                                        .withValues(alpha: 0.5),
-                                  ),
-                                ),
+                                const SizedBox(width: 10),
+                              ],
+                              Flexible(
                                 child: Text(
+                                  isVod
+                                      ? (vod!.seriesName ?? vod.cleanTitle)
+                                      : channel!.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.25,
+                                    color: AppColors.ink,
+                                  ),
+                                ),
+                              ),
+                              if (isVod && vod!.rating != null) ...[
+                                const SizedBox(width: 12),
+                                RatingBadge(rating: vod.rating),
+                              ],
+                              if (metrics.resolutionBadge.isNotEmpty) ...[
+                                const SizedBox(width: 12),
+                                Text(
                                   [
                                     metrics.resolutionBadge,
                                     if (metrics.fpsBadge.isNotEmpty)
                                       metrics.fpsBadge,
                                     if (metrics.isHdr) 'HDR',
-                                  ].join(' · '),
-                                  style: const TextStyle(
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppColors.accentCyan,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 5),
-                        if (isVod)
-                          Text(
-                            [
-                              if (vod!.contentType == MediaContentType.series)
-                                vod.title,
-                              if (vod.year != null) '${vod.year}',
-                              if (vod.genres != null && vod.genres!.isNotEmpty)
-                                vod.genres!,
-                              if (vod.genres == null) vod.groupName,
-                            ].join(' · '),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: AppColors.textSecondary,
-                            ),
-                          )
-                        else if (liveProg != null) ...[
-                          Row(
-                            children: [
-                              Container(
-                                width: 7,
-                                height: 7,
-                                margin: const EdgeInsets.only(right: 6),
-                                decoration: const BoxDecoration(
-                                  color: AppColors.accentLive,
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              Expanded(
-                                child: Text(
-                                  '${liveProg.title}  ·  ${liveProg.timeRangeLabel}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    color: AppColors.textSecondary,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          SizedBox(
-                            width: 340,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(3),
-                              child: LinearProgressIndicator(
-                                value: liveProg.progressAt(now),
-                                minHeight: 3.5,
-                                backgroundColor: AppColors.borderSubtle,
-                                valueColor: const AlwaysStoppedAnimation<Color>(
-                                  AppColors.accentCyan,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ] else
-                          Text(
-                            channel!.groupName,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: AppColors.textMuted,
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Focus(
-                    focusNode: osdBarFocusNode,
-                    canRequestFocus: false,
-                    skipTraversal: true,
-                    onKeyEvent: onOsdKeyEvent,
-                    child: FocusTraversalGroup(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (isVod) ...[
-                            IconButton(
-                              tooltip: 'Retroceder 10s (←)',
-                              icon: const Icon(Icons.replay_10_rounded),
-                              onPressed: () => ctrl.seekRelative(
-                                const Duration(seconds: -10),
-                              ),
-                            ),
-                            IconButton(
-                              focusNode: playButtonFocusNode,
-                              tooltip: state.isPlaying
-                                  ? 'Pausar (Espacio)'
-                                  : 'Reanudar (Espacio)',
-                              icon: Icon(
-                                state.isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                size: 28,
-                              ),
-                              onPressed: ctrl.togglePlayPause,
-                            ),
-                            IconButton(
-                              tooltip: 'Adelantar 10s (→)',
-                              icon: const Icon(Icons.forward_10_rounded),
-                              onPressed: () => ctrl.seekRelative(
-                                const Duration(seconds: 10),
-                              ),
-                            ),
-                            if (state.nextEpisode != null)
-                              TextButton.icon(
-                                onPressed: ctrl.playNextEpisode,
-                                icon: const Icon(
-                                  Icons.skip_next_rounded,
-                                  size: 18,
-                                ),
-                                label: Text(
-                                  'Sig. (${state.nextEpisode!.episodeCode})',
+                                  ].join('  '),
                                   style: const TextStyle(
                                     fontSize: 11.5,
-                                    fontWeight: FontWeight.w700,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                    color: AppColors.signalAmber,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          if (isVod)
+                            Text(
+                              [
+                                if (vod!.contentType == MediaContentType.series)
+                                  vod.title,
+                                if (vod.year != null) '${vod.year}',
+                                if (vod.genres != null &&
+                                    vod.genres!.isNotEmpty)
+                                  vod.genres!,
+                                if (vod.genres == null) vod.groupName,
+                              ].join('   '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.inkSecondary,
+                              ),
+                            )
+                          else if (liveProg != null) ...[
+                            Row(
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  margin: const EdgeInsets.only(right: 7),
+                                  decoration: const BoxDecoration(
+                                    color: AppColors.onAirRed,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                Flexible(
+                                  child: Text(
+                                    liveProg.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Text(
+                                  liveProg.timeRangeLabel,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontFeatures: [FontFeature.tabularFigures()],
+                                    color: AppColors.inkMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            SizedBox(
+                              width: 320,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(2),
+                                child: LinearProgressIndicator(
+                                  value: liveProg.progressAt(now),
+                                  minHeight: 2.5,
+                                  backgroundColor: AppColors.hairline,
+                                  valueColor:
+                                      const AlwaysStoppedAnimation<Color>(
+                                    AppColors.signalAmber,
                                   ),
                                 ),
                               ),
-                          ] else ...[
-                            IconButton(
-                              tooltip: 'Canal anterior (↑)',
-                              icon: const Icon(Icons.skip_previous_rounded),
-                              onPressed: () => ctrl.zapRelative(-1),
                             ),
-                            IconButton(
-                              focusNode: playButtonFocusNode,
-                              tooltip: state.isPlaying
-                                  ? 'Pausar (Espacio)'
-                                  : 'Reanudar (Espacio)',
-                              icon: Icon(
-                                state.isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                              ),
-                              onPressed: ctrl.togglePlayPause,
-                            ),
-                            IconButton(
-                              tooltip: 'Canal siguiente (↓)',
-                              icon: const Icon(Icons.skip_next_rounded),
-                              onPressed: () => ctrl.zapRelative(1),
-                            ),
-                          ],
-                          if (audioTracks.length > 1)
-                            _OsdPopupFocusRing(
-                              child: PopupMenuButton<AudioTrack>(
-                                tooltip: 'Pista de audio',
-                                icon: const Icon(
-                                  Icons.audiotrack_rounded,
-                                  size: 20,
-                                ),
-                                color: AppColors.bgElevated,
-                                onSelected: ctrl.setAudioTrack,
-                                itemBuilder: (_) => audioTracks
-                                    .map(
-                                      (t) => PopupMenuItem(
-                                        value: t,
-                                        child: Text(
-                                          t.title ??
-                                              t.language ??
-                                              'Pista ${t.id}',
-                                        ),
-                                      ),
-                                    )
-                                    .toList(),
+                          ] else
+                            Text(
+                              channel!.groupName,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.inkMuted,
                               ),
                             ),
-                          if (subTracks.isNotEmpty)
-                            _OsdPopupFocusRing(
-                              child: PopupMenuButton<SubtitleTrack>(
-                                tooltip: 'Subtítulos',
-                                icon: const Icon(
-                                  Icons.subtitles_outlined,
-                                  size: 20,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Focus(
+                      focusNode: osdBarFocusNode,
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onKeyEvent: onOsdKeyEvent,
+                      child: FocusTraversalGroup(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (isVod) ...[
+                              IconButton(
+                                tooltip: 'Retroceder 10s (←)',
+                                icon: const Icon(Icons.replay_10_rounded),
+                                color: AppColors.inkSecondary,
+                                onPressed: () => ctrl.seekRelative(
+                                  const Duration(seconds: -10),
                                 ),
-                                color: AppColors.bgElevated,
-                                onSelected: ctrl.setSubtitleTrack,
-                                itemBuilder: (_) => [
-                                  PopupMenuItem(
-                                    value: SubtitleTrack.no(),
-                                    child: const Text('Desactivados'),
+                              ),
+                              IconButton(
+                                focusNode: playButtonFocusNode,
+                                tooltip: state.isPlaying
+                                    ? 'Pausar (Espacio)'
+                                    : 'Reanudar (Espacio)',
+                                icon: Icon(
+                                  state.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 28,
+                                ),
+                                color: AppColors.ink,
+                                onPressed: ctrl.togglePlayPause,
+                              ),
+                              IconButton(
+                                tooltip: 'Adelantar 10s (→)',
+                                icon: const Icon(Icons.forward_10_rounded),
+                                color: AppColors.inkSecondary,
+                                onPressed: () => ctrl.seekRelative(
+                                  const Duration(seconds: 10),
+                                ),
+                              ),
+                              if (state.nextEpisode != null)
+                                TextButton.icon(
+                                  onPressed: ctrl.playNextEpisode,
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: AppColors.ink,
                                   ),
-                                  ...subTracks
-                                      .where((t) => t.id != 'no')
+                                  icon: const Icon(
+                                    Icons.skip_next_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(
+                                    'Siguiente (${state.nextEpisode!.episodeCode})',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                            ] else ...[
+                              IconButton(
+                                tooltip: 'Canal anterior (↑)',
+                                icon: const Icon(Icons.skip_previous_rounded),
+                                color: AppColors.inkSecondary,
+                                onPressed: () => ctrl.zapRelative(-1),
+                              ),
+                              IconButton(
+                                focusNode: playButtonFocusNode,
+                                tooltip: state.isPlaying
+                                    ? 'Pausar (Espacio)'
+                                    : 'Reanudar (Espacio)',
+                                icon: Icon(
+                                  state.isPlaying
+                                      ? Icons.pause_rounded
+                                      : Icons.play_arrow_rounded,
+                                  size: 26,
+                                ),
+                                color: AppColors.ink,
+                                onPressed: ctrl.togglePlayPause,
+                              ),
+                              IconButton(
+                                tooltip: 'Canal siguiente (↓)',
+                                icon: const Icon(Icons.skip_next_rounded),
+                                color: AppColors.inkSecondary,
+                                onPressed: () => ctrl.zapRelative(1),
+                              ),
+                            ],
+                            if (audioTracks.length > 1)
+                              _OsdPopupFocusRing(
+                                child: PopupMenuButton<AudioTrack>(
+                                  tooltip: 'Pista de audio',
+                                  icon: const Icon(
+                                    Icons.audiotrack_rounded,
+                                    size: 19,
+                                    color: AppColors.inkSecondary,
+                                  ),
+                                  onSelected: ctrl.setAudioTrack,
+                                  itemBuilder: (_) => audioTracks
                                       .map(
                                         (t) => PopupMenuItem(
                                           value: t,
                                           child: Text(
                                             t.title ??
                                                 t.language ??
-                                                'Subtítulo ${t.id}',
+                                                'Pista ${t.id}',
                                           ),
                                         ),
+                                      )
+                                      .toList(),
+                                ),
+                              ),
+                            if (subTracks.isNotEmpty)
+                              _OsdPopupFocusRing(
+                                child: PopupMenuButton<SubtitleTrack>(
+                                  tooltip: 'Subtítulos',
+                                  icon: const Icon(
+                                    Icons.subtitles_outlined,
+                                    size: 19,
+                                    color: AppColors.inkSecondary,
+                                  ),
+                                  onSelected: ctrl.setSubtitleTrack,
+                                  itemBuilder: (_) => [
+                                    PopupMenuItem(
+                                      value: SubtitleTrack.no(),
+                                      child: const Text('Desactivados'),
+                                    ),
+                                    ...subTracks
+                                        .where((t) => t.id != 'no')
+                                        .map(
+                                          (t) => PopupMenuItem(
+                                            value: t,
+                                            child: Text(
+                                              t.title ??
+                                                  t.language ??
+                                                  'Subtítulo ${t.id}',
+                                            ),
+                                          ),
+                                        ),
+                                  ],
+                                ),
+                              ),
+                            if (PlatformCapabilities.isDesktop) ...[
+                              const SizedBox(width: 4),
+                              IconButton(
+                                tooltip: state.isMuted
+                                    ? 'Activar sonido (M)'
+                                    : 'Silenciar (M)',
+                                icon: Icon(
+                                  state.isMuted
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  size: 20,
+                                ),
+                                color: AppColors.inkSecondary,
+                                onPressed: ctrl.toggleMute,
+                              ),
+                              SizedBox(
+                                width: 76,
+                                child: ExcludeFocus(
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      trackHeight: 2.5,
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 5,
                                       ),
-                                ],
-                              ),
-                            ),
-                          if (PlatformCapabilities.isDesktop) ...[
-                            const SizedBox(width: 4),
-                            IconButton(
-                              tooltip: state.isMuted
-                                  ? 'Activar sonido (M)'
-                                  : 'Silenciar (M)',
-                              icon: Icon(
-                                state.isMuted
-                                    ? Icons.volume_off_rounded
-                                    : Icons.volume_up_rounded,
-                              ),
-                              onPressed: ctrl.toggleMute,
-                            ),
-                            SizedBox(
-                              width: 76,
-                              child: ExcludeFocus(
-                                child: SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 2.5,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 5.5,
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 10,
+                                      ),
                                     ),
-                                    overlayShape:
-                                        const RoundSliderOverlayShape(
-                                      overlayRadius: 11,
-                                    ),
-                                  ),
-                                  child: Slider(
-                                    value: state.isMuted ? 0 : state.volume,
-                                    min: 0,
-                                    max: 100,
-                                    activeColor: AppColors.accentCyan,
-                                    inactiveColor: AppColors.borderSubtle,
-                                    onChanged: (v) => ctrl.adjustVolume(
-                                      v - (state.isMuted ? 0 : state.volume),
+                                    child: Slider(
+                                      value: state.isMuted ? 0 : state.volume,
+                                      min: 0,
+                                      max: 100,
+                                      activeColor: AppColors.ink,
+                                      inactiveColor: AppColors.hairlineStrong,
+                                      onChanged: (v) => ctrl.adjustVolume(
+                                        v - (state.isMuted ? 0 : state.volume),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
-                          const SizedBox(width: 8),
-                          OutlinedButton.icon(
-                            onPressed: () => ctrl.toggleGuide(true),
-                            style: ButtonStyle(
-                              foregroundColor: WidgetStateProperty.all(
-                                AppColors.textPrimary,
-                              ),
-                              backgroundColor: WidgetStateProperty.resolveWith(
-                                (states) => states.contains(WidgetState.focused)
-                                    ? AppColors.accentCyan
-                                        .withValues(alpha: 0.2)
-                                    : AppColors.bgElevated
-                                        .withValues(alpha: 0.85),
-                              ),
-                              side: WidgetStateProperty.resolveWith(
-                                (states) => BorderSide(
-                                  color: states.contains(WidgetState.focused)
-                                      ? AppColors.accentCyan
-                                      : AppColors.borderStrong,
-                                  width: states.contains(WidgetState.focused)
-                                      ? 1.8
-                                      : 1.0,
-                                ),
-                              ),
-                              padding: WidgetStateProperty.all(
-                                const EdgeInsets.symmetric(
-                                  horizontal: 11,
-                                  vertical: 10,
-                                ),
-                              ),
-                            ),
-                            icon: Icon(
-                              isVod
-                                  ? Icons.grid_view_rounded
-                                  : Icons.view_quilt_rounded,
-                              size: 16,
-                            ),
-                            label: Text(
-                              isVod ? 'Catálogo' : 'Guía',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (PlatformCapabilities.isDesktop) ...[
-                            const SizedBox(width: 8),
-                            FilledButton.icon(
-                              onPressed: onToggleOsFullscreen,
-                              style: ButtonStyle(
-                                backgroundColor: WidgetStateProperty.all(
-                                  isOsFullscreen
-                                      ? AppColors.accentCyan
-                                      : AppColors.accentBluePill,
-                                ),
-                                foregroundColor: WidgetStateProperty.all(
-                                  isOsFullscreen
-                                      ? AppColors.bgVoid
-                                      : AppColors.accentCyan,
-                                ),
-                                side: WidgetStateProperty.resolveWith(
-                                  (states) => BorderSide(
-                                    color: states.contains(WidgetState.focused)
-                                        ? Colors.white
-                                        : AppColors.accentCyan
-                                            .withValues(alpha: 0.65),
-                                    width: states.contains(WidgetState.focused)
-                                        ? 1.8
-                                        : 1.0,
-                                  ),
-                                ),
-                                padding: WidgetStateProperty.all(
-                                  const EdgeInsets.symmetric(
-                                    horizontal: 11,
-                                    vertical: 10,
-                                  ),
-                                ),
-                              ),
-                              icon: Icon(
-                                isOsFullscreen
-                                    ? Icons.fullscreen_exit_rounded
-                                    : Icons.fullscreen_rounded,
-                                size: 18,
-                              ),
-                              label: Text(
-                                isOsFullscreen
-                                    ? 'Salir monitor (F11)'
+                            ],
+                            if (PlatformCapabilities.isDesktop) ...[
+                              const SizedBox(width: 6),
+                              IconButton(
+                                tooltip: isOsFullscreen
+                                    ? 'Salir de pantalla completa (F11)'
                                     : 'Pantalla completa (F11)',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
+                                icon: Icon(
+                                  isOsFullscreen
+                                      ? Icons.fullscreen_exit_rounded
+                                      : Icons.fullscreen_rounded,
+                                  size: 22,
                                 ),
+                                color: AppColors.ink,
+                                onPressed: onToggleOsFullscreen,
                               ),
-                            ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -578,13 +505,13 @@ class OsdChannelBanner extends ConsumerWidget {
         fit: isVod ? BoxFit.cover : BoxFit.contain,
         errorWidget: (_, _, _) => Icon(
           isVod ? Icons.movie_rounded : Icons.tv_rounded,
-          color: AppColors.textMuted,
+          color: AppColors.inkMuted,
         ),
       );
     }
     return Icon(
       isVod ? Icons.movie_rounded : Icons.tv_rounded,
-      color: AppColors.textMuted,
+      color: AppColors.inkMuted,
     );
   }
 
@@ -618,15 +545,109 @@ class _OsdPopupFocusRingState extends State<_OsdPopupFocusRing> {
         duration: const Duration(milliseconds: 110),
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: _focused
-              ? AppColors.accentCyan.withValues(alpha: 0.18)
-              : Colors.transparent,
+          color: _focused ? AppColors.surfaceLift : Colors.transparent,
           border: Border.all(
-            color: _focused ? AppColors.accentCyan : Colors.transparent,
-            width: 1.6,
+            color: _focused ? AppColors.focusRing : Colors.transparent,
+            width: 1.5,
           ),
         ),
         child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Top-left floating Back button synchronized with OSD visibility.
+/// Replaces the old bottom-right "Guía / Catálogo" button with an unobtrusive
+/// cinema back control over a soft top scrim.
+class OsdTopBackBar extends StatefulWidget {
+  final bool visible;
+  final VoidCallback onBack;
+
+  const OsdTopBackBar({
+    super.key,
+    required this.visible,
+    required this.onBack,
+  });
+
+  @override
+  State<OsdTopBackBar> createState() => _OsdTopBackBarState();
+}
+
+class _OsdTopBackBarState extends State<OsdTopBackBar> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ExcludeFocus(
+      child: IgnorePointer(
+        ignoring: !widget.visible,
+        child: AnimatedOpacity(
+          opacity: widget.visible ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 190),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  AppColors.canvas.withValues(alpha: 0.72),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Tooltip(
+                message: 'Volver (Esc)',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  onEnter: (_) => setState(() => _hovered = true),
+                  onExit: (_) => setState(() => _hovered = false),
+                  child: GestureDetector(
+                    onTap: widget.onBack,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 120),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _hovered
+                            ? AppColors.ink.withValues(alpha: 0.14)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.arrow_back_rounded,
+                            size: 21,
+                            color: AppColors.ink,
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'Volver',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.ink,
+                              shadows: [
+                                Shadow(color: Colors.black54, blurRadius: 8),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

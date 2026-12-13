@@ -1836,6 +1836,52 @@ class AppDatabase {
     );
   }
 
+  /// Removes a movie or an entire series from the Continue Watching shelf.
+  Future<void> clearVodResume(VodItem item) async {
+    final db = await database;
+    if (item.contentType == MediaContentType.series &&
+        item.seriesName != null &&
+        item.seriesName!.trim().isNotEmpty) {
+      await db.update(
+        'vod_items',
+        {
+          'resume_position_sec': 0,
+          'last_watched_ms': null,
+        },
+        where: "content_type = 'series' AND series_name = ?",
+        whereArgs: [item.seriesName!.trim()],
+      );
+      return;
+    }
+    if (item.id == null) return;
+    await db.update(
+      'vod_items',
+      {
+        'resume_position_sec': 0,
+        'last_watched_ms': null,
+      },
+      where: 'id = ?',
+      whereArgs: [item.id],
+    );
+  }
+
+  Future<SeriesSummary?> getSeriesSummaryByName(
+    String seriesName, {
+    int? playlistId,
+  }) async {
+    final target = seriesName.trim().toLowerCase();
+    if (target.isEmpty) return null;
+    final candidates = await queryUnifiedSeries(
+      playlistId: playlistId,
+      searchQuery: seriesName,
+      limit: 25,
+    );
+    for (final c in candidates) {
+      if (c.seriesName.trim().toLowerCase() == target) return c;
+    }
+    return candidates.isNotEmpty ? candidates.first : null;
+  }
+
   Future<List<VodItem>> searchVodItems(String query) async {
     final q = query.trim();
     if (q.isEmpty) return const [];

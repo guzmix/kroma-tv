@@ -14,11 +14,10 @@ import 'vod_detail_dialogs.dart';
 import 'vod_nuvio_shelves.dart';
 import 'vod_poster_card.dart';
 
-/// Nuvio / Netflix / HBO-style Movies & Series Experience:
-/// - Mode 1 (Default): Full-bleed Hero Banner + Continue Watching + Top 25 (Bayesian multi-source
-///   IMDb + Letterboxd + TMDB) + Branded Platforms + Unified Genres + Decades + Genre Carousels.
-/// - Mode 2 (Explorer): Cross-platform unified grid with combinable filters
-///   (Platform × Genre × Decade × Favorites × Search × Sort).
+/// Editorial Cinema Movies & Series Experience:
+/// - Mode 1 (Default): Full-bleed Hero Banner + Continue Watching + Top 25
+///   + Platforms + Unified Genres + Decades + Genre Carousels.
+/// - Mode 2 (Explorer): Cross-platform unified grid with borderless combinable filters.
 const String _kAllFilterSentinel = '__ALL__';
 
 class VodCatalogView extends ConsumerStatefulWidget {
@@ -59,7 +58,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   void _openMovieDetail(VodItem movie) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.8),
+      barrierColor: Colors.black.withValues(alpha: 0.78),
       builder: (_) => MovieDetailDialog(movie: movie),
     );
   }
@@ -67,7 +66,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   void _openSeriesDetail(SeriesSummary series) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.8),
+      barrierColor: Colors.black.withValues(alpha: 0.78),
       builder: (_) => SeriesDetailDialog(series: series),
     );
   }
@@ -95,7 +94,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
     if (totalInDb == 0) {
       return Container(
-        color: const Color(0xFF090C11),
+        color: AppColors.canvas,
         child: state.isHydratingVod
             ? const _HydratingVodState()
             : _EmptyVodState(
@@ -109,7 +108,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         widget.isSeries ? state.seriesExplorerOpen : state.movieExplorerOpen;
 
     return Container(
-      color: const Color(0xFF090C11),
+      color: AppColors.canvas,
       child: explorerOpen
           ? _buildUnifiedExplorer(state, ctrl)
           : _buildCinematicHome(state, ctrl),
@@ -117,7 +116,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   }
 
   // =========================================================================
-  // MODE 1: NUVIO / NETFLIX CINEMATIC HOME
+  // MODE 1: CINEMATIC HOME
   // =========================================================================
 
   Widget _buildCinematicHome(KromaAppState state, KromaController ctrl) {
@@ -128,7 +127,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       key: PageStorageKey('vod_home_${widget.isSeries ? "series" : "movies"}'),
       scrollCacheExtent: const ScrollCacheExtent.pixels(900),
       slivers: [
-        // 1. Full-Bleed Auto-Rotating Cinema Hero Banner
+        // 1. Full-Bleed Cinema Hero Banner
         SliverToBoxAdapter(
           child: _VodHeroBanner(
             isSeries: widget.isSeries,
@@ -151,12 +150,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           ),
         ),
 
-        // 2. Continue Watching (16:9 backdrop cards with progress bar)
+        // 2. Continue Watching
         if (home.continueWatching.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Continuar viendo',
-              height: 168,
+              height: 162,
               itemScrollStep: 600,
               itemCount: home.continueWatching.length,
               itemBuilder: (_, idx) {
@@ -164,18 +163,28 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 return ContinueWatchingCard(
                   item: item,
                   onTap: () => ctrl.playVod(item),
+                  onPlayFromStart: () =>
+                      ctrl.playVod(item, startFromBeginning: true),
+                  onMoreInfo: () async {
+                    if (item.contentType == MediaContentType.series) {
+                      final summary = await ctrl.resolveSeriesForVodItem(item);
+                      if (mounted) _openSeriesDetail(summary);
+                    } else {
+                      _openMovieDetail(item);
+                    }
+                  },
+                  onRemove: () => ctrl.removeFromContinueWatching(item),
                 );
               },
             ),
           ),
 
-        // 3. Top 25 Ranked (Acclaimed Classics + Multi-Source Average)
+        // 3. Top 25 Ranked
         SliverToBoxAdapter(
           child: widget.isSeries
               ? NuvioHorizontalShelf(
                   title: 'Top 25 Series',
-                  badgeText: 'IMDb · TMDB',
-                  height: 292,
+                  height: 286,
                   onSeeAll: () => ctrl.openSeriesExplorer(
                     sortMode: VodSortMode.acclaimed,
                   ),
@@ -183,7 +192,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   itemBuilder: (_, idx) {
                     final s = home.topSeries[idx];
                     return SizedBox(
-                      width: 158,
+                      width: 156,
                       child: VodPosterCard(
                         title: s.seriesName,
                         posterUrl: s.posterUrl,
@@ -203,8 +212,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 )
               : NuvioHorizontalShelf(
                   title: 'Top 25 Películas',
-                  badgeText: 'Media IMDb · Letterboxd · TMDB',
-                  height: 292,
+                  height: 286,
                   onSeeAll: () => ctrl.openMovieExplorer(
                     sortMode: VodSortMode.acclaimed,
                   ),
@@ -212,7 +220,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   itemBuilder: (_, idx) {
                     final m = home.topMovies[idx];
                     return SizedBox(
-                      width: 158,
+                      width: 156,
                       child: VodPosterCard(
                         title: m.cleanTitle,
                         posterUrl: m.posterUrl,
@@ -233,13 +241,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 ),
         ),
 
-        // 4. Streaming Platforms (Netflix, Prime Video, Disney+, HBO Max, Apple TV+, Hulu)
+        // 4. Streaming Platforms
         if (platforms.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Plataformas',
-              badgeText: 'Categorías unificadas',
-              height: 118,
+              height: 108,
               itemScrollStep: 520,
               itemCount: platforms.length,
               itemBuilder: (_, idx) {
@@ -255,13 +262,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 5. Unified Genres (merges Netflix + HBO + Disney + Prime + Apple + Hulu)
+        // 5. Unified Genres
         if (home.genreCards.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Géneros',
-              badgeText: 'Todas las plataformas',
-              height: 126,
+              height: 118,
               itemScrollStep: 520,
               itemCount: home.genreCards.length,
               itemBuilder: (_, idx) {
@@ -276,7 +282,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 6. Decades (20s, 10s, 00s, 90s, 80s, < 80s)
+        // 6. Decades
         if (home.decadeCounts.isNotEmpty)
           SliverToBoxAdapter(
             child: Builder(
@@ -286,7 +292,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                     .toList();
                 return NuvioHorizontalShelf(
                   title: 'Décadas',
-                  height: 116,
+                  height: 108,
                   itemScrollStep: 480,
                   itemCount: activeDecades.length,
                   itemBuilder: (_, idx) {
@@ -311,7 +317,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 288,
+                height: 282,
                 onSeeAll: () => ctrl.openMovieExplorer(genre: entry.key),
                 itemCount: entry.value.length,
                 itemBuilder: (_, idx) {
@@ -320,7 +326,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                     m.title,
                   );
                   return SizedBox(
-                    width: 156,
+                    width: 154,
                     child: VodPosterCard(
                       title: m.cleanTitle,
                       posterUrl: m.posterUrl,
@@ -345,13 +351,13 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 288,
+                height: 282,
                 onSeeAll: () => ctrl.openSeriesExplorer(genre: entry.key),
                 itemCount: entry.value.length,
                 itemBuilder: (_, idx) {
                   final s = entry.value[idx];
                   return SizedBox(
-                    width: 156,
+                    width: 154,
                     child: VodPosterCard(
                       title: s.seriesName,
                       posterUrl: s.posterUrl,
@@ -359,7 +365,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       rating: s.rating,
                       metadataFetched: s.metadataFetched,
                       topCenterPill: s.seasonCount > 1
-                          ? '${s.seasonCount} Temp'
+                          ? '${s.seasonCount} temp.'
                           : null,
                       subtitleExtra: s.platform != 'Otros' ? s.platform : null,
                       isFavorite: s.isFavorite,
@@ -379,13 +385,14 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   }
 
   // =========================================================================
-  // MODE 2: UNIFIED CROSS-PLATFORM FILTERABLE EXPLORER
+  // MODE 2: UNIFIED CROSS-PLATFORM EXPLORER (borderless inline filter strip)
   // =========================================================================
 
   Widget _buildUnifiedExplorer(KromaAppState state, KromaController ctrl) {
     final home = widget.isSeries ? state.seriesHomeData : state.movieHomeData;
-    final selectedPlatform =
-        widget.isSeries ? state.seriesPlatformFilter : state.moviePlatformFilter;
+    final selectedPlatform = widget.isSeries
+        ? state.seriesPlatformFilter
+        : state.moviePlatformFilter;
     final selectedGenre =
         widget.isSeries ? state.seriesGenreFilter : state.movieGenreFilter;
     final selectedDecade =
@@ -429,94 +436,79 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
     return Column(
       children: [
-        // Explorer Header + Combinable Filter Controls
         Container(
-          padding: const EdgeInsets.fromLTRB(26, 14, 26, 14),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0E131B),
-            border: Border(
-              bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
-            ),
+          padding: const EdgeInsets.fromLTRB(28, 16, 28, 14),
+          decoration: const BoxDecoration(
+            color: AppColors.canvas,
+            border: Border(bottom: BorderSide(color: AppColors.hairline)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  OutlinedButton.icon(
+                  TextButton.icon(
                     onPressed: () => widget.isSeries
                         ? ctrl.closeSeriesExplorer()
                         : ctrl.closeMovieExplorer(),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.2),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(20),
-                      ),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.inkSecondary,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
+                        horizontal: 8,
+                        vertical: 8,
                       ),
                     ),
                     icon: const Icon(Icons.arrow_back_rounded, size: 17),
                     label: const Text(
                       'Inicio',
-                      style: TextStyle(fontWeight: FontWeight.w700),
+                      style: TextStyle(fontWeight: FontWeight.w500),
                     ),
                   ),
-                  const SizedBox(width: 14),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.baseline,
+                      textBaseline: TextBaseline.alphabetic,
                       children: [
                         Flexible(
                           child: Text(
-                            titleParts.join(' · '),
+                            titleParts.join('  /  '),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 19,
-                              fontWeight: FontWeight.w800,
-                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.3,
+                              color: AppColors.ink,
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.08),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            '$count resultados',
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.accentCyan,
-                            ),
+                        const SizedBox(width: 12),
+                        Text(
+                          '$count',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                            color: AppColors.inkMuted,
                           ),
                         ),
                       ],
                     ),
                   ),
                   SizedBox(
-                    width: 268,
+                    width: 260,
                     child: TvTextField(
                       controller: _explorerSearchCtrl,
                       labelText: widget.isSeries
                           ? 'Buscar series'
                           : 'Buscar películas',
-                      hintText: 'Escribe título...',
+                      hintText: 'Escribe un título',
                       onChanged: _onSearchChanged,
                       prefixIcon: const Icon(
                         Icons.search_rounded,
-                        size: 17,
-                        color: AppColors.textMuted,
+                        size: 16,
+                        color: AppColors.inkMuted,
                       ),
                       suffixIcon: _explorerSearchCtrl.text.isNotEmpty
                           ? IconButton(
@@ -533,15 +525,14 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
               ),
               const SizedBox(height: 12),
 
-              // Combinable Filter Pills: Platform × Genre × Decade × Favorites × Sort
+              // Borderless inline filter controls (soft tint only when active or focused)
               Wrap(
-                spacing: 10,
-                runSpacing: 8,
+                spacing: 8,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _FilterDropdownPill<String>(
-                    icon: Icons.live_tv_rounded,
-                    label: selectedPlatform ?? 'Todas las plataformas',
+                  _FilterDropdownControl<String>(
+                    label: selectedPlatform ?? 'Plataforma',
                     active: selectedPlatform != null,
                     items: [
                       const PopupMenuItem<String>(
@@ -567,10 +558,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       }
                     },
                   ),
-
-                  _FilterDropdownPill<String>(
-                    icon: Icons.category_outlined,
-                    label: selectedGenre ?? 'Todos los géneros',
+                  _FilterDropdownControl<String>(
+                    label: selectedGenre ?? 'Género',
                     active: selectedGenre != null,
                     items: [
                       const PopupMenuItem<String>(
@@ -596,16 +585,14 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       }
                     },
                   ),
-
-                  _FilterDropdownPill<String>(
-                    icon: Icons.calendar_today_rounded,
+                  _FilterDropdownControl<String>(
                     label: selectedDecade != null
                         ? (VodTaxonomy.decades
                                 .where((d) => d.$1 == selectedDecade)
                                 .firstOrNull
                                 ?.$2 ??
                             selectedDecade)
-                        : 'Todas las décadas',
+                        : 'Década',
                     active: selectedDecade != null,
                     items: [
                       const PopupMenuItem<String>(
@@ -634,10 +621,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       }
                     },
                   ),
-
-                  // Favorites Toggle Pill
-                  InkWell(
-                    borderRadius: BorderRadius.circular(20),
+                  TvFocusable(
                     onTap: () {
                       if (widget.isSeries) {
                         ctrl.updateSeriesExplorerFilters(
@@ -649,20 +633,27 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                         );
                       }
                     },
-                    child: Container(
+                    builder: (context, highlighted, focused) =>
+                        AnimatedContainer(
+                      duration: const Duration(milliseconds: 110),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 13,
-                        vertical: 7.5,
+                        horizontal: 10,
+                        vertical: 6,
                       ),
                       decoration: BoxDecoration(
-                        color: onlyFav
-                            ? AppColors.accentLive.withValues(alpha: 0.2)
-                            : Colors.white.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(20),
+                        color: focused
+                            ? AppColors.surfaceLift
+                            : (onlyFav
+                                ? AppColors.onAirRed.withValues(alpha: 0.14)
+                                : (highlighted
+                                    ? AppColors.ink.withValues(alpha: 0.06)
+                                    : Colors.transparent)),
+                        borderRadius: BorderRadius.circular(7),
                         border: Border.all(
-                          color: onlyFav
-                              ? AppColors.accentLive
-                              : Colors.white.withValues(alpha: 0.14),
+                          color: focused
+                              ? AppColors.focusRing
+                              : Colors.transparent,
+                          width: 1.5,
                         ),
                       ),
                       child: Row(
@@ -672,32 +663,31 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                             onlyFav
                                 ? Icons.favorite_rounded
                                 : Icons.favorite_border_rounded,
-                            size: 15,
+                            size: 14,
                             color: onlyFav
-                                ? AppColors.accentLive
-                                : const Color(0xFFC5D0DE),
+                                ? AppColors.onAirRed
+                                : AppColors.inkSecondary,
                           ),
                           const SizedBox(width: 6),
                           Text(
                             'Favoritos',
                             style: TextStyle(
-                              fontSize: 12.2,
-                              fontWeight: FontWeight.w700,
-                              color: onlyFav
-                                  ? Colors.white
-                                  : const Color(0xFFC5D0DE),
+                              fontSize: 12.5,
+                              fontWeight:
+                                  onlyFav ? FontWeight.w600 : FontWeight.w500,
+                              color: (onlyFav || highlighted || focused)
+                                  ? AppColors.ink
+                                  : AppColors.inkSecondary,
                             ),
                           ),
                         ],
                       ),
                     ),
                   ),
-
-                  // Sort Dropdown Pill
-                  _FilterDropdownPill<VodSortMode>(
-                    icon: Icons.sort_rounded,
+                  _FilterDropdownControl<VodSortMode>(
                     label: sortMode.label,
                     active: false,
+                    leadingIcon: Icons.sort_rounded,
                     items: VodSortMode.values
                         .map(
                           (m) => PopupMenuItem<VodSortMode>(
@@ -710,9 +700,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                         ? ctrl.setSeriesSortMode(m)
                         : ctrl.setMovieSortMode(m),
                   ),
-
                   if (hasAnyFilter)
-                    TextButton.icon(
+                    TextButton(
                       onPressed: () {
                         _explorerSearchCtrl.clear();
                         if (widget.isSeries) {
@@ -721,11 +710,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                           ctrl.openMovieExplorer();
                         }
                       },
-                      icon: const Icon(Icons.filter_alt_off_rounded, size: 16),
-                      label: const Text('Limpiar filtros'),
                       style: TextButton.styleFrom(
-                        foregroundColor: AppColors.accentCyan,
+                        foregroundColor: AppColors.signalAmber,
                       ),
+                      child: const Text('Limpiar filtros'),
                     ),
                 ],
               ),
@@ -740,22 +728,16 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
-                        Icons.movie_filter_outlined,
-                        size: 46,
-                        color: AppColors.textMuted,
-                      ),
-                      const SizedBox(height: 12),
                       const Text(
-                        'No hay títulos que coincidan con estos filtros',
+                        'No hay títulos que coincidan con estos filtros.',
                         style: TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textSecondary,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.inkSecondary,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      OutlinedButton(
+                      const SizedBox(height: 14),
+                      TextButton(
                         onPressed: () {
                           _explorerSearchCtrl.clear();
                           if (widget.isSeries) {
@@ -764,6 +746,9 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                             ctrl.openMovieExplorer();
                           }
                         },
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.ink,
+                        ),
                         child: const Text('Restablecer filtros'),
                       ),
                     ],
@@ -771,12 +756,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 )
               : GridView.builder(
                   scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-                  padding: const EdgeInsets.fromLTRB(26, 20, 26, 36),
+                  padding: const EdgeInsets.fromLTRB(28, 22, 28, 36),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 186,
+                    maxCrossAxisExtent: 184,
                     childAspectRatio: 0.58,
                     crossAxisSpacing: 16,
-                    mainAxisSpacing: 20,
+                    mainAxisSpacing: 22,
                   ),
                   itemCount: count,
                   itemBuilder: (_, idx) {
@@ -789,7 +774,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                         rating: s.rating,
                         metadataFetched: s.metadataFetched,
                         topCenterPill: s.seasonCount > 1
-                            ? '${s.seasonCount} Temp'
+                            ? '${s.seasonCount} temp.'
                             : null,
                         subtitleExtra:
                             s.platform != 'Otros' ? s.platform : null,
@@ -827,7 +812,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   }
 }
 
-/// Full-bleed auto-rotating Nuvio Hero Banner at the top of Movies / Series Home.
+/// Full-bleed auto-rotating Cinema Hero Banner (zero eyebrow pills, zero boxed ratings).
 class _VodHeroBanner extends StatefulWidget {
   final bool isSeries;
   final List<VodItem> heroMovies;
@@ -950,7 +935,7 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
 
     final metaPieces = <String>[
       if (apiGenres != null && apiGenres.isNotEmpty)
-        apiGenres.split(',').take(3).map((e) => e.trim()).join(' · ')
+        apiGenres.split(',').take(2).map((e) => e.trim()).join(', ')
       else if (genre != 'Otros')
         genre,
       if (year != null) '$year',
@@ -961,135 +946,108 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
       onEnter: (_) => _hovered = true,
       onExit: (_) => _hovered = false,
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height < 640 ? 310 : 425,
+        height: MediaQuery.sizeOf(context).height < 640 ? 310 : 420,
         width: double.infinity,
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Animated crossfade cinema backdrop
+            // Crossfade cinema backdrop
             AnimatedSwitcher(
-              duration: const Duration(milliseconds: 650),
+              duration: const Duration(milliseconds: 600),
               child: Container(
                 key: ValueKey('hero_bg_${widget.isSeries}_$title'),
                 width: double.infinity,
                 height: double.infinity,
-                color: const Color(0xFF0C1018),
+                color: AppColors.canvas,
                 child: (bgUrl != null && bgUrl.startsWith('http'))
                     ? CachedNetworkImage(
                         imageUrl: bgUrl,
                         fit: BoxFit.cover,
-                        alignment: const Alignment(0.25, -0.25),
+                        alignment: const Alignment(0.25, -0.22),
                         errorWidget: (_, _, _) => const SizedBox.shrink(),
                       )
                     : null,
               ),
             ),
 
-            // Left-to-right dark cinema vignette (keeps right side visually rich)
+            // Left-to-right matte theater scrim
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.centerLeft,
                   end: Alignment.centerRight,
-                  stops: [0.0, 0.36, 0.68, 1.0],
+                  stops: [0.0, 0.36, 0.70, 1.0],
                   colors: [
-                    Color(0xFA090C11),
-                    Color(0xDD090C11),
-                    Color(0x55090C11),
-                    Color(0x20090C11),
+                    Color(0xFA0E0F12),
+                    Color(0xDF0E0F12),
+                    Color(0x520E0F12),
+                    Color(0x180E0F12),
                   ],
                 ),
               ),
             ),
 
-            // Bottom seamless melt into obsidian canvas
+            // Bottom seamless melt into canvas
             const DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  stops: [0.0, 0.55, 0.84, 1.0],
+                  stops: [0.0, 0.52, 0.85, 1.0],
                   colors: [
-                    Color(0x45090C11),
+                    Color(0x500E0F12),
                     Colors.transparent,
-                    Color(0xC8090C11),
-                    Color(0xFF090C11),
+                    Color(0xCC0E0F12),
+                    Color(0xFF0E0F12),
                   ],
                 ),
               ),
             ),
 
-            // Top-right floating Explorer & Favorites quick pill buttons
+            // Top-right borderless ghost links (Favoritos, Explorar)
             Positioned(
-              top: 18,
+              top: 16,
               right: 28,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  _HeroGlassPillButton(
-                    icon: Icons.favorite_rounded,
-                    iconColor: AppColors.accentLive,
+                  _HeroGhostAction(
+                    icon: Icons.favorite_border_rounded,
                     label: 'Favoritos',
                     onTap: widget.onOpenFavorites,
                   ),
-                  const SizedBox(width: 10),
-                  _HeroGlassPillButton(
+                  const SizedBox(width: 8),
+                  _HeroGhostAction(
                     icon: Icons.tune_rounded,
-                    iconColor: AppColors.accentCyan,
-                    label: 'Explorar y Filtrar',
+                    label: 'Explorar catálogo',
                     onTap: widget.onOpenExplorerAll,
                   ),
                 ],
               ),
             ),
 
-            // Left Content Block (Title, Meta, Multi-Source Ratings, Plot, White Pill CTA)
+            // Left Editorial Content Block
             Positioned(
-              left: 36,
-              bottom: 34,
+              left: 34,
+              bottom: 30,
               right: 220,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 660),
+                constraints: const BoxConstraints(maxWidth: 580),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Subtle top rank eyebrow
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.18),
-                        ),
-                      ),
-                      child: Text(
-                        '#${safeIdx + 1} EN TU CATÁLOGO',
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.0,
-                          color: Color(0xFFE6EEF8),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // Bold Editorial Title
                     Text(
                       title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 38,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.9,
-                        height: 1.08,
-                        color: Colors.white,
+                        fontFamily: AppFonts.display,
+                        fontSize: 46,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.2,
+                        height: 1.02,
+                        color: AppColors.ink,
                         shadows: [
                           Shadow(color: Colors.black87, blurRadius: 20),
                         ],
@@ -1097,21 +1055,26 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Genres · Year · Platform
                     if (metaPieces.isNotEmpty)
-                      Text(
-                        metaPieces.join('  •  '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFFC8D3E1),
-                        ),
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 4,
+                        children: metaPieces
+                            .map(
+                              (piece) => Text(
+                                piece,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  fontFeatures: [FontFeature.tabularFigures()],
+                                  color: AppColors.inkSecondary,
+                                ),
+                              ),
+                            )
+                            .toList(),
                       ),
                     const SizedBox(height: 10),
 
-                    // Multi-Source Rating Breakdown (Average + IMDb + Letterboxd + Votes)
                     MultiSourceRatingBreakdown(
                       compositeRating: rating,
                       imdbRating: imdb,
@@ -1124,24 +1087,21 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
 
                     const SizedBox(height: 12),
 
-                    // Synopsis
-                    Text(
-                      (plot != null && plot.trim().isNotEmpty)
-                          ? plot.trim()
-                          : 'Descubre este título destacado de tu catálogo con mejora de imagen GPU en tiempo real.',
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13.8,
-                        height: 1.46,
-                        color: Color(0xFFB8C4D4),
+                    if (plot != null && plot.trim().isNotEmpty)
+                      Text(
+                        plot.trim(),
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          height: 1.48,
+                          color: Color(0xFFB5B9C4),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
 
-                    // Action Buttons (Nuvio iconic white pill CTA + Play + Heart)
                     Wrap(
-                      spacing: 12,
+                      spacing: 10,
                       runSpacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
@@ -1153,84 +1113,28 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                               widget.onOpenSeriesDetail(series);
                             }
                           },
-                          style: ButtonStyle(
-                            backgroundColor: WidgetStateProperty.all(
-                              Colors.white,
-                            ),
-                            foregroundColor: WidgetStateProperty.all(
-                              const Color(0xFF0A0D12),
-                            ),
-                            side: WidgetStateProperty.resolveWith((states) {
-                              if (states.contains(WidgetState.focused)) {
-                                return const BorderSide(
-                                  color: AppColors.accentCyan,
-                                  width: 2.2,
-                                );
-                              }
-                              return BorderSide.none;
-                            }),
-                            shape: WidgetStateProperty.all(
-                              RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(26),
-                              ),
-                            ),
-                            padding: WidgetStateProperty.all(
-                              const EdgeInsets.symmetric(
-                                horizontal: 26,
-                                vertical: 15,
-                              ),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 22,
+                              vertical: 13,
                             ),
                           ),
-                          child: const Text(
-                            'Ver detalles',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
+                          child: const Text('Ver detalles'),
                         ),
                         if (movie != null)
                           OutlinedButton.icon(
                             onPressed: () => widget.onPlayMovie(movie),
-                            style: ButtonStyle(
-                              backgroundColor: WidgetStateProperty.resolveWith(
-                                (states) => states.contains(WidgetState.focused)
-                                    ? AppColors.accentCyan
-                                        .withValues(alpha: 0.22)
-                                    : Colors.white.withValues(alpha: 0.12),
-                              ),
-                              foregroundColor: WidgetStateProperty.all(
-                                Colors.white,
-                              ),
-                              side: WidgetStateProperty.resolveWith(
-                                (states) => BorderSide(
-                                  color: states.contains(WidgetState.focused)
-                                      ? AppColors.accentCyan
-                                      : Colors.white.withValues(alpha: 0.25),
-                                  width: states.contains(WidgetState.focused)
-                                      ? 1.8
-                                      : 1.0,
-                                ),
-                              ),
-                              shape: WidgetStateProperty.all(
-                                RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(26),
-                                ),
-                              ),
-                              padding: WidgetStateProperty.all(
-                                const EdgeInsets.symmetric(
-                                  horizontal: 20,
-                                  vertical: 14,
-                                ),
+                            style: OutlinedButton.styleFrom(
+                              backgroundColor:
+                                  AppColors.ink.withValues(alpha: 0.11),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 12,
                               ),
                             ),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                            icon: const Icon(Icons.play_arrow_rounded, size: 19),
                             label: Text(
                               movie.hasResume ? 'Continuar' : 'Reproducir',
-                              style: const TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w700,
-                              ),
                             ),
                           ),
                         IconButton(
@@ -1244,32 +1148,14 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                               widget.onToggleSeriesFav(series);
                             }
                           },
-                          style: ButtonStyle(
-                            backgroundColor: WidgetStateProperty.resolveWith(
-                              (states) => states.contains(WidgetState.focused)
-                                  ? AppColors.accentCyan.withValues(alpha: 0.22)
-                                  : Colors.white.withValues(alpha: 0.12),
-                            ),
-                            side: WidgetStateProperty.resolveWith(
-                              (states) => BorderSide(
-                                color: states.contains(WidgetState.focused)
-                                    ? AppColors.accentCyan
-                                    : Colors.white.withValues(alpha: 0.22),
-                                width: states.contains(WidgetState.focused)
-                                    ? 1.8
-                                    : 1.0,
-                              ),
-                            ),
-                            padding: WidgetStateProperty.all(
-                              const EdgeInsets.all(11),
-                            ),
-                          ),
                           icon: Icon(
                             isFav
                                 ? Icons.favorite_rounded
                                 : Icons.favorite_border_rounded,
                             size: 20,
-                            color: isFav ? AppColors.accentLive : Colors.white,
+                            color: isFav
+                                ? AppColors.onAirRed
+                                : AppColors.inkSecondary,
                           ),
                         ),
                       ],
@@ -1279,11 +1165,11 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
               ),
             ),
 
-            // Bottom-Right Nuvio Carousel Pagination Dots
+            // Bottom-Right Subtle Carousel Pagination
             if (_count > 1)
               Positioned(
                 right: 32,
-                bottom: 36,
+                bottom: 34,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: List.generate(_count, (i) {
@@ -1293,15 +1179,15 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                       child: MouseRegion(
                         cursor: SystemMouseCursors.click,
                         child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 240),
-                          margin: const EdgeInsets.symmetric(horizontal: 4),
-                          width: active ? 28 : 7,
-                          height: 7,
+                          duration: const Duration(milliseconds: 220),
+                          margin: const EdgeInsets.symmetric(horizontal: 3.5),
+                          width: active ? 22 : 6,
+                          height: 4,
                           decoration: BoxDecoration(
                             color: active
-                                ? Colors.white
-                                : Colors.white.withValues(alpha: 0.35),
-                            borderRadius: BorderRadius.circular(4),
+                                ? AppColors.ink
+                                : AppColors.ink.withValues(alpha: 0.28),
+                            borderRadius: BorderRadius.circular(2),
                           ),
                         ),
                       ),
@@ -1316,15 +1202,13 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
   }
 }
 
-class _HeroGlassPillButton extends StatelessWidget {
+class _HeroGhostAction extends StatelessWidget {
   final IconData icon;
-  final Color iconColor;
   final String label;
   final VoidCallback onTap;
 
-  const _HeroGlassPillButton({
+  const _HeroGhostAction({
     required this.icon,
-    required this.iconColor,
     required this.label,
     required this.onTap,
   });
@@ -1333,31 +1217,41 @@ class _HeroGlassPillButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return TvFocusable(
       onTap: onTap,
-      builder: (context, highlighted, focused) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
-          color: highlighted
-              ? const Color(0xFF142238).withValues(alpha: 0.88)
-              : const Color(0xFF0A0E15).withValues(alpha: 0.72),
-          borderRadius: BorderRadius.circular(22),
+          color: focused
+              ? AppColors.surfaceLift
+              : (highlighted
+                  ? AppColors.canvas.withValues(alpha: 0.65)
+                  : Colors.transparent),
+          borderRadius: BorderRadius.circular(7),
           border: Border.all(
-            color: focused
-                ? AppColors.accentCyan
-                : Colors.white.withValues(alpha: 0.18),
-            width: focused ? 1.8 : 1,
+            color: focused ? AppColors.focusRing : Colors.transparent,
+            width: 1.5,
           ),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: iconColor),
-            const SizedBox(width: 7),
+            Icon(
+              icon,
+              size: 15,
+              color: (focused || highlighted)
+                  ? AppColors.ink
+                  : AppColors.ink.withValues(alpha: 0.8),
+            ),
+            const SizedBox(width: 6),
             Text(
               label,
-              style: const TextStyle(
-                fontSize: 12.2,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: (focused || highlighted)
+                    ? AppColors.ink
+                    : AppColors.ink.withValues(alpha: 0.85),
+                shadows: const [Shadow(color: Colors.black54, blurRadius: 8)],
               ),
             ),
           ],
@@ -1367,15 +1261,15 @@ class _HeroGlassPillButton extends StatelessWidget {
   }
 }
 
-class _FilterDropdownPill<T> extends StatefulWidget {
-  final IconData icon;
+class _FilterDropdownControl<T> extends StatefulWidget {
+  final IconData? leadingIcon;
   final String label;
   final bool active;
   final List<PopupMenuEntry<T>> items;
   final void Function(T) onSelected;
 
-  const _FilterDropdownPill({
-    required this.icon,
+  const _FilterDropdownControl({
+    this.leadingIcon,
     required this.label,
     required this.active,
     required this.items,
@@ -1383,11 +1277,13 @@ class _FilterDropdownPill<T> extends StatefulWidget {
   });
 
   @override
-  State<_FilterDropdownPill<T>> createState() => _FilterDropdownPillState<T>();
+  State<_FilterDropdownControl<T>> createState() =>
+      _FilterDropdownControlState<T>();
 }
 
-class _FilterDropdownPillState<T> extends State<_FilterDropdownPill<T>> {
+class _FilterDropdownControlState<T> extends State<_FilterDropdownControl<T>> {
   bool _focused = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1396,65 +1292,67 @@ class _FilterDropdownPillState<T> extends State<_FilterDropdownPill<T>> {
       onFocusChange: (f) {
         if (_focused != f) setState(() => _focused = f);
       },
-      child: PopupMenuButton<T>(
-        color: const Color(0xFF161D29),
-        onSelected: widget.onSelected,
-        itemBuilder: (_) => widget.items,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7.5),
-          decoration: BoxDecoration(
-            color: _focused
-                ? const Color(0xFF17456E)
-                : (widget.active
-                    ? AppColors.accentCyan.withValues(alpha: 0.16)
-                    : Colors.white.withValues(alpha: 0.06)),
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: (_focused || widget.active)
-                  ? AppColors.accentCyan
-                  : Colors.white.withValues(alpha: 0.14),
-              width: _focused ? 2.2 : 1,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: PopupMenuButton<T>(
+          onSelected: widget.onSelected,
+          itemBuilder: (_) => widget.items,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: _focused
+                  ? AppColors.surfaceLift
+                  : (widget.active
+                      ? AppColors.signalAmber.withValues(alpha: 0.14)
+                      : (_hovered
+                          ? AppColors.ink.withValues(alpha: 0.06)
+                          : Colors.transparent)),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: _focused ? AppColors.focusRing : Colors.transparent,
+                width: 1.5,
+              ),
             ),
-            boxShadow: _focused
-                ? [
-                    BoxShadow(
-                      color: AppColors.accentCyan.withValues(alpha: 0.35),
-                      blurRadius: 12,
-                    ),
-                  ]
-                : null,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                widget.icon,
-                size: 15,
-                color: (_focused || widget.active)
-                    ? AppColors.accentCyan
-                    : const Color(0xFFAAB8C9),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                widget.label,
-                style: TextStyle(
-                  fontSize: 12.2,
-                  fontWeight: FontWeight.w700,
-                  color: (_focused || widget.active)
-                      ? Colors.white
-                      : const Color(0xFFD0DBE8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (widget.leadingIcon != null) ...[
+                  Icon(
+                    widget.leadingIcon,
+                    size: 14,
+                    color: widget.active
+                        ? AppColors.signalAmber
+                        : AppColors.inkMuted,
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight:
+                        widget.active ? FontWeight.w600 : FontWeight.w500,
+                    color: _focused
+                        ? AppColors.ink
+                        : (widget.active
+                            ? AppColors.signalAmber
+                            : (_hovered
+                                ? AppColors.ink
+                                : AppColors.inkSecondary)),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                Icons.keyboard_arrow_down_rounded,
-                size: 16,
-                color: (_focused || widget.active)
-                    ? AppColors.accentCyan
-                    : const Color(0xFF8C9CB0),
-              ),
-            ],
+                const SizedBox(width: 3),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 15,
+                  color: widget.active
+                      ? AppColors.signalAmber
+                      : AppColors.inkMuted,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1471,20 +1369,27 @@ class _HydratingVodState extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          CircularProgressIndicator(color: AppColors.accentCyan),
+          SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: AppColors.ink,
+            ),
+          ),
           SizedBox(height: 16),
           Text(
-            'Cargando catálogo de Películas y Series...',
+            'Cargando catálogo',
             style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: Colors.white,
+              fontSize: 15.5,
+              fontWeight: FontWeight.w600,
+              color: AppColors.ink,
             ),
           ),
           SizedBox(height: 6),
           Text(
-            'Organizando plataformas, géneros y puntuaciones desde tu servidor IPTV',
-            style: TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+            'Organizando plataformas, géneros y puntuaciones.',
+            style: TextStyle(fontSize: 12.5, color: AppColors.inkMuted),
           ),
         ],
       ),
@@ -1504,67 +1409,41 @@ class _EmptyVodState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 460),
-        padding: const EdgeInsets.all(28),
-        decoration: BoxDecoration(
-          color: const Color(0xFF10151F),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isSeries
-                  ? Icons.video_library_rounded
-                  : Icons.local_movies_rounded,
-              size: 48,
-              color: AppColors.accentCyan,
-            ),
-            const SizedBox(height: 14),
-            Text(
-              isSeries
-                  ? 'No se han detectado series en esta lista'
-                  : 'No se han detectado películas en esta lista',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w800,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'Añade una lista M3U con contenido VOD o credenciales Xtream y KromaTV organizará automáticamente tus películas y series por plataforma, género y puntuación.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-              onPressed: onOpenPlaylists,
-              style: FilledButton.styleFrom(
-                backgroundColor: Colors.white,
-                foregroundColor: const Color(0xFF0A0D12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(24),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 22,
-                  vertical: 12,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                isSeries
+                    ? 'No hay series en esta lista'
+                    : 'No hay películas en esta lista',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.ink,
                 ),
               ),
-              icon: const Icon(Icons.playlist_add_rounded),
-              label: const Text(
-                'Gestionar listas',
-                style: TextStyle(fontWeight: FontWeight.w800),
+              const SizedBox(height: 8),
+              const Text(
+                'Añade una lista M3U con catálogo VOD o credenciales Xtream para ver aquí tus películas y series.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.5,
+                  color: AppColors.inkSecondary,
+                ),
               ),
-            ),
-          ],
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: onOpenPlaylists,
+                child: const Text('Gestionar listas'),
+              ),
+            ],
+          ),
         ),
       ),
     );

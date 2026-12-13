@@ -1409,6 +1409,120 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  /// Removes a movie or series from Continue Watching immediately and clears DB progress.
+  Future<void> removeFromContinueWatching(VodItem item) async {
+    await _repo.clearVodResume(item);
+    final cleared = item.copyWith(resumePositionSec: 0);
+    final isSeries = item.contentType == MediaContentType.series;
+    final clearActiveVod = state.playingVod != null &&
+        ((item.id != null && state.playingVod!.id == item.id) ||
+            (isSeries &&
+                item.seriesName != null &&
+                state.playingVod!.seriesName == item.seriesName));
+
+    if (isSeries) {
+      final sName = item.seriesName;
+      final nextCont = state.seriesHomeData.continueWatching.where((e) {
+        if (item.id != null && e.id == item.id) return false;
+        if (sName != null && e.seriesName == sName) return false;
+        return true;
+      }).toList();
+      final nextHome = VodHomeData(
+        heroMovies: state.seriesHomeData.heroMovies,
+        heroSeries: state.seriesHomeData.heroSeries,
+        continueWatching: nextCont,
+        topMovies: state.seriesHomeData.topMovies,
+        topSeries: state.seriesHomeData.topSeries,
+        platformCounts: state.seriesHomeData.platformCounts,
+        genreCards: state.seriesHomeData.genreCards,
+        decadeCounts: state.seriesHomeData.decadeCounts,
+        movieGenreRows: state.seriesHomeData.movieGenreRows,
+        seriesGenreRows: state.seriesHomeData.seriesGenreRows,
+      );
+      state = state.copyWith(
+        seriesHomeData: nextHome,
+        clearPlayingVod: clearActiveVod,
+      );
+    } else {
+      state = state.copyWith(
+        movieHomeData: state.movieHomeData
+            .replaceMovie(cleared)
+            .upsertContinueWatching(cleared),
+        visibleMovies: state.visibleMovies
+            .map((m) => m.id == cleared.id ? cleared : m)
+            .toList(),
+        clearPlayingVod: clearActiveVod,
+      );
+    }
+    showToast('Eliminado de Continuar viendo');
+  }
+
+  /// Resolves a [SeriesSummary] for a series episode (used by Continue Watching "Más información").
+  Future<SeriesSummary> resolveSeriesForVodItem(VodItem episode) async {
+    final name = (episode.seriesName ?? episode.cleanTitle).trim();
+    final lower = name.toLowerCase();
+    for (final s in [
+      ...state.seriesHomeData.heroSeries,
+      ...state.seriesHomeData.topSeries,
+      ...state.visibleSeries,
+    ]) {
+      if (s.seriesName.trim().toLowerCase() == lower) return s;
+    }
+    final fromDb = await _repo.getSeriesSummaryByName(
+      name,
+      playlistId: episode.playlistId,
+    );
+    if (fromDb != null) return fromDb;
+    return SeriesSummary(
+      playlistId: episode.playlistId,
+      seriesName: name,
+      normalizedTitle: episode.normalizedTitle,
+      groupName: episode.groupName,
+      platform: episode.platform,
+      canonicalGenre: episode.canonicalGenre,
+      posterUrl: episode.posterUrl,
+      backdropUrl: episode.backdropUrl,
+      year: episode.year,
+      rating: episode.rating,
+      imdbRating: episode.imdbRating,
+      letterboxdRating: episode.letterboxdRating,
+      tmdbRating: episode.tmdbRating,
+      voteCount: episode.voteCount,
+      plot: episode.plot,
+      genres: episode.genres,
+      metadataFetched: episode.metadataFetched,
+      seasonCount: episode.seasonNumber ?? 1,
+      episodeCount: 1,
+      isFavorite: episode.isFavorite,
+    );
+  }
+
+  /// Immediately jumps back to the currently playing channel (or paused VOD) in
+  /// fill-window / Fire TV fullscreen mode (triggered by holding Back / Escape).
+  Future<bool> returnToActivePlaybackFullscreen() async {
+    final ch = state.playingChannel;
+    if (ch != null) {
+      final liveProg = AppDatabase.lookupLiveProgram(ch, state.nowPlayingEpg);
+      state = state.copyWith(
+        activeSection: AppSection.live,
+        isGuideOpen: false,
+        isSearchOpen: false,
+        highlightedChannel: ch,
+        selectedProgram: liveProg,
+        clearSelectedProgram: liveProg == null,
+      );
+      return true;
+    }
+    if (state.playingVod != null) {
+      state = state.copyWith(isGuideOpen: false, isSearchOpen: false);
+      if (!state.isPlaying) {
+        await player.play();
+      }
+      return true;
+    }
+    return false;
+  }
+
   // ---- Live TV Selection & Unified Keyboard Navigation ----
 
   Future<void> selectGroup(

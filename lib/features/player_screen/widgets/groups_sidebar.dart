@@ -14,7 +14,7 @@ class GroupsSidebar extends ConsumerStatefulWidget {
 }
 
 class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
-  static const double _itemHeight = 42;
+  static const double _itemHeight = 40;
   final _catSearchCtrl = TextEditingController();
   final _catSearchFocus = FocusNode(skipTraversal: true);
   final _scrollCtrl = ScrollController();
@@ -50,7 +50,8 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
         curve: Curves.easeOut,
       );
     } else if (itemBottom > current + viewport - _itemHeight) {
-      final target = (itemBottom - viewport + _itemHeight).clamp(0.0, maxScroll);
+      final target =
+          (itemBottom - viewport + _itemHeight).clamp(0.0, maxScroll);
       _scrollCtrl.animateTo(
         target,
         duration: const Duration(milliseconds: 110),
@@ -103,54 +104,42 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
       },
     );
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      width: MediaQuery.sizeOf(context).width < 1100 ? 205 : 248,
+    return Container(
+      width: MediaQuery.sizeOf(context).width < 1100 ? 200 : 236,
       decoration: BoxDecoration(
-        color: AppColors.bgSurface,
+        color: AppColors.surface,
         border: Border(
           right: BorderSide(
-            color: zoneFocused
-                ? AppColors.accentCyan.withValues(alpha: 0.4)
-                : AppColors.borderSubtle,
+            color: zoneFocused ? AppColors.hairlineStrong : AppColors.hairline,
           ),
         ),
       ),
       child: Column(
         children: [
-          // Top sidebar collapse bar
+          // Minimal header with collapse action
           ExcludeFocus(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 8, 6),
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 4),
               child: Row(
                 children: [
-                  Icon(
-                    Icons.push_pin_outlined,
-                    size: 14,
-                    color: zoneFocused
-                        ? AppColors.accentCyan
-                        : AppColors.textMuted,
-                  ),
-                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Accesos rápidos',
+                      'Biblioteca',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight:
-                            zoneFocused ? FontWeight.w700 : FontWeight.w600,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
                         color: zoneFocused
-                            ? AppColors.textPrimary
-                            : AppColors.textSecondary,
+                            ? AppColors.ink
+                            : AppColors.inkMuted,
                       ),
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Contraer barra lateral',
-                    icon: const Icon(Icons.keyboard_tab_rounded, size: 17),
-                    color: AppColors.textSecondary,
+                    tooltip: 'Ocultar barra lateral',
+                    icon: const Icon(Icons.first_page_rounded, size: 17),
+                    color: AppColors.inkMuted,
                     visualDensity: VisualDensity.compact,
                     onPressed: ctrl.toggleSidebar,
                   ),
@@ -164,7 +153,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             ExcludeFocus(
               child: _SidebarRow(
                 icon: Icons.star_rounded,
-                iconColor: AppColors.accentAmber,
+                iconColor: AppColors.signalAmber,
                 title: 'Favoritos',
                 count: favGroup.channelCount,
                 isSelected: state.selectedGroupKey == AppConstants.groupFavorites,
@@ -178,8 +167,8 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             ExcludeFocus(
               child: _SidebarRow(
                 icon: Icons.history_rounded,
-                iconColor: AppColors.accentCyan,
-                title: 'Visto recientemente',
+                iconColor: AppColors.inkSecondary,
+                title: 'Recientes',
                 count: recentsGroup.channelCount,
                 isSelected: state.selectedGroupKey == AppConstants.groupRecents,
                 hasKeyboardFocus: zoneFocused &&
@@ -190,8 +179,8 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                         tooltip: 'Vaciar recientes',
                         icon: const Icon(
                           Icons.delete_outline_rounded,
-                          size: 15,
-                          color: AppColors.textMuted,
+                          size: 14,
+                          color: AppColors.inkMuted,
                         ),
                         visualDensity: VisualDensity.compact,
                         padding: EdgeInsets.zero,
@@ -206,37 +195,11 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             ),
 
           const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Divider(height: 1, color: AppColors.borderSubtle),
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 10),
+            child: Divider(height: 1, color: AppColors.hairline),
           ),
 
-          // Categories Header + Count
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
-            child: Row(
-              children: [
-                const Text(
-                  'Categorías',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '${realGroups.length}',
-                  style: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: AppColors.textMuted,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Search Categories Input (mouse clickable, skipped during keyboard/D-Pad traversal)
+          // Recessed borderless category search
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
             child: SizedBox(
@@ -245,9 +208,18 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                 controller: _catSearchCtrl,
                 focusNode: _catSearchFocus,
                 onChanged: (v) => setState(() => _catQuery = v.trim()),
-                style: const TextStyle(fontSize: 12.5),
+                style: const TextStyle(fontSize: 12.5, color: AppColors.ink),
                 decoration: InputDecoration(
-                  hintText: 'Buscar categorías',
+                  hintText: 'Filtrar categorías',
+                  prefixIcon: const Icon(
+                    Icons.search_rounded,
+                    size: 15,
+                    color: AppColors.inkMuted,
+                  ),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 32,
+                    minHeight: 32,
+                  ),
                   suffixIcon: _catQuery.isNotEmpty
                       ? IconButton(
                           icon: const Icon(Icons.close, size: 14),
@@ -258,7 +230,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                         )
                       : null,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
+                    horizontal: 10,
                     vertical: 0,
                   ),
                 ),
@@ -280,15 +252,17 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
               ),
             ),
 
-          const SizedBox(height: 4),
-          const Divider(height: 1, color: AppColors.borderSubtle),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 2),
+            child: Divider(height: 1, color: AppColors.hairline),
+          ),
 
           // Scrollable Real Categories
           Expanded(
             child: ExcludeFocus(
               child: ListView.builder(
                 controller: _scrollCtrl,
-                padding: const EdgeInsets.symmetric(vertical: 6),
+                padding: const EdgeInsets.symmetric(vertical: 4),
                 itemCount: filteredGroups.length,
                 itemExtent: _itemHeight,
                 itemBuilder: (context, index) {
@@ -343,48 +317,41 @@ class _SidebarRowState extends State<_SidebarRow> {
 
   @override
   Widget build(BuildContext context) {
+    final kb = widget.hasKeyboardFocus;
+    final active = widget.isSelected;
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: InkWell(
         canRequestFocus: false,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 110),
+        child: Container(
           height: 38,
-          margin: widget.hasKeyboardFocus
-              ? const EdgeInsets.symmetric(horizontal: 6, vertical: 1)
-              : EdgeInsets.zero,
-          padding: EdgeInsets.symmetric(
-            horizontal: widget.hasKeyboardFocus ? 10 : 14,
-          ),
+          padding: const EdgeInsets.only(left: 14, right: 14),
           decoration: BoxDecoration(
-            color: widget.hasKeyboardFocus
-                ? const Color(0xFF153654)
-                : (widget.isSelected
-                    ? AppColors.bgElevated
+            color: kb
+                ? AppColors.surfaceLift
+                : (active
+                    ? AppColors.ink.withValues(alpha: 0.06)
                     : (_hovered
-                        ? AppColors.bgPanel.withValues(alpha: 0.7)
+                        ? AppColors.ink.withValues(alpha: 0.035)
                         : Colors.transparent)),
-            borderRadius: widget.hasKeyboardFocus
-                ? BorderRadius.circular(7)
-                : BorderRadius.zero,
-            border: widget.hasKeyboardFocus
-                ? Border.all(color: AppColors.accentCyan, width: 1.5)
-                : Border(
-                    left: BorderSide(
-                      color: widget.isSelected
-                          ? AppColors.accentCyan.withValues(alpha: 0.35)
-                          : Colors.transparent,
-                      width: 2.5,
-                    ),
-                  ),
+            border: Border(
+              left: BorderSide(
+                color: kb
+                    ? AppColors.focusRing
+                    : (active
+                        ? AppColors.inkSecondary.withValues(alpha: 0.6)
+                        : Colors.transparent),
+                width: kb ? 3.0 : 2.0,
+              ),
+            ),
           ),
           child: Row(
             children: [
               if (widget.icon != null) ...[
-                Icon(widget.icon, size: 16, color: widget.iconColor),
-                const SizedBox(width: 10),
+                Icon(widget.icon, size: 15, color: widget.iconColor),
+                const SizedBox(width: 9),
               ],
               Expanded(
                 child: Text(
@@ -393,16 +360,12 @@ class _SidebarRowState extends State<_SidebarRow> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13,
-                    fontWeight: (widget.hasKeyboardFocus ||
-                            widget.isSelected ||
-                            widget.bold)
-                        ? FontWeight.w700
+                    fontWeight: (kb || active || widget.bold)
+                        ? FontWeight.w600
                         : FontWeight.w500,
-                    color: widget.hasKeyboardFocus
-                        ? Colors.white
-                        : (widget.isSelected
-                            ? AppColors.textPrimary
-                            : AppColors.textSecondary),
+                    color: (kb || active)
+                        ? AppColors.ink
+                        : AppColors.inkSecondary,
                   ),
                 ),
               ),
@@ -414,20 +377,17 @@ class _SidebarRowState extends State<_SidebarRow> {
                 '${widget.count}',
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight:
-                      widget.hasKeyboardFocus ? FontWeight.w800 : FontWeight.w500,
+                  fontWeight: kb ? FontWeight.w600 : FontWeight.w400,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  color: (widget.hasKeyboardFocus || widget.isSelected)
-                      ? AppColors.accentCyan
-                      : AppColors.textMuted,
+                  color: kb ? AppColors.ink : AppColors.inkMuted,
                 ),
               ),
-              if (widget.hasKeyboardFocus) ...[
+              if (kb) ...[
                 const SizedBox(width: 4),
                 const Icon(
                   Icons.chevron_right_rounded,
-                  size: 16,
-                  color: AppColors.accentCyan,
+                  size: 15,
+                  color: AppColors.ink,
                 ),
               ],
             ],
@@ -470,31 +430,26 @@ class _CategoryItemState extends State<_CategoryItem> {
       child: InkWell(
         canRequestFocus: false,
         onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 110),
-          margin: kb
-              ? const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5)
-              : EdgeInsets.zero,
-          padding: EdgeInsets.symmetric(horizontal: kb ? 10 : 14),
+        child: Container(
+          padding: const EdgeInsets.only(left: 14, right: 14),
           decoration: BoxDecoration(
             color: kb
-                ? const Color(0xFF153654)
+                ? AppColors.surfaceLift
                 : (active
-                    ? AppColors.bgElevated
+                    ? AppColors.ink.withValues(alpha: 0.06)
                     : (_hovered
-                        ? AppColors.bgPanel.withValues(alpha: 0.7)
+                        ? AppColors.ink.withValues(alpha: 0.035)
                         : Colors.transparent)),
-            borderRadius: kb ? BorderRadius.circular(7) : BorderRadius.zero,
-            border: kb
-                ? Border.all(color: AppColors.accentCyan, width: 1.5)
-                : Border(
-                    left: BorderSide(
-                      color: active
-                          ? AppColors.accentCyan.withValues(alpha: 0.35)
-                          : Colors.transparent,
-                      width: 2.5,
-                    ),
-                  ),
+            border: Border(
+              left: BorderSide(
+                color: kb
+                    ? AppColors.focusRing
+                    : (active
+                        ? AppColors.inkSecondary.withValues(alpha: 0.6)
+                        : Colors.transparent),
+                width: kb ? 3.0 : 2.0,
+              ),
+            ),
           ),
           child: Row(
             children: [
@@ -504,15 +459,14 @@ class _CategoryItemState extends State<_CategoryItem> {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: (kb || active) ? FontWeight.w700 : FontWeight.w500,
+                    fontSize: 12.8,
+                    fontWeight:
+                        (kb || active) ? FontWeight.w600 : FontWeight.w400,
                     color: widget.group.isHidden
-                        ? AppColors.textMuted
-                        : (kb
-                            ? Colors.white
-                            : (active
-                                ? AppColors.textPrimary
-                                : AppColors.textSecondary)),
+                        ? AppColors.inkMuted
+                        : ((kb || active)
+                            ? AppColors.ink
+                            : AppColors.inkSecondary),
                     decoration: widget.group.isHidden
                         ? TextDecoration.lineThrough
                         : null,
@@ -529,7 +483,7 @@ class _CategoryItemState extends State<_CategoryItem> {
                           ? Icons.visibility_rounded
                           : Icons.visibility_off_outlined,
                       size: 14,
-                      color: AppColors.textMuted,
+                      color: AppColors.inkMuted,
                     ),
                   ),
                 ),
@@ -537,9 +491,9 @@ class _CategoryItemState extends State<_CategoryItem> {
                 '${widget.group.channelCount}',
                 style: TextStyle(
                   fontSize: 11.5,
-                  fontWeight: kb ? FontWeight.w800 : FontWeight.w500,
+                  fontWeight: kb ? FontWeight.w600 : FontWeight.w400,
                   fontFeatures: const [FontFeature.tabularFigures()],
-                  color: (kb || active) ? AppColors.accentCyan : AppColors.textMuted,
+                  color: kb ? AppColors.ink : AppColors.inkMuted,
                 ),
               ),
               if (kb) ...[
@@ -547,7 +501,7 @@ class _CategoryItemState extends State<_CategoryItem> {
                 const Icon(
                   Icons.chevron_right_rounded,
                   size: 15,
-                  color: AppColors.accentCyan,
+                  color: AppColors.ink,
                 ),
               ],
             ],

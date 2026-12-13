@@ -4,24 +4,24 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
-import '../../../core/utils/channel_name_normalizer.dart';
 import '../../../data/db/app_database.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
 import '../../../player/iptv_player_controller.dart';
 
-/// Synchronized bottom TV Guide matching modern desktop/TV EPG layout:
-/// Action toolbar + Pinned Channels Column (left) + Hourly EPG Timeline Grid (right)
-/// with live glowing vertical NOW time marker.
+/// Flush Swiss-timetable EPG grid:
+/// Compact context & time strip + pinned channel column + edge-to-edge program timeline
+/// with crisp 1.5px amber NOW marker. Zero resting boxes around text.
 class EpgTimelineGrid extends ConsumerStatefulWidget {
-  final VoidCallback onOpenSearch;
-  final VoidCallback onOpenPlaylists;
+  final VoidCallback? onOpenSearch;
+  final VoidCallback? onOpenPlaylists;
 
   const EpgTimelineGrid({
     super.key,
-    required this.onOpenSearch,
-    required this.onOpenPlaylists,
+    this.onOpenSearch,
+    this.onOpenPlaylists,
   });
 
   @override
@@ -29,8 +29,8 @@ class EpgTimelineGrid extends ConsumerStatefulWidget {
 }
 
 class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
-  static const double _channelColWidth = 290;
-  static const double _rowHeight = 64;
+  static const double _channelColWidth = 276;
+  static const double _rowHeight = 58;
 
   final _inlineFilterCtrl = TextEditingController();
   final _listScrollCtrl = ScrollController();
@@ -41,8 +41,18 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
 
   static const _weekdaysEs = ['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'];
   static const _monthsShortEs = [
-    'ene', 'feb', 'mar', 'abr', 'may', 'jun',
-    'jul', 'ago', 'sep', 'oct', 'nov', 'dic',
+    'ene',
+    'feb',
+    'mar',
+    'abr',
+    'may',
+    'jun',
+    'jul',
+    'ago',
+    'sep',
+    'oct',
+    'nov',
+    'dic',
   ];
 
   @override
@@ -94,6 +104,23 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     }
   }
 
+  String _activeGroupTitle(KromaAppState state) {
+    switch (state.selectedGroupKey) {
+      case AppConstants.groupFavorites:
+        return 'Favoritos';
+      case AppConstants.groupRecents:
+        return 'Recientes';
+      case AppConstants.groupAll:
+        return 'Todos los canales';
+      default:
+        return state.groups
+                .where((g) => g.key == state.selectedGroupKey)
+                .firstOrNull
+                ?.title ??
+            'Canales';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(kromaControllerProvider);
@@ -140,148 +167,136 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     final showNowLine = nowFraction >= 0.0 && nowFraction <= 1.0;
 
     final dateLabel =
-        '${_weekdaysEs[windowStartLocal.weekday - 1]}, ${windowStartLocal.day} ${_monthsShortEs[windowStartLocal.month - 1]}';
+        '${_weekdaysEs[windowStartLocal.weekday - 1]} ${windowStartLocal.day} ${_monthsShortEs[windowStartLocal.month - 1]}';
     final nowLabel =
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
 
     return Expanded(
       child: Container(
         decoration: const BoxDecoration(
-          color: AppColors.bgSurface,
-          border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+          color: AppColors.canvas,
+          border: Border(top: BorderSide(color: AppColors.hairline)),
         ),
         child: Column(
           children: [
-            // 1. Guide Toolbar (Búsqueda global | Listas/EPG | ↻ | 3h ▾ | fecha < Ahora >)
+            // 1. Slim unified context & time-axis bar (no duplicate header buttons, zero boxes)
             ExcludeFocus(
               child: Container(
-                height: 46,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
                 decoration: const BoxDecoration(
-                  color: AppColors.bgSurface,
-                  border: Border(
-                    bottom: BorderSide(color: AppColors.borderSubtle),
-                  ),
+                  color: AppColors.surface,
+                  border: Border(bottom: BorderSide(color: AppColors.hairline)),
                 ),
-              child: Row(
-                children: [
-                  _ToolbarPill(
-                    icon: Icons.search_rounded,
-                    label: 'Búsqueda global',
-                    onTap: widget.onOpenSearch,
-                  ),
-                  const SizedBox(width: 8),
-                  _ToolbarPill(
-                    label: 'Editar EPG / Listas',
-                    onTap: widget.onOpenPlaylists,
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    tooltip: 'Actualizar guía EPG',
-                    icon: state.isSyncingEpg
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.accentCyan,
-                            ),
-                          )
-                        : const Icon(Icons.refresh_rounded, size: 19),
-                    color: AppColors.textSecondary,
-                    visualDensity: VisualDensity.compact,
-                    onPressed: state.isSyncingEpg ? null : ctrl.refreshAllEpg,
-                  ),
-                  const SizedBox(width: 10),
-                  // Time-span dropdown (2h, 3h, 4h, 6h)
-                  PopupMenuButton<int>(
-                    tooltip: 'Ventana horaria visible',
-                    color: AppColors.bgElevated,
-                    onSelected: ctrl.setTimelineWindowHours,
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: 2, child: Text('2 horas')),
-                      PopupMenuItem(value: 3, child: Text('3 horas')),
-                      PopupMenuItem(value: 4, child: Text('4 horas')),
-                      PopupMenuItem(value: 6, child: Text('6 horas')),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 6,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.bgElevated,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            '${visibleHours}h',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          const Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 16,
-                            color: AppColors.textSecondary,
-                          ),
-                        ],
+                child: Row(
+                  children: [
+                    Text(
+                      _activeGroupTitle(state),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
                       ),
                     ),
-                  ),
-
-                  const Spacer(),
-
-                  // Date + Time Navigation (< Ahora >)
-                  Icon(
-                    Icons.calendar_today_outlined,
-                    size: 14,
-                    color: AppColors.textMuted,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    dateLabel,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.textSecondary,
+                    const SizedBox(width: 8),
+                    Text(
+                      '${filteredChannels.length}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                        color: AppColors.inkMuted,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  _NavIconButton(
-                    icon: Icons.chevron_left_rounded,
-                    tooltip: 'Retroceder 1 hora',
-                    onTap: () => ctrl.shiftTimelineHours(-1),
-                  ),
-                  const SizedBox(width: 4),
-                  _ToolbarPill(
-                    label: 'Ahora',
-                    highlighted: true,
-                    onTap: ctrl.jumpTimelineToNow,
-                  ),
-                  const SizedBox(width: 4),
-                  _NavIconButton(
-                    icon: Icons.chevron_right_rounded,
-                    tooltip: 'Avanzar 1 hora',
-                    onTap: () => ctrl.shiftTimelineHours(1),
-                  ),
-                ],
-              ),
+                    const Spacer(),
+                    Text(
+                      dateLabel,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.inkMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    _QuietInlineAction(
+                      tooltip: 'Retroceder 1 hora',
+                      onTap: () => ctrl.shiftTimelineHours(-1),
+                      child: const Icon(
+                        Icons.chevron_left_rounded,
+                        size: 18,
+                        color: AppColors.inkSecondary,
+                      ),
+                    ),
+                    _QuietInlineAction(
+                      tooltip: 'Volver a la hora actual',
+                      onTap: ctrl.jumpTimelineToNow,
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 6),
+                        child: Text(
+                          'Ahora',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                    _QuietInlineAction(
+                      tooltip: 'Avanzar 1 hora',
+                      onTap: () => ctrl.shiftTimelineHours(1),
+                      child: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: AppColors.inkSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    PopupMenuButton<int>(
+                      tooltip: 'Ventana horaria visible',
+                      onSelected: ctrl.setTimelineWindowHours,
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 2, child: Text('2 horas')),
+                        PopupMenuItem(value: 3, child: Text('3 horas')),
+                        PopupMenuItem(value: 4, child: Text('4 horas')),
+                        PopupMenuItem(value: 6, child: Text('6 horas')),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '${visibleHours}h',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                                color: AppColors.inkSecondary,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            const Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 15,
+                              color: AppColors.inkMuted,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
 
-            // 2. Column Headers + Synchronized List Body with Unified NOW Line
+            // 2. Column Headers + Flush Synchronized List + Crisp Amber NOW Line
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final chColW =
-                      constraints.maxWidth < 800 ? 235.0 : _channelColWidth;
+                      constraints.maxWidth < 800 ? 226.0 : _channelColWidth;
                   final timelineWidth =
                       (constraints.maxWidth - chColW).clamp(240.0, 4000.0);
                   final nowX = showNowLine
@@ -292,13 +307,13 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                     children: [
                       Column(
                         children: [
-                          // Column Headers Row (Canales + Sort | Hour Markers 19:00, 20:00, 21:00)
+                          // Column Headers Row (Canales + Sort | Hour Ruler)
                           Container(
-                            height: 40,
+                            height: 34,
                             decoration: const BoxDecoration(
-                              color: AppColors.bgVoid,
+                              color: AppColors.canvas,
                               border: Border(
-                                bottom: BorderSide(color: AppColors.borderSubtle),
+                                bottom: BorderSide(color: AppColors.hairline),
                               ),
                             ),
                             child: Row(
@@ -307,15 +322,14 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                 Container(
                                   width: chColW,
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
+                                    horizontal: 14,
                                   ),
                                   decoration: BoxDecoration(
                                     border: Border(
                                       right: BorderSide(
                                         color: channelsZoneFocused
-                                            ? AppColors.accentCyan
-                                                .withValues(alpha: 0.4)
-                                            : AppColors.borderSubtle,
+                                            ? AppColors.hairlineStrong
+                                            : AppColors.hairline,
                                       ),
                                     ),
                                   ),
@@ -331,13 +345,17 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                                 ),
                                                 style: const TextStyle(
                                                   fontSize: 12,
+                                                  color: AppColors.ink,
                                                 ),
-                                                decoration: const InputDecoration(
-                                                  hintText: 'Filtrar canales...',
+                                                decoration:
+                                                    const InputDecoration(
+                                                  hintText: 'Filtrar canales',
                                                   isDense: true,
                                                   border: InputBorder.none,
-                                                  enabledBorder: InputBorder.none,
-                                                  focusedBorder: InputBorder.none,
+                                                  enabledBorder:
+                                                      InputBorder.none,
+                                                  focusedBorder:
+                                                      InputBorder.none,
                                                   filled: false,
                                                   contentPadding:
                                                       EdgeInsets.zero,
@@ -347,10 +365,15 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                             IconButton(
                                               icon: const Icon(
                                                 Icons.close,
-                                                size: 16,
+                                                size: 15,
                                               ),
                                               visualDensity:
                                                   VisualDensity.compact,
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 24,
+                                                minHeight: 24,
+                                              ),
                                               onPressed: () {
                                                 _inlineFilterCtrl.clear();
                                                 setState(() {
@@ -367,13 +390,11 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                               Text(
                                                 'Canales',
                                                 style: TextStyle(
-                                                  fontSize: 12.5,
-                                                  fontWeight: channelsZoneFocused
-                                                      ? FontWeight.w700
-                                                      : FontWeight.w600,
+                                                  fontSize: 11.5,
+                                                  fontWeight: FontWeight.w600,
                                                   color: channelsZoneFocused
-                                                      ? AppColors.textPrimary
-                                                      : AppColors.textSecondary,
+                                                      ? AppColors.ink
+                                                      : AppColors.inkMuted,
                                                 ),
                                               ),
                                               const SizedBox(width: 4),
@@ -382,67 +403,58 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                                     'Filtrar en esta categoría',
                                                 icon: const Icon(
                                                   Icons.search_rounded,
-                                                  size: 16,
+                                                  size: 15,
                                                 ),
-                                                color: AppColors.textMuted,
+                                                color: AppColors.inkMuted,
                                                 visualDensity:
                                                     VisualDensity.compact,
+                                                padding: EdgeInsets.zero,
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 24,
+                                                  minHeight: 24,
+                                                ),
                                                 onPressed: () => setState(
-                                                  () => _showInlineFilter = true,
+                                                  () =>
+                                                      _showInlineFilter = true,
                                                 ),
                                               ),
                                               const Spacer(),
                                               PopupMenuButton<ChannelSortMode>(
                                                 tooltip: 'Ordenar canales',
-                                                color: AppColors.bgElevated,
                                                 onSelected: ctrl.setSortMode,
                                                 itemBuilder: (_) =>
                                                     ChannelSortMode.values
                                                         .map(
                                                           (m) => PopupMenuItem(
                                                             value: m,
-                                                            child: Text(m.label),
+                                                            child:
+                                                                Text(m.label),
                                                           ),
                                                         )
                                                         .toList(),
-                                                child: Container(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                    horizontal: 9,
-                                                    vertical: 4,
-                                                  ),
-                                                  decoration: BoxDecoration(
-                                                    color: AppColors.bgElevated,
-                                                    borderRadius:
-                                                        BorderRadius.circular(6),
-                                                    border: Border.all(
-                                                      color:
-                                                          AppColors.borderSubtle,
-                                                    ),
-                                                  ),
-                                                  child: const Row(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Text(
-                                                        'Ordenar',
-                                                        style: TextStyle(
-                                                          fontSize: 11.5,
-                                                          fontWeight:
-                                                              FontWeight.w600,
-                                                          color: AppColors
-                                                              .textPrimary,
-                                                        ),
-                                                      ),
-                                                      SizedBox(width: 2),
-                                                      Icon(
-                                                        Icons.arrow_drop_down,
-                                                        size: 16,
+                                                child: const Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Text(
+                                                      'Ordenar',
+                                                      style: TextStyle(
+                                                        fontSize: 11.5,
+                                                        fontWeight:
+                                                            FontWeight.w500,
                                                         color: AppColors
-                                                            .textSecondary,
+                                                            .inkSecondary,
                                                       ),
-                                                    ],
-                                                  ),
+                                                    ),
+                                                    SizedBox(width: 1),
+                                                    Icon(
+                                                      Icons
+                                                          .keyboard_arrow_down_rounded,
+                                                      size: 15,
+                                                      color: AppColors.inkMuted,
+                                                    ),
+                                                  ],
                                                 ),
                                               ),
                                             ],
@@ -462,30 +474,29 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                         child: Container(
                                           alignment: Alignment.centerLeft,
                                           padding:
-                                              const EdgeInsets.only(left: 10),
+                                              const EdgeInsets.only(left: 12),
                                           decoration: BoxDecoration(
                                             border: Border(
                                               left: i == 0
                                                   ? BorderSide.none
                                                   : const BorderSide(
-                                                      color: AppColors
-                                                          .borderSubtle,
+                                                      color: AppColors.hairline,
                                                     ),
                                             ),
                                           ),
                                           child: Text(
                                             lbl,
                                             style: TextStyle(
-                                              fontSize: 12,
+                                              fontSize: 11.5,
                                               fontWeight: epgZoneFocused
-                                                  ? FontWeight.w700
-                                                  : FontWeight.w600,
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
                                               fontFeatures: const [
                                                 FontFeature.tabularFigures(),
                                               ],
                                               color: epgZoneFocused
-                                                  ? AppColors.textPrimary
-                                                  : AppColors.textSecondary,
+                                                  ? AppColors.ink
+                                                  : AppColors.inkMuted,
                                             ),
                                           ),
                                         ),
@@ -497,15 +508,15 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                             ),
                           ),
 
-                          // Synchronized Channels + EPG Rows (100% locked 60fps virtualized)
+                          // Synchronized Channels + Flush EPG Rows
                           Expanded(
                             child: filteredChannels.isEmpty
                                 ? const Center(
                                     child: Text(
-                                      'No hay canales en esta categoría',
+                                      'No hay canales en esta categoría.',
                                       style: TextStyle(
-                                        color: AppColors.textMuted,
-                                        fontSize: 13.5,
+                                        color: AppColors.inkMuted,
+                                        fontSize: 13,
                                       ),
                                     ),
                                   )
@@ -538,8 +549,9 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                           now: _now,
                                           isPlaying: isPlaying,
                                           isHighlighted: isHighlighted,
-                                          hasChannelFocus: channelsZoneFocused &&
-                                              isHighlighted,
+                                          hasChannelFocus:
+                                              channelsZoneFocused &&
+                                                  isHighlighted,
                                           hasEpgZoneFocus: epgZoneFocused,
                                           selectedProgramId:
                                               state.selectedProgram?.id,
@@ -592,66 +604,42 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                         ],
                       ),
 
-                      // Glowing Electric-Cyan Vertical NOW Time Line + Top Time Pill
+                      // Crisp 1.5px Amber Vertical NOW Line (no neon glow)
                       if (showNowLine)
                         Positioned(
-                          left: nowX - 24,
-                          top: 4,
+                          left: nowX - 22,
+                          top: 7,
                           bottom: 0,
-                          width: 48,
+                          width: 44,
                           child: IgnorePointer(
                             child: Column(
                               children: [
                                 Container(
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 7,
-                                    vertical: 2.5,
+                                    horizontal: 6,
+                                    vertical: 2,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: AppColors.accentCyan,
-                                    borderRadius: BorderRadius.circular(10),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: AppColors.accentCyan
-                                            .withValues(alpha: 0.55),
-                                        blurRadius: 10,
-                                      ),
-                                    ],
+                                    color: AppColors.signalAmber,
+                                    borderRadius: BorderRadius.circular(4),
                                   ),
                                   child: Text(
                                     nowLabel,
                                     style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w800,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
                                       fontFeatures: [
                                         FontFeature.tabularFigures(),
                                       ],
-                                      color: AppColors.bgVoid,
+                                      color: AppColors.canvas,
                                     ),
-                                  ),
-                                ),
-                                Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.accentCyan,
-                                    shape: BoxShape.circle,
                                   ),
                                 ),
                                 Expanded(
                                   child: Container(
-                                    width: 2,
-                                    decoration: BoxDecoration(
-                                      color: AppColors.accentCyan
-                                          .withValues(alpha: 0.85),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: AppColors.accentCyan
-                                              .withValues(alpha: 0.45),
-                                          blurRadius: 6,
-                                        ),
-                                      ],
-                                    ),
+                                    width: 1.5,
+                                    color: AppColors.signalAmber
+                                        .withValues(alpha: 0.85),
                                   ),
                                 ),
                               ],
@@ -719,16 +707,15 @@ class _SynchronizedGuideRow extends StatelessWidget {
     final visiblePrograms = programs
         .where((p) => p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs)
         .toList();
-    final badge = ChannelNameNormalizer.extractBadgeFromName(channel.name);
 
     return Container(
       decoration: const BoxDecoration(
-        border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+        border: Border(bottom: BorderSide(color: AppColors.hairline)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // LEFT PINNED CHANNEL CELL
+          // LEFT PINNED CHANNEL CELL (unboxed logo, no quality tag boxes)
           SizedBox(
             width: channelColWidth,
             child: MouseRegion(
@@ -736,40 +723,26 @@ class _SynchronizedGuideRow extends StatelessWidget {
               child: GestureDetector(
                 onTap: onTapChannel,
                 onDoubleTap: onDoubleTapChannel,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 110),
-                  margin: hasChannelFocus
-                      ? const EdgeInsets.symmetric(horizontal: 4, vertical: 2)
-                      : EdgeInsets.zero,
-                  padding: EdgeInsets.symmetric(
-                    horizontal: hasChannelFocus ? 8 : 10,
-                  ),
+                child: Container(
+                  padding: const EdgeInsets.only(left: 12, right: 6),
                   decoration: BoxDecoration(
                     color: hasChannelFocus
-                        ? const Color(0xFF153654)
+                        ? AppColors.surfaceLift
                         : (isPlaying
-                            ? AppColors.accentBluePill.withValues(alpha: 0.4)
+                            ? AppColors.ink.withValues(alpha: 0.05)
                             : (isHighlighted
-                                ? AppColors.bgElevated.withValues(alpha: 0.75)
-                                : AppColors.bgSurface)),
-                    borderRadius: hasChannelFocus
-                        ? BorderRadius.circular(7)
-                        : BorderRadius.zero,
+                                ? AppColors.ink.withValues(alpha: 0.03)
+                                : AppColors.canvas)),
                     border: hasChannelFocus
-                        ? Border.all(color: AppColors.accentCyan, width: 1.5)
+                        ? Border.all(color: AppColors.focusRing, width: 1.5)
                         : Border(
                             left: BorderSide(
                               color: isPlaying
-                                  ? AppColors.accentEmerald
-                                  : (isHighlighted
-                                      ? AppColors.accentCyan
-                                          .withValues(alpha: 0.3)
-                                      : Colors.transparent),
+                                  ? AppColors.playingGreen
+                                  : Colors.transparent,
                               width: 2.5,
                             ),
-                            right: const BorderSide(
-                              color: AppColors.borderSubtle,
-                            ),
+                            right: const BorderSide(color: AppColors.hairline),
                           ),
                   ),
                   child: Row(
@@ -778,7 +751,7 @@ class _SynchronizedGuideRow extends StatelessWidget {
                         logoUrl: channel.logoUrl,
                         name: channel.name,
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 11),
                       Expanded(
                         child: Text(
                           channel.name,
@@ -789,11 +762,11 @@ class _SynchronizedGuideRow extends StatelessWidget {
                             fontWeight: (hasChannelFocus ||
                                     isPlaying ||
                                     isHighlighted)
-                                ? FontWeight.w700
-                                : FontWeight.w600,
-                            color: hasChannelFocus
-                                ? Colors.white
-                                : AppColors.textPrimary,
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: (hasChannelFocus || isPlaying)
+                                ? AppColors.ink
+                                : AppColors.ink.withValues(alpha: 0.88),
                           ),
                         ),
                       ),
@@ -801,30 +774,8 @@ class _SynchronizedGuideRow extends StatelessWidget {
                         const SizedBox(width: 4),
                         const Icon(
                           Icons.graphic_eq_rounded,
-                          size: 15,
-                          color: AppColors.accentEmerald,
-                        ),
-                      ],
-                      if (badge != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.bgVoid.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(color: AppColors.borderSubtle),
-                          ),
-                          child: Text(
-                            badge,
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
+                          size: 14,
+                          color: AppColors.playingGreen,
                         ),
                       ],
                       IconButton(
@@ -835,10 +786,12 @@ class _SynchronizedGuideRow extends StatelessWidget {
                           channel.isFavorite
                               ? Icons.favorite_rounded
                               : Icons.favorite_border_rounded,
-                          size: 17,
+                          size: 16,
                           color: channel.isFavorite
-                              ? AppColors.accentLive
-                              : AppColors.textMuted.withValues(alpha: 0.7),
+                              ? AppColors.onAirRed
+                              : (isHighlighted
+                                  ? AppColors.inkMuted
+                                  : Colors.transparent),
                         ),
                         visualDensity: VisualDensity.compact,
                         onPressed: onToggleFavorite,
@@ -850,26 +803,25 @@ class _SynchronizedGuideRow extends StatelessWidget {
             ),
           ),
 
-          // RIGHT SYNCHRONIZED HORIZONTAL EPG TIMELINE TRACK
+          // RIGHT FLUSH EPG TIMELINE TRACK (edge-to-edge cells, hairline dividers)
           Expanded(
             child: ClipRect(
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  // Subtle vertical hour guidelines
                   Row(
                     children: List.generate(
                       visibleHours,
                       (i) => Expanded(
                         child: Container(
                           decoration: BoxDecoration(
-                            color: AppColors.bgCell,
+                            color: AppColors.canvas,
                             border: Border(
                               left: i == 0
                                   ? BorderSide.none
                                   : BorderSide(
-                                      color: AppColors.borderSubtle
-                                          .withValues(alpha: 0.45),
+                                      color: AppColors.hairline
+                                          .withValues(alpha: 0.55),
                                     ),
                             ),
                           ),
@@ -877,7 +829,6 @@ class _SynchronizedGuideRow extends StatelessWidget {
                       ),
                     ),
                   ),
-
                   if (visiblePrograms.isEmpty)
                     GestureDetector(
                       onTap: onTapChannel,
@@ -887,10 +838,10 @@ class _SynchronizedGuideRow extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 14),
                         color: Colors.transparent,
                         child: const Text(
-                          'Sin programación EPG disponible',
+                          'Sin programación',
                           style: TextStyle(
-                            fontSize: 11.5,
-                            color: AppColors.textMuted,
+                            fontSize: 12,
+                            color: AppColors.inkMuted,
                           ),
                         ),
                       ),
@@ -918,9 +869,9 @@ class _SynchronizedGuideRow extends StatelessWidget {
 
                       return Positioned(
                         left: left,
-                        top: 2,
-                        bottom: 2,
-                        width: (width - 2).clamp(2.0, timelineWidth),
+                        top: 0,
+                        bottom: 0,
+                        width: width.clamp(2.0, timelineWidth),
                         child: _ProgramTimelineCell(
                           program: prog,
                           isLive: isLive,
@@ -972,14 +923,16 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
   Widget build(BuildContext context) {
     final activeFocus = widget.hasActiveFocus;
     final bg = activeFocus
-        ? const Color(0xFF153858)
+        ? AppColors.surfaceLift
         : (widget.isSelected
-            ? AppColors.bgCardHover
+            ? AppColors.surfaceElevated
             : (_hovered
-                ? AppColors.bgElevated
+                ? AppColors.surface
                 : (widget.isLive && widget.isPlayingRow
-                    ? AppColors.accentBluePill.withValues(alpha: 0.32)
-                    : AppColors.bgCellAlt)));
+                    ? AppColors.signalAmber.withValues(alpha: 0.06)
+                    : (widget.isLive
+                        ? AppColors.ink.withValues(alpha: 0.025)
+                        : AppColors.canvas))));
 
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
@@ -987,20 +940,15 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
       child: GestureDetector(
         onTap: widget.onTap,
         onDoubleTap: widget.onDoubleTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 110),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(activeFocus ? 6 : 5),
-            border: Border.all(
-              color: activeFocus
-                  ? AppColors.accentCyan
-                  : (widget.isSelected
-                      ? AppColors.accentCyan.withValues(alpha: 0.32)
-                      : AppColors.borderSubtle.withValues(alpha: 0.8)),
-              width: activeFocus ? 1.6 : 1.0,
-            ),
+            border: activeFocus
+                ? Border.all(color: AppColors.focusRing, width: 1.5)
+                : const Border(
+                    right: BorderSide(color: AppColors.hairline),
+                  ),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1009,12 +957,15 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
               Row(
                 children: [
                   if (widget.isLive) ...[
-                    const Icon(
-                      Icons.play_arrow_rounded,
-                      size: 13,
-                      color: AppColors.accentLive,
+                    Container(
+                      width: 5,
+                      height: 5,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: const BoxDecoration(
+                        color: AppColors.onAirRed,
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                    const SizedBox(width: 2),
                   ],
                   Expanded(
                     child: Text(
@@ -1022,17 +973,19 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: widget.isLive
-                            ? FontWeight.w700
-                            : FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        fontSize: 12.8,
+                        fontWeight: (widget.isLive || activeFocus)
+                            ? FontWeight.w600
+                            : FontWeight.w500,
+                        color: (widget.isLive || activeFocus)
+                            ? AppColors.ink
+                            : AppColors.ink.withValues(alpha: 0.82),
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
                 widget.program.timeRangeLabel,
                 maxLines: 1,
@@ -1040,7 +993,7 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
                 style: const TextStyle(
                   fontSize: 11,
                   fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.textMuted,
+                  color: AppColors.inkMuted,
                 ),
               ),
             ],
@@ -1063,126 +1016,70 @@ class _ChannelThumb extends StatelessWidget {
         ? 'TV'
         : name.trim().substring(0, name.trim().length >= 2 ? 2 : 1).toUpperCase();
 
-    return Container(
-      width: 38,
-      height: 28,
-      padding: const EdgeInsets.all(2.5),
-      decoration: BoxDecoration(
-        color: AppColors.bgVoid,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
+    return SizedBox(
+      width: 34,
+      height: 24,
       child: (logoUrl != null && logoUrl!.startsWith('http'))
           ? CachedNetworkImage(
               imageUrl: logoUrl!,
               fit: BoxFit.contain,
               memCacheWidth: 80,
-              errorWidget: (_, _, _) => Center(
-                child: Text(
-                  initials,
-                  style: const TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
+              errorWidget: (_, _, _) => _fallback(initials),
             )
-          : Center(
-              child: Text(
-                initials,
-                style: const TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-            ),
+          : _fallback(initials),
     );
   }
+
+  Widget _fallback(String initials) => Center(
+        child: Text(
+          initials,
+          style: const TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w600,
+            color: AppColors.inkMuted,
+          ),
+        ),
+      );
 }
 
-class _ToolbarPill extends StatelessWidget {
-  final IconData? icon;
-  final String label;
-  final bool highlighted;
+class _QuietInlineAction extends StatefulWidget {
+  final String tooltip;
   final VoidCallback onTap;
+  final Widget child;
 
-  const _ToolbarPill({
-    this.icon,
-    required this.label,
+  const _QuietInlineAction({
+    required this.tooltip,
     required this.onTap,
-    this.highlighted = false,
+    required this.child,
   });
 
   @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          color: highlighted ? AppColors.bgElevated : AppColors.bgPanel,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: highlighted
-                ? AppColors.borderStrong
-                : AppColors.borderSubtle,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(icon, size: 14, color: AppColors.textSecondary),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: highlighted
-                    ? AppColors.textPrimary
-                    : AppColors.textSecondary,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  State<_QuietInlineAction> createState() => _QuietInlineActionState();
 }
 
-class _NavIconButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  const _NavIconButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
+class _QuietInlineActionState extends State<_QuietInlineAction> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(7),
-        child: Container(
-          width: 30,
-          height: 29,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: AppColors.bgPanel,
-            borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: AppColors.borderSubtle),
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? AppColors.ink.withValues(alpha: 0.08)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: widget.child,
           ),
-          child: Icon(icon, size: 18, color: AppColors.textSecondary),
         ),
       ),
     );

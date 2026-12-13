@@ -5,7 +5,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -16,6 +19,17 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.kromatv.kroma_tv/updater"
+        private const val REMOTE_CHANNEL = "com.kromatv.kroma_tv/remote"
+        private const val BACK_LONG_PRESS_MS = 480L
+    }
+
+    private var remoteChannel: MethodChannel? = null
+    private val backHandler = Handler(Looper.getMainLooper())
+    private var backKeyDown = false
+    private var backLongPressTriggered = false
+    private val backLongPressRunnable = Runnable {
+        backLongPressTriggered = true
+        remoteChannel?.invokeMethod("onBackLongPress", null)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,8 +38,60 @@ class MainActivity : FlutterActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
+    override fun onPause() {
+        cancelBackHold()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) cancelBackHold()
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    private fun cancelBackHold() {
+        backHandler.removeCallbacks(backLongPressRunnable)
+        backKeyDown = false
+        backLongPressTriggered = false
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    if (event.repeatCount == 0 && !backKeyDown) {
+                        backKeyDown = true
+                        backLongPressTriggered = false
+                        backHandler.removeCallbacks(backLongPressRunnable)
+                        backHandler.postDelayed(backLongPressRunnable, BACK_LONG_PRESS_MS)
+                    }
+                    return true
+                }
+
+                KeyEvent.ACTION_UP -> {
+                    backHandler.removeCallbacks(backLongPressRunnable)
+                    val wasLongPress = backLongPressTriggered
+                    backKeyDown = false
+                    backLongPressTriggered = false
+                    if (wasLongPress) {
+                        return true
+                    }
+                    if (!event.isCanceled) {
+                        @Suppress("DEPRECATION")
+                        onBackPressed()
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        remoteChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            REMOTE_CHANNEL
+        )
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             UPDATER_CHANNEL

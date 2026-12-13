@@ -251,6 +251,14 @@ class IptvRepository {
         durationSec: durSec,
       );
 
+  Future<void> clearVodResume(VodItem item) => _db.clearVodResume(item);
+
+  Future<SeriesSummary?> getSeriesSummaryByName(
+    String seriesName, {
+    int? playlistId,
+  }) =>
+      _db.getSeriesSummaryByName(seriesName, playlistId: playlistId);
+
   Future<List<VodItem>> searchVodItems(String query) =>
       _db.searchVodItems(query);
 

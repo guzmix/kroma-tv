@@ -29,11 +29,18 @@ class PlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
+  static const MethodChannel _remoteChannel =
+      MethodChannel('com.kromatv.kroma_tv/remote');
+  static const Duration _backLongPressDuration = Duration(milliseconds: 480);
+
   bool _osdVisible = true;
   bool _isOsFullscreen = false;
   bool _enteredOsFullscreenDirectlyFromGuide = false;
   Timer? _osdTimer;
   Timer? _startupUpdateTimer;
+  Timer? _backHoldTimer;
+  bool _backKeyHeld = false;
+  bool _backLongPressFired = false;
   AppReleaseInfo? _availableUpdate;
   bool _checkingUpdates = false;
   ListenerId? _windowListenerId;
@@ -90,6 +97,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       const Duration(seconds: 6),
       () => _checkForUpdates(manual: false),
     );
+    if (Platform.isAndroid) {
+      _remoteChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onBackLongPress') {
+          await _handleLongPressBack();
+        }
+      });
+    }
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       _windowListenerId = WindowManager.instance.addListener((event) {
         if (!mounted) return;
@@ -111,8 +125,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_windowListenerId != null) {
       WindowManager.instance.removeListener(_windowListenerId!);
     }
+    if (Platform.isAndroid) {
+      _remoteChannel.setMethodCallHandler(null);
+    }
     _osdTimer?.cancel();
     _startupUpdateTimer?.cancel();
+    _backHoldTimer?.cancel();
     _rootFocusNode.dispose();
     _headerBarNode.dispose();
     _liveTabNode.dispose();
@@ -271,6 +289,41 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _kickOsdTimer();
   }
 
+  Future<void> _exitVideoPlayer() async {
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    if (_isOsFullscreen) {
+      _setOsFullscreen(false);
+    }
+    await ctrl.toggleGuide(true);
+    if (!mounted) return;
+    final section = ref.read(kromaControllerProvider).activeSection;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (section == AppSection.live) {
+        _focusLiveGuide();
+      } else {
+        _focusFirstVodChild();
+      }
+    });
+  }
+
+  Future<void> _handleLongPressBack() async {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    final state = ref.read(kromaControllerProvider);
+    if (!state.hasPlaylists || !state.isGuideOpen || !state.hasActivePlayback) {
+      return;
+    }
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    final returned = await ctrl.returnToActivePlaybackFullscreen();
+    if (!returned || !mounted) return;
+    _kickOsdTimer(duration: const Duration(seconds: 3));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _videoSurfaceNode.requestFocus();
+    });
+  }
+
   /// 1-click jump from Guide/Mini-player straight into real Monitor Fullscreen.
   void _enterMonitorFullscreenFromGuide() {
     final ctrl = ref.read(kromaControllerProvider.notifier);
@@ -296,21 +349,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _openShortcutsDialog() {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.7),
+      barrierColor: Colors.black.withValues(alpha: 0.72),
       builder: (ctx) => Center(
         child: Material(
           color: Colors.transparent,
           child: Container(
             width: 560,
-            padding: const EdgeInsets.all(22),
+            padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
-              color: AppColors.bgSurface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.borderStrong),
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.hairlineStrong),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  blurRadius: 30,
+                  color: Colors.black.withValues(alpha: 0.68),
+                  blurRadius: 32,
                 ),
               ],
             ),
@@ -320,29 +373,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               children: [
                 Row(
                   children: [
-                    const Icon(
-                      Icons.keyboard_rounded,
-                      color: AppColors.accentCyan,
-                      size: 22,
-                    ),
-                    const SizedBox(width: 10),
                     const Expanded(
                       child: Text(
                         'Atajos de teclado',
                         style: TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.textPrimary,
+                          fontSize: 17.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.25,
+                          color: AppColors.ink,
                         ),
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.close_rounded),
+                      icon: const Icon(Icons.close_rounded, size: 19),
+                      color: AppColors.inkSecondary,
                       onPressed: () => Navigator.of(ctx).pop(),
                     ),
                   ],
                 ),
-                const Divider(color: AppColors.borderSubtle, height: 22),
+                const Divider(color: AppColors.hairline, height: 22),
                 const Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -351,47 +400,47 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'EN LA GUÍA',
+                            'En la guía',
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                              color: AppColors.accentCyan,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.ink,
                             ),
                           ),
-                          SizedBox(height: 10),
+                          SizedBox(height: 12),
                           _ShortcutLine('↑ / ↓', 'Mover por canales o categorías'),
-                          _ShortcutLine('← / →', 'Categorías ↔ Canales ↔ EPG'),
-                          _ShortcutLine('Enter', '1º reproduce · 2º solo vídeo'),
-                          _ShortcutLine('RePág / AvPág', 'Saltar 8 canales rápido'),
-                          _ShortcutLine('1 / 2 / 3', 'TV · Películas · Series'),
-                          _ShortcutLine('S', 'Añadir / quitar favorito'),
+                          _ShortcutLine('← / →', 'Categorías, canales y EPG'),
+                          _ShortcutLine('Enter', '1.º reproduce, 2.º solo vídeo'),
+                          _ShortcutLine('RePág / AvPág', 'Saltar 8 canales'),
+                          _ShortcutLine('1 / 2 / 3', 'TV, Películas y Series'),
+                          _ShortcutLine('S', 'Añadir o quitar favorito'),
                           _ShortcutLine('F', 'Búsqueda global'),
+                          _ShortcutLine('Mantener Esc', 'Volver al canal en reproducción'),
                         ],
                       ),
                     ),
-                    SizedBox(width: 20),
+                    SizedBox(width: 24),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'VIENDO VÍDEO',
+                            'En reproducción',
                             style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                              color: AppColors.accentCyan,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.ink,
                             ),
                           ),
-                          SizedBox(height: 10),
-                          _ShortcutLine('↑ / ↓', 'Zapping TV (o Volumen en VOD)'),
-                          _ShortcutLine('← / →', 'Volumen TV (o ±10s en VOD)'),
-                          _ShortcutLine('Espacio', 'Pausar / reanudar'),
-                          _ShortcutLine('M', 'Silenciar / activar sonido'),
-                          _ShortcutLine('G / Enter', 'Mostrar u ocultar guía'),
-                          _ShortcutLine('F11 / Doble clic', 'Pantalla completa monitor'),
-                          _ShortcutLine('Esc', 'Salir pantalla completa / guía'),
+                          SizedBox(height: 12),
+                          _ShortcutLine('↑ / ↓', 'Zapping TV o controles VOD'),
+                          _ShortcutLine('← / →', 'Volumen TV o ±10s en VOD'),
+                          _ShortcutLine('Enter', 'Mostrar controles'),
+                          _ShortcutLine('Espacio', 'Pausar o reanudar'),
+                          _ShortcutLine('M', 'Silenciar sonido'),
+                          _ShortcutLine('G', 'Mostrar u ocultar guía'),
+                          _ShortcutLine('F11 / Doble clic', 'Pantalla completa'),
+                          _ShortcutLine('Esc', 'Volver a la guía / catálogo'),
                         ],
                       ),
                     ),
@@ -434,21 +483,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       return true;
     }
+    if (!state.isGuideOpen && _osdBarNode.hasFocus) {
+      _dismissOsdControls();
+      return true;
+    }
     if (_isOsFullscreen) {
       final backToGuide = _enteredOsFullscreenDirectlyFromGuide;
       _setOsFullscreen(false);
       if (backToGuide && !state.isGuideOpen) {
-        ctrl.toggleGuide(true);
+        _exitVideoPlayer();
+      } else {
+        _kickOsdTimer();
       }
-      _kickOsdTimer();
       return true;
     }
     if (!state.isGuideOpen) {
-      if (_osdBarNode.hasFocus) {
-        _dismissOsdControls();
-        return true;
-      }
-      ctrl.toggleGuide(true);
+      _exitVideoPlayer();
       return true;
     }
     if (state.activeSection == AppSection.movies && state.movieExplorerOpen) {
@@ -463,24 +513,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ctrl.setActiveSection(AppSection.live);
       return true;
     }
-    if (fromSystemBack &&
-        state.activeSection == AppSection.live &&
+    if (state.activeSection == AppSection.live &&
         state.focusZone == GuideFocusZone.epg) {
       ctrl.setFocusZone(GuideFocusZone.channels);
       return true;
     }
-    if (fromSystemBack &&
-        state.activeSection == AppSection.live &&
+    if (state.activeSection == AppSection.live &&
         state.focusZone == GuideFocusZone.channels &&
         !state.isSidebarCollapsed) {
       ctrl.setFocusZone(GuideFocusZone.categories);
-      return true;
-    }
-    if (!fromSystemBack &&
-        state.activeSection == AppSection.live &&
-        state.playingChannel != null) {
-      ctrl.toggleGuide(false);
-      _kickOsdTimer();
       return true;
     }
     if (fromSystemBack) {
@@ -511,20 +552,39 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// stops propagation completely and prevents DirectionalFocusIntent from stealing focus.
   KeyEventResult _handleRootKeyEvent(FocusNode node, KeyEvent event) {
     if (!mounted) return KeyEventResult.ignored;
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
 
     final route = ModalRoute.of(context);
     if (route != null && !route.isCurrent) return KeyEventResult.ignored;
 
+    final key = event.logicalKey;
+    final isBackKey =
+        key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.goBack;
+
+    // Handle KeyUp for Escape/GoBack hold-to-return-to-channel detection
+    if (event is KeyUpEvent) {
+      if (isBackKey && _backKeyHeld) {
+        _backHoldTimer?.cancel();
+        final firedLong = _backLongPressFired;
+        _backKeyHeld = false;
+        _backLongPressFired = false;
+        if (!firedLong) {
+          _handleBackAction(fromSystemBack: key == LogicalKeyboardKey.goBack);
+        }
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+
     final state = ref.read(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
-    final key = event.logicalKey;
     final isRepeat = event is KeyRepeatEvent;
 
     if (state.isSearchOpen) {
-      if (key == LogicalKeyboardKey.escape && !isRepeat) {
+      if (isBackKey && !isRepeat) {
         ctrl.toggleSearch(false);
         return KeyEventResult.handled;
       }
@@ -532,7 +592,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
 
     if (_isTextInputFocused) {
-      if (key == LogicalKeyboardKey.escape && !isRepeat) {
+      if (isBackKey && !isRepeat) {
         FocusManager.instance.primaryFocus?.unfocus();
         if (state.isGuideOpen && state.activeSection == AppSection.live) {
           _focusLiveGuide();
@@ -543,6 +603,33 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
 
     if (!state.hasPlaylists) return KeyEventResult.ignored;
+
+    // Escape (Windows) / GoBack (remote): hold 480ms while exploring to jump back
+    // to the active channel in fill-window / fullscreen video mode; short press backs out.
+    if (isBackKey) {
+      final canHoldReturn = state.isGuideOpen && state.hasActivePlayback;
+      if (canHoldReturn) {
+        if (event is KeyDownEvent && !_backKeyHeld) {
+          _backKeyHeld = true;
+          _backLongPressFired = false;
+          _backHoldTimer?.cancel();
+          _backHoldTimer = Timer(_backLongPressDuration, () {
+            if (!mounted || !_backKeyHeld) return;
+            _backLongPressFired = true;
+            _handleLongPressBack();
+          });
+        }
+        return KeyEventResult.handled;
+      }
+      if (!isRepeat) {
+        return _handleBackAction(
+          fromSystemBack: key == LogicalKeyboardKey.goBack,
+        )
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
 
     final altPressed = HardwareKeyboard.instance.isAltPressed;
     final ctrlPressed = HardwareKeyboard.instance.isControlPressed;
@@ -624,12 +711,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _kickOsdTimer();
       }
       return KeyEventResult.handled;
-    }
-
-    if (key == LogicalKeyboardKey.escape && !isRepeat) {
-      return _handleBackAction(fromSystemBack: false)
-          ? KeyEventResult.handled
-          : KeyEventResult.ignored;
     }
 
     // If user clicked blank VOD area so nothing in VOD/Header has focus, first arrow enters VOD
@@ -818,7 +899,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _kickOsdTimer();
         return KeyEventResult.handled;
       }
-      if ((_isPlayPauseKey(key) || _isSelectKey(key)) && !isRepeat) {
+      if (_isSelectKey(key) && !isRepeat) {
+        _openAndFocusOsd();
+        return KeyEventResult.handled;
+      }
+      if (_isPlayPauseKey(key) && !isRepeat) {
         ctrl.togglePlayPause();
         _kickOsdTimer();
         return KeyEventResult.handled;
@@ -856,7 +941,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.handled;
     }
     if (_isSelectKey(key) && !isRepeat) {
-      ctrl.toggleGuide(true);
+      _openAndFocusOsd();
       return KeyEventResult.handled;
     }
 
@@ -880,7 +965,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         skipTraversal: true,
         onKeyEvent: _handleRootKeyEvent,
         child: Scaffold(
-      backgroundColor: AppColors.bgVoid,
+      backgroundColor: AppColors.canvas,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -921,8 +1006,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               Expanded(
                                 child: LayoutBuilder(
                                   builder: (context, constraints) {
-                                    final heroH = (constraints.maxHeight * 0.36)
-                                        .clamp(168.0, 340.0);
+                                    final heroH = (constraints.maxHeight * 0.35)
+                                        .clamp(168.0, 330.0);
                                     return Column(
                                       children: [
                                         HeroPreviewSection(
@@ -930,11 +1015,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                           onEnterMonitorFullscreen:
                                               _enterMonitorFullscreenFromGuide,
                                         ),
-                                        EpgTimelineGrid(
-                                          onOpenSearch: () =>
-                                              ctrl.toggleSearch(true),
-                                          onOpenPlaylists: _openPlaylistDialog,
-                                        ),
+                                        const EpgTimelineGrid(),
                                       ],
                                     );
                                   },
@@ -997,22 +1078,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 18,
-                          vertical: 12,
+                          vertical: 11,
                         ),
                         decoration: BoxDecoration(
-                          color: AppColors.bgVoid.withValues(alpha: 0.78),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.borderSubtle),
+                          color: AppColors.canvas.withValues(alpha: 0.84),
+                          borderRadius: BorderRadius.circular(10),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             const SizedBox(
-                              width: 18,
-                              height: 18,
+                              width: 16,
+                              height: 16,
                               child: CircularProgressIndicator(
-                                strokeWidth: 2.2,
-                                color: AppColors.accentCyan,
+                                strokeWidth: 2,
+                                color: AppColors.ink,
                               ),
                             ),
                             const SizedBox(width: 12),
@@ -1020,8 +1100,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               'Cargando ${state.playingVod?.cleanTitle ?? state.playingChannel?.name ?? ""}...',
                               style: const TextStyle(
                                 fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textPrimary,
+                                fontWeight: FontWeight.w500,
+                                color: AppColors.ink,
                               ),
                             ),
                           ],
@@ -1040,11 +1120,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             vertical: 10,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.bgSurface.withValues(alpha: 0.92),
+                            color: AppColors.surface.withValues(alpha: 0.94),
                             borderRadius: BorderRadius.circular(10),
                             border: Border.all(
-                              color:
-                                  AppColors.accentLive.withValues(alpha: 0.65),
+                              color: AppColors.onAirRed.withValues(alpha: 0.55),
                             ),
                           ),
                           child: Row(
@@ -1052,10 +1131,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                             children: [
                               const Icon(
                                 Icons.wifi_off_rounded,
-                                color: AppColors.accentLive,
-                                size: 18,
+                                color: AppColors.onAirRed,
+                                size: 17,
                               ),
-                              const SizedBox(width: 8),
+                              const SizedBox(width: 10),
                               ConstrainedBox(
                                 constraints: const BoxConstraints(maxWidth: 460),
                                 child: Text(
@@ -1063,8 +1142,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    fontSize: 12,
-                                    color: AppColors.textPrimary,
+                                    fontSize: 12.5,
+                                    color: AppColors.ink,
                                   ),
                                 ),
                               ),
@@ -1077,6 +1156,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     ctrl.playChannel(state.playingChannel!);
                                   }
                                 },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: AppColors.ink,
+                                ),
                                 child: const Text('Reintentar'),
                               ),
                             ],
@@ -1084,6 +1166,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         ),
                       ),
                     ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 0,
+                    child: OsdTopBackBar(
+                      visible: _osdVisible,
+                      onBack: _exitVideoPlayer,
+                    ),
+                  ),
                   Positioned(
                     left: 0,
                     right: 0,
@@ -1108,13 +1199,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           // First-run Onboarding when no playlists exist
           if (!state.isLoadingData && !state.hasPlaylists)
             Container(
-              decoration: const BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(-0.4, -0.6),
-                  radius: 1.4,
-                  colors: [Color(0xFF102038), AppColors.bgVoid],
-                ),
-              ),
+              color: AppColors.canvas,
               alignment: Alignment.center,
               padding: const EdgeInsets.all(24),
               child: const PlaylistSetupDialog(isFirstRun: true),
@@ -1123,7 +1208,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           // Non-intrusive Status Toast
           if (state.statusToast != null)
             Positioned(
-              top: 64,
+              top: 62,
               left: 0,
               right: 0,
               child: IgnorePointer(
@@ -1134,14 +1219,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       vertical: 9,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.bgElevated.withValues(alpha: 0.95),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: AppColors.accentCyan.withValues(alpha: 0.55),
-                      ),
+                      color: AppColors.surfaceElevated.withValues(alpha: 0.96),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.hairlineStrong),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.55),
+                          color: Colors.black.withValues(alpha: 0.5),
                           blurRadius: 16,
                         ),
                       ],
@@ -1150,8 +1233,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       state.statusToast!,
                       style: const TextStyle(
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.ink,
                       ),
                     ),
                   ),
@@ -1175,32 +1258,29 @@ class _ShortcutLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: 9),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: AppColors.bgElevated,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: AppColors.borderStrong),
-            ),
+          SizedBox(
+            width: 102,
             child: Text(
               keys,
               style: const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: AppColors.accentCyan,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFeatures: [FontFeature.tabularFigures()],
+                color: AppColors.signalAmber,
               ),
             ),
           ),
-          const SizedBox(width: 9),
           Expanded(
             child: Text(
               description,
               style: const TextStyle(
-                fontSize: 12,
-                color: AppColors.textSecondary,
+                fontSize: 12.5,
+                color: AppColors.inkSecondary,
               ),
             ),
           ),

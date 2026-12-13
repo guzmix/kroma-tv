@@ -9,9 +9,9 @@ import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
 import '../../../player/iptv_player_controller.dart';
 
-/// Top half of the main workspace:
-/// Left (~46%): Live rounded 16:9 Mini-Reproductor
-/// Right (~54%): Highlighted channel & program details with live progress bar and synopsis
+/// Live TV stage:
+/// Left (~44%): Borderless pure-black 16:9 live video preview
+/// Right (~56%): Open editorial program details directly on canvas (zero surrounding card)
 class HeroPreviewSection extends ConsumerStatefulWidget {
   final double height;
   final VoidCallback onEnterMonitorFullscreen;
@@ -39,14 +39,14 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
 
     return Container(
       height: widget.height,
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-      color: AppColors.bgVoid,
+      padding: const EdgeInsets.fromLTRB(20, 14, 24, 14),
+      color: AppColors.canvas,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // LEFT: Live Mini-Reproductor (46%)
+          // LEFT: Borderless Live Video Preview (44%)
           Expanded(
-            flex: 46,
+            flex: 44,
             child: MouseRegion(
               onEnter: (_) => setState(() => _hoveringPlayer = true),
               onExit: (_) => setState(() => _hoveringPlayer = false),
@@ -57,17 +57,11 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                   }
                 },
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(8),
                   child: Container(
-                    decoration: BoxDecoration(
-                      color: AppColors.bgPanel,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: state.playingChannel != null
-                            ? AppColors.borderStrong
-                            : AppColors.borderSubtle,
-                      ),
-                    ),
+                    color: state.playingChannel != null
+                        ? Colors.black
+                        : AppColors.surface,
                     child: state.playingChannel == null
                         ? const Center(
                             child: Padding(
@@ -76,20 +70,20 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Text(
-                                    'No se está reproduciendo nada',
+                                    'Sin reproducción activa',
                                     style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.textPrimary,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.ink,
                                     ),
                                   ),
-                                  SizedBox(height: 6),
+                                  SizedBox(height: 5),
                                   Text(
-                                    'Selecciona un canal haciendo clic en la lista inferior.',
+                                    'Elige un canal en la guía inferior para comenzar.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(
                                       fontSize: 12.5,
-                                      color: AppColors.textSecondary,
+                                      color: AppColors.inkMuted,
                                     ),
                                   ),
                                 ],
@@ -99,31 +93,29 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                         : Stack(
                             fit: StackFit.expand,
                             children: [
-                              Container(
-                                color: Colors.black,
-                                child: Video(
-                                  controller: ctrl.videoController,
-                                  controls: NoVideoControls,
-                                  fill: Colors.black,
-                                ),
+                              Video(
+                                controller: ctrl.videoController,
+                                controls: NoVideoControls,
+                                fill: Colors.black,
                               ),
                               if (state.isBuffering)
                                 const Center(
                                   child: CircularProgressIndicator(
-                                    strokeWidth: 2.2,
-                                    color: AppColors.accentCyan,
+                                    strokeWidth: 2,
+                                    color: AppColors.ink,
                                   ),
                                 ),
-                              // Subtle bottom mini-player hover bar
                               AnimatedOpacity(
                                 opacity: _hoveringPlayer ? 1.0 : 0.0,
-                                duration: const Duration(milliseconds: 160),
+                                duration: const Duration(milliseconds: 150),
                                 child: Align(
                                   alignment: Alignment.bottomCenter,
                                   child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                      vertical: 8,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      18,
+                                      8,
+                                      6,
                                     ),
                                     decoration: BoxDecoration(
                                       gradient: LinearGradient(
@@ -131,31 +123,56 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                         end: Alignment.bottomCenter,
                                         colors: [
                                           Colors.transparent,
-                                          Colors.black.withValues(alpha: 0.85),
+                                          Colors.black.withValues(alpha: 0.84),
                                         ],
                                       ),
                                     ),
                                     child: Row(
                                       children: [
                                         Expanded(
-                                          child: Text(
-                                            [
-                                              state.playingChannel!.name,
+                                          child: Row(
+                                            children: [
+                                              Flexible(
+                                                child: Text(
+                                                  state.playingChannel!.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: AppColors.ink,
+                                                  ),
+                                                ),
+                                              ),
                                               if (state.streamMetrics
-                                                  .resolutionBadge.isNotEmpty)
-                                                state.streamMetrics
-                                                    .resolutionBadge,
+                                                  .resolutionBadge
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(width: 10),
+                                                Text(
+                                                  state.streamMetrics
+                                                      .resolutionBadge,
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color:
+                                                        AppColors.signalAmber,
+                                                  ),
+                                                ),
+                                              ],
                                               if (state.streamMetrics.fpsBadge
-                                                  .isNotEmpty)
-                                                state.streamMetrics.fpsBadge,
-                                            ].join(' · '),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: AppColors.textPrimary,
-                                            ),
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  state.streamMetrics.fpsBadge,
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    color:
+                                                        AppColors.inkSecondary,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
                                         IconButton(
@@ -167,28 +184,28 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                                 ? Icons.volume_off_rounded
                                                 : Icons.volume_up_rounded,
                                             size: 18,
-                                            color: Colors.white,
+                                            color: AppColors.ink,
                                           ),
                                           visualDensity: VisualDensity.compact,
                                           onPressed: ctrl.toggleMute,
                                         ),
                                         IconButton(
-                                          tooltip: 'Solo vídeo en ventana (G)',
+                                          tooltip: 'Solo vídeo (G)',
                                           icon: const Icon(
                                             Icons.fit_screen_rounded,
-                                            size: 19,
-                                            color: AppColors.textPrimary,
+                                            size: 18,
+                                            color: AppColors.ink,
                                           ),
                                           visualDensity: VisualDensity.compact,
-                                          onPressed: () => ctrl.toggleGuide(false),
+                                          onPressed: () =>
+                                              ctrl.toggleGuide(false),
                                         ),
                                         IconButton(
-                                          tooltip:
-                                              'Pantalla completa del monitor (F11)',
+                                          tooltip: 'Pantalla completa (F11)',
                                           icon: const Icon(
                                             Icons.fullscreen_rounded,
-                                            size: 21,
-                                            color: AppColors.accentCyan,
+                                            size: 20,
+                                            color: AppColors.ink,
                                           ),
                                           visualDensity: VisualDensity.compact,
                                           onPressed:
@@ -207,17 +224,18 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
             ),
           ),
 
-          const SizedBox(width: 14),
+          const SizedBox(width: 26),
 
-          // RIGHT: Channel & Live/Selected Program Info Card (54%)
+          // RIGHT: Unboxed Program Synopsis directly on canvas (56%)
           Expanded(
-            flex: 54,
-            child: _ProgramSynopsisCard(
+            flex: 56,
+            child: _ProgramSynopsisPanel(
               channel: channel,
               program: program,
               isPlayingThisChannel:
                   channel != null && state.playingChannel?.id == channel.id,
               liveResolutionBadge: state.streamMetrics.resolutionBadge,
+              liveFpsBadge: state.streamMetrics.fpsBadge,
               onToggleFavorite:
                   channel != null ? () => ctrl.toggleFavorite(channel) : null,
               onPlayOrExpand: channel != null
@@ -243,20 +261,22 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
   }
 }
 
-class _ProgramSynopsisCard extends StatelessWidget {
+class _ProgramSynopsisPanel extends StatelessWidget {
   final Channel? channel;
   final EpgProgram? program;
   final bool isPlayingThisChannel;
   final String liveResolutionBadge;
+  final String liveFpsBadge;
   final VoidCallback? onToggleFavorite;
   final VoidCallback? onPlayOrExpand;
   final VoidCallback? onEnterMonitorFullscreen;
 
-  const _ProgramSynopsisCard({
+  const _ProgramSynopsisPanel({
     required this.channel,
     required this.program,
     required this.isPlayingThisChannel,
     required this.liveResolutionBadge,
+    required this.liveFpsBadge,
     required this.onToggleFavorite,
     required this.onPlayOrExpand,
     required this.onEnterMonitorFullscreen,
@@ -267,235 +287,270 @@ class _ProgramSynopsisCard extends StatelessWidget {
     final now = DateTime.now();
     final ch = channel;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-      decoration: BoxDecoration(
-        color: AppColors.bgPanel,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
-      child: ch == null
-          ? const Center(
-              child: Text(
-                'Selecciona un canal o programa en la guía para ver su información',
-                style: TextStyle(color: AppColors.textMuted, fontSize: 13),
-              ),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Top Channel Identity Row
-                Row(
+    if (ch == null) {
+      return const Align(
+        alignment: Alignment.centerLeft,
+        child: Text(
+          'Selecciona un canal o programa en la guía para consultar su información.',
+          style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
+        ),
+      );
+    }
+
+    final qualityText = (isPlayingThisChannel && liveResolutionBadge.isNotEmpty)
+        ? liveResolutionBadge
+        : ChannelNameNormalizer.extractBadgeFromName(ch.name);
+    final isLiveProg = program != null && program!.isLiveAt(now);
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 660),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Unboxed Channel Identity Strip + Quiet Ghost Controls
+          Row(
+            children: [
+              _HeroLogo(logoUrl: ch.logoUrl, name: ch.name),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _HeroLogo(logoUrl: ch.logoUrl, name: ch.name),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  ch.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              _QualityTag(
-                                (isPlayingThisChannel &&
-                                        liveResolutionBadge.isNotEmpty)
-                                    ? liveResolutionBadge
-                                    : (ChannelNameNormalizer
-                                            .extractBadgeFromName(ch.name) ??
-                                        'LIVE'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            ch.groupName.toUpperCase(),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            ch.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 11,
-                              letterSpacing: 0.5,
-                              color: AppColors.textMuted,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                        ),
+                        if (qualityText != null && qualityText.isNotEmpty) ...[
+                          const SizedBox(width: 10),
+                          Text(
+                            qualityText,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: isPlayingThisChannel
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
                             ),
                           ),
                         ],
-                      ),
+                        if (isPlayingThisChannel &&
+                            liveFpsBadge.isNotEmpty) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            liveFpsBadge,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.inkMuted,
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
-                    if (onPlayOrExpand != null)
-                      TextButton.icon(
-                        onPressed: onPlayOrExpand,
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppColors.textPrimary,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                        ),
-                        icon: Icon(
-                          isPlayingThisChannel
-                              ? Icons.fit_screen_rounded
-                              : Icons.play_arrow_rounded,
-                          size: 18,
-                          color: AppColors.accentCyan,
-                        ),
-                        label: Text(
-                          isPlayingThisChannel ? 'Solo vídeo (G)' : 'Ver',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
+                    const SizedBox(height: 1),
+                    Text(
+                      ch.groupName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: AppColors.inkMuted,
                       ),
-                    if (isPlayingThisChannel && onEnterMonitorFullscreen != null)
-                      IconButton(
-                        tooltip: 'Pantalla completa del monitor (F11)',
-                        icon: const Icon(
-                          Icons.fullscreen_rounded,
-                          size: 20,
-                          color: AppColors.accentCyan,
-                        ),
-                        onPressed: onEnterMonitorFullscreen,
-                      ),
-                    IconButton(
-                      tooltip: ch.isFavorite
-                          ? 'Quitar de favoritos'
-                          : 'Añadir a favoritos',
-                      icon: Icon(
-                        ch.isFavorite
-                            ? Icons.favorite_rounded
-                            : Icons.favorite_border_rounded,
-                        size: 20,
-                        color: ch.isFavorite
-                            ? AppColors.accentLive
-                            : AppColors.textMuted,
-                      ),
-                      onPressed: onToggleFavorite,
                     ),
                   ],
                 ),
-
-                const SizedBox(height: 12),
-
-                if (program != null) ...[
-                  Text(
-                    program!.isLiveAt(now)
-                        ? 'REPRODUCIENDO AHORA'
-                        : 'PROGRAMA SELECCIONADO',
+              ),
+              if (onPlayOrExpand != null)
+                TextButton.icon(
+                  onPressed: onPlayOrExpand,
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.ink,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                  ),
+                  icon: Icon(
+                    isPlayingThisChannel
+                        ? Icons.fit_screen_rounded
+                        : Icons.play_arrow_rounded,
+                    size: 17,
+                    color: AppColors.ink,
+                  ),
+                  label: Text(
+                    isPlayingThisChannel ? 'Solo vídeo' : 'Ver ahora',
                     style: const TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
-                      color: AppColors.accentCyan,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    program!.title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      height: 1.2,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Text(
-                        program!.timeRangeLabel,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        program!.isLiveAt(now)
-                            ? 'Quedan ${((program!.endUtcMs - now.toUtc().millisecondsSinceEpoch) / 60000).ceil().clamp(1, 999)} min'
-                            : '${program!.durationMinutes} min',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.accentCyan,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(3),
-                    child: LinearProgressIndicator(
-                      value: program!.isLiveAt(now)
-                          ? program!.progressAt(now)
-                          : 0.0,
-                      minHeight: 4,
-                      backgroundColor: AppColors.borderSubtle,
-                      valueColor: const AlwaysStoppedAnimation<Color>(
-                        AppColors.accentCyan,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      child: Text(
-                        (program!.description != null &&
-                                program!.description!.trim().isNotEmpty)
-                            ? program!.description!.trim()
-                            : 'Sin sinopsis disponible en la guía EPG para esta emisión.',
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          height: 1.42,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ] else ...[
-                  const Text(
-                    'EMISIÓN EN DIRECTO',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
-                      color: AppColors.accentCyan,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    ch.name,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Sin información EPG para este canal en este horario. Haz clic en el canal para verlo en el mini-reproductor o doble clic para pantalla completa.',
-                    style: TextStyle(
                       fontSize: 12.5,
-                      height: 1.4,
-                      color: AppColors.textMuted,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              if (isPlayingThisChannel && onEnterMonitorFullscreen != null)
+                IconButton(
+                  tooltip: 'Pantalla completa (F11)',
+                  icon: const Icon(
+                    Icons.fullscreen_rounded,
+                    size: 19,
+                    color: AppColors.inkSecondary,
+                  ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: onEnterMonitorFullscreen,
+                ),
+              IconButton(
+                tooltip: ch.isFavorite
+                    ? 'Quitar de favoritos'
+                    : 'Añadir a favoritos',
+                icon: Icon(
+                  ch.isFavorite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  size: 18,
+                  color: ch.isFavorite
+                      ? AppColors.onAirRed
+                      : AppColors.inkMuted,
+                ),
+                visualDensity: VisualDensity.compact,
+                onPressed: onToggleFavorite,
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 12),
+
+          if (program != null) ...[
+            Text(
+              program!.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.35,
+                height: 1.18,
+                color: AppColors.ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (isLiveProg) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 7),
+                    decoration: const BoxDecoration(
+                      color: AppColors.onAirRed,
+                      shape: BoxShape.circle,
                     ),
                   ),
                 ],
+                Text(
+                  program!.timeRangeLabel,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                    color: AppColors.inkSecondary,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  isLiveProg
+                      ? 'Quedan ${((program!.endUtcMs - now.toUtc().millisecondsSinceEpoch) / 60000).ceil().clamp(1, 999)} min'
+                      : '${program!.durationMinutes} min',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: isLiveProg ? FontWeight.w600 : FontWeight.w400,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: isLiveProg
+                        ? AppColors.signalAmber
+                        : AppColors.inkMuted,
+                  ),
+                ),
               ],
             ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(2),
+              child: LinearProgressIndicator(
+                value: isLiveProg ? program!.progressAt(now) : 0.0,
+                minHeight: 2.5,
+                backgroundColor: AppColors.hairline,
+                valueColor: const AlwaysStoppedAnimation<Color>(
+                  AppColors.signalAmber,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: SingleChildScrollView(
+                child: Text(
+                  (program!.description != null &&
+                          program!.description!.trim().isNotEmpty)
+                      ? program!.description!.trim()
+                      : 'Sin sinopsis en la guía.',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    height: 1.48,
+                    color: AppColors.inkSecondary,
+                  ),
+                ),
+              ),
+            ),
+          ] else ...[
+            Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  margin: const EdgeInsets.only(right: 7),
+                  decoration: const BoxDecoration(
+                    color: AppColors.onAirRed,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const Text(
+                  'En emisión',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              ch.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.35,
+                color: AppColors.ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Sin guía EPG para este horario. Pulsa Enter o haz clic para reproducir.',
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: AppColors.inkMuted,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -512,65 +567,27 @@ class _HeroLogo extends StatelessWidget {
         ? 'TV'
         : name.trim().substring(0, name.trim().length >= 2 ? 2 : 1).toUpperCase();
 
-    return Container(
-      width: 48,
-      height: 36,
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: AppColors.bgElevated,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.borderSubtle),
-      ),
+    return SizedBox(
+      width: 40,
+      height: 28,
       child: (logoUrl != null && logoUrl!.startsWith('http'))
           ? CachedNetworkImage(
               imageUrl: logoUrl!,
               fit: BoxFit.contain,
-              errorWidget: (_, _, _) => Center(
-                child: Text(
-                  initials,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-              ),
+              errorWidget: (_, _, _) => _fallback(initials),
             )
-          : Center(
-              child: Text(
-                initials,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-            ),
+          : _fallback(initials),
     );
   }
-}
 
-class _QualityTag extends StatelessWidget {
-  final String label;
-  const _QualityTag(this.label);
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: AppColors.bgElevated,
-        borderRadius: BorderRadius.circular(5),
-        border: Border.all(color: AppColors.borderStrong),
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-          color: AppColors.textSecondary,
+  Widget _fallback(String initials) => Center(
+        child: Text(
+          initials,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: AppColors.inkMuted,
+          ),
         ),
-      ),
-    );
-  }
+      );
 }

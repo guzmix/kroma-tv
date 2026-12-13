@@ -7,7 +7,6 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
-import '../../../data/models/playlist_source.dart';
 import '../../../data/models/video_quality_profile.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
@@ -50,21 +49,6 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
   late DateTime _now;
   Timer? _clockTimer;
 
-  static const _monthsEs = [
-    'enero',
-    'febrero',
-    'marzo',
-    'abril',
-    'mayo',
-    'junio',
-    'julio',
-    'agosto',
-    'septiembre',
-    'octubre',
-    'noviembre',
-    'diciembre',
-  ];
-
   @override
   void initState() {
     super.initState();
@@ -87,7 +71,6 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
     final timeStr =
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
-    final dateStr = '${_now.day} de ${_monthsEs[_now.month - 1]}';
     final activePl = state.activePlaylist;
     final activePlaylistLabel = activePl?.name ??
         (state.playlists.length > 1
@@ -95,9 +78,6 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
             : (state.playlists.isNotEmpty
                 ? state.playlists.first.name
                 : 'Sin lista'));
-    final activePlaylistSub = activePl != null
-        ? (activePl.type == PlaylistType.xtream ? 'Xtream' : 'M3U')
-        : '${state.playlists.length} listas';
 
     return Focus(
       focusNode: widget.headerFocusNode,
@@ -106,468 +86,477 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
       onKeyEvent: widget.onHeaderKeyEvent,
       child: FocusTraversalGroup(
         child: Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: 18),
           decoration: const BoxDecoration(
-            color: AppColors.bgSurface,
-            border: Border(bottom: BorderSide(color: AppColors.borderSubtle)),
+            color: AppColors.canvas,
+            border: Border(bottom: BorderSide(color: AppColors.hairline)),
           ),
-      child: Row(
-        children: [
-          // Brand Logo + Sidebar Toggle when collapsed
-          if (state.isSidebarCollapsed)
-            IconButton(
-              tooltip: 'Mostrar categorías',
-              icon: const Icon(Icons.menu_open_rounded, size: 20),
-              color: AppColors.textSecondary,
-              onPressed: ctrl.toggleSidebar,
-            ),
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [Color(0xFF4F46E5), AppColors.accentCyan],
-              ),
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: const Icon(
-              Icons.live_tv_rounded,
-              color: Colors.white,
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 12),
-
-          // Live Clock & Date
-          Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
+              // Sidebar toggle when collapsed in Live TV
+              if (state.isSidebarCollapsed &&
+                  state.activeSection == AppSection.live) ...[
+                IconButton(
+                  tooltip: 'Mostrar categorías',
+                  icon: const Icon(Icons.menu_rounded, size: 19),
+                  color: AppColors.inkSecondary,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: ctrl.toggleSidebar,
+                ),
+                const SizedBox(width: 6),
+              ],
+
+              // Minimal broadcast wordmark (no gradient box)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  const Text(
+                    'KROMA',
+                    style: TextStyle(
+                      fontFamily: AppFonts.display,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.6,
+                      color: AppColors.ink,
+                      height: 1.0,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Container(
+                    width: 5,
+                    height: 5,
+                    margin: const EdgeInsets.only(top: 1),
+                    decoration: const BoxDecoration(
+                      color: AppColors.signalAmber,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(width: 18),
+
+              // Quiet tabular clock
               Text(
                 timeStr,
                 style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
-                  height: 1.1,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
                   fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.textPrimary,
+                  color: AppColors.inkMuted,
                 ),
               ),
-              Text(
-                dateStr,
-                style: const TextStyle(
-                  fontSize: 10.5,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-            ],
-          ),
 
-          const Spacer(),
+              const Spacer(),
 
-          // Center 3 Section Tabs: TV en directo | Películas | Series
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _HeaderSectionTab(
-                focusNode: widget.liveTabFocusNode,
-                icon: Icons.tv_rounded,
-                label: 'TV en directo',
-                active: state.activeSection == AppSection.live,
-                onTap: () => ctrl.setActiveSection(AppSection.live),
-              ),
-              const SizedBox(width: 8),
-              _HeaderSectionTab(
-                focusNode: widget.moviesTabFocusNode,
-                icon: Icons.local_movies_outlined,
-                label: 'Películas',
-                count: state.moviesTotalCount,
-                active: state.activeSection == AppSection.movies,
-                onTap: () => ctrl.setActiveSection(AppSection.movies),
-              ),
-              const SizedBox(width: 8),
-              _HeaderSectionTab(
-                focusNode: widget.seriesTabFocusNode,
-                icon: Icons.video_library_outlined,
-                label: 'Series',
-                count: state.seriesTotalCount,
-                active: state.activeSection == AppSection.series,
-                onTap: () => ctrl.setActiveSection(AppSection.series),
-              ),
-            ],
-          ),
-
-          const Spacer(),
-
-          // Right Actions: Real Instant Playlist Switcher Dropdown + Search + Refresh + Settings
-          _FocusablePopupWrapper(
-            child: PopupMenuButton<int>(
-              tooltip: 'Cambiar de lista IPTV',
-              color: AppColors.bgElevated,
-              onSelected: (value) {
-                if (value == -2) {
-                  widget.onOpenPlaylists();
-                } else if (value == -1) {
-                  ctrl.selectPlaylist(null);
-                } else {
-                  ctrl.selectPlaylist(value);
-                }
-              },
-              itemBuilder: (_) => [
-                if (state.playlists.length > 1)
-                  PopupMenuItem<int>(
-                    value: -1,
-                    child: Row(
-                      children: [
-                        Icon(
-                          state.activePlaylistId == null
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: state.activePlaylistId == null
-                              ? AppColors.accentCyan
-                              : AppColors.textMuted,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Todas las listas combinadas'),
-                      ],
-                    ),
+              // Pure typographic section tabs (zero pills, zero nested counts)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _HeaderSectionTab(
+                    focusNode: widget.liveTabFocusNode,
+                    label: 'TV en directo',
+                    active: state.activeSection == AppSection.live,
+                    onTap: () => ctrl.setActiveSection(AppSection.live),
                   ),
-                ...state.playlists.map(
-                  (pl) => PopupMenuItem<int>(
-                    value: pl.id ?? 0,
-                    child: Row(
-                      children: [
-                        Icon(
-                          state.activePlaylistId == pl.id
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: state.activePlaylistId == pl.id
-                              ? AppColors.accentCyan
-                              : AppColors.textMuted,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            pl.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
+                  const SizedBox(width: 6),
+                  _HeaderSectionTab(
+                    focusNode: widget.moviesTabFocusNode,
+                    label: 'Películas',
+                    active: state.activeSection == AppSection.movies,
+                    onTap: () => ctrl.setActiveSection(AppSection.movies),
                   ),
-                ),
-                const PopupMenuDivider(),
-                const PopupMenuItem<int>(
-                  value: -2,
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.playlist_add_rounded,
-                        size: 17,
-                        color: AppColors.accentCyan,
+                  const SizedBox(width: 6),
+                  _HeaderSectionTab(
+                    focusNode: widget.seriesTabFocusNode,
+                    label: 'Series',
+                    active: state.activeSection == AppSection.series,
+                    onTap: () => ctrl.setActiveSection(AppSection.series),
+                  ),
+                ],
+              ),
+
+              const Spacer(),
+
+              // Borderless playlist switcher (hover/focus wash only)
+              _FocusablePopupWrapper(
+                borderRadius: 7,
+                child: PopupMenuButton<int>(
+                  tooltip: 'Cambiar de lista IPTV',
+                  onSelected: (value) {
+                    if (value == -2) {
+                      widget.onOpenPlaylists();
+                    } else if (value == -1) {
+                      ctrl.selectPlaylist(null);
+                    } else {
+                      ctrl.selectPlaylist(value);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (state.playlists.length > 1)
+                      PopupMenuItem<int>(
+                        value: -1,
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activePlaylistId == null
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activePlaylistId == null
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Todas las listas combinadas'),
+                          ],
+                        ),
                       ),
-                      SizedBox(width: 8),
-                      Text('Añadir / gestionar listas...'),
-                    ],
-                  ),
-                ),
-              ],
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                decoration: BoxDecoration(
-                  color: AppColors.bgElevated,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AppColors.borderSubtle),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.playlist_play_rounded,
-                      size: 17,
-                      color: AppColors.accentCyan,
+                    ...state.playlists.map(
+                      (pl) => PopupMenuItem<int>(
+                        value: pl.id ?? 0,
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activePlaylistId == pl.id
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activePlaylistId == pl.id
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                pl.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    const SizedBox(width: 6),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 150),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.start,
+                    const PopupMenuDivider(),
+                    const PopupMenuItem<int>(
+                      value: -2,
+                      child: Row(
                         children: [
-                          Text(
-                            activePlaylistLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
+                          Icon(
+                            Icons.playlist_add_rounded,
+                            size: 16,
+                            color: AppColors.signalAmber,
+                          ),
+                          SizedBox(width: 8),
+                          Text('Gestionar listas'),
+                        ],
+                      ),
+                    ),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (state.isHydratingVod) ...[
+                          const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              color: AppColors.signalAmber,
                             ),
                           ),
-                          Text(
+                          const SizedBox(width: 7),
+                        ],
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 148),
+                          child: Text(
                             state.isHydratingVod
-                                ? 'Detectando Pelis/Series...'
-                                : activePlaylistSub,
+                                ? 'Actualizando catálogo...'
+                                : activePlaylistLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 9.5,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w500,
                               color: state.isHydratingVod
-                                  ? AppColors.accentCyan
-                                  : AppColors.textMuted,
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkSecondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        const Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
+                          color: AppColors.inkMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              const SizedBox(width: 4),
+
+              IconButton(
+                tooltip: 'Buscar (F)',
+                icon: const Icon(Icons.search_rounded, size: 19),
+                color: AppColors.inkSecondary,
+                visualDensity: VisualDensity.compact,
+                onPressed: widget.onOpenSearch,
+              ),
+
+              IconButton(
+                tooltip: 'Actualizar guía EPG',
+                icon: state.isSyncingEpg
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: AppColors.signalAmber,
+                        ),
+                      )
+                    : const Icon(Icons.sync_rounded, size: 19),
+                color: AppColors.inkSecondary,
+                visualDensity: VisualDensity.compact,
+                onPressed: state.isSyncingEpg ? null : ctrl.refreshAllEpg,
+              ),
+
+              if (PlatformCapabilities.isDesktop) ...[
+                IconButton(
+                  tooltip: 'Atajos de teclado (F1)',
+                  icon: const Icon(Icons.keyboard_outlined, size: 19),
+                  color: AppColors.inkSecondary,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onOpenShortcuts,
+                ),
+                IconButton(
+                  tooltip: widget.isOsFullscreen
+                      ? 'Salir de pantalla completa (F11)'
+                      : 'Pantalla completa (F11)',
+                  icon: Icon(
+                    widget.isOsFullscreen
+                        ? Icons.fullscreen_exit_rounded
+                        : Icons.fullscreen_rounded,
+                    size: 20,
+                  ),
+                  color: widget.isOsFullscreen
+                      ? AppColors.ink
+                      : AppColors.inkSecondary,
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onToggleOsFullscreen,
+                ),
+              ],
+
+              _FocusablePopupWrapper(
+                borderRadius: 20,
+                child: PopupMenuButton<String>(
+                  tooltip: widget.availableUpdateVersion != null
+                      ? 'Actualización disponible (v${widget.availableUpdateVersion})'
+                      : 'Opciones',
+                  icon: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      const Icon(
+                        Icons.settings_outlined,
+                        size: 19,
+                        color: AppColors.inkSecondary,
+                      ),
+                      if (widget.availableUpdateVersion != null)
+                        Positioned(
+                          right: -2,
+                          top: -2,
+                          child: Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              color: AppColors.signalAmber,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  onSelected: (value) {
+                    if (value == 'playlists') {
+                      widget.onOpenPlaylists();
+                    } else if (value == 'hidden') {
+                      ctrl.toggleShowHiddenGroups();
+                    } else if (value == 'q_auto') {
+                      ctrl.setBackgroundQualityMode(VideoQualityPreset.auto);
+                    } else if (value == 'q_lite') {
+                      ctrl.setBackgroundQualityMode(VideoQualityPreset.lite);
+                    } else if (value == 'q_raw') {
+                      ctrl.setBackgroundQualityMode(
+                        VideoQualityPreset.original,
+                      );
+                    } else if (value == 'tv_gpu_fast') {
+                      ctrl.setAndroidDirectSurfaceMode(false);
+                    } else if (value == 'tv_direct_surface') {
+                      ctrl.setAndroidDirectSurfaceMode(true);
+                    } else if (value == 'check_updates') {
+                      widget.onCheckUpdates?.call();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
+                      value: 'playlists',
+                      child: Text('Gestionar listas M3U / Xtream / EPG'),
+                    ),
+                    PopupMenuItem(
+                      value: 'hidden',
+                      child: Text(
+                        state.showHiddenGroups
+                            ? 'Ocultar categorías escondidas'
+                            : 'Mostrar categorías ocultas',
+                      ),
+                    ),
+                    const PopupMenuDivider(),
+                    if (PlatformCapabilities.isDesktop) ...[
+                      PopupMenuItem(
+                        value: 'q_auto',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.auto
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.auto
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Mejora GPU automática'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'q_lite',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.lite
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.lite
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Mejora GPU ligera'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'q_raw',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.original
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.original
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Imagen original (sin shaders)'),
+                          ],
+                        ),
+                      ),
+                    ] else ...[
+                      PopupMenuItem(
+                        value: 'tv_gpu_fast',
+                        child: Row(
+                          children: [
+                            Icon(
+                              !PlatformCapabilities.androidDirectSurfaceMode
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: !PlatformCapabilities
+                                      .androidDirectSurfaceMode
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Motor hardware directo'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'tv_direct_surface',
+                        child: Row(
+                          children: [
+                            Icon(
+                              PlatformCapabilities.androidDirectSurfaceMode
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color:
+                                  PlatformCapabilities.androidDirectSurfaceMode
+                                      ? AppColors.signalAmber
+                                      : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Motor fluido (MediaCodec)'),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const PopupMenuDivider(),
+                    PopupMenuItem(
+                      value: 'check_updates',
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.system_update_alt_rounded,
+                            size: 15,
+                            color: widget.availableUpdateVersion != null
+                                ? AppColors.signalAmber
+                                : AppColors.inkSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            widget.availableUpdateVersion != null
+                                ? 'Actualizar a v${widget.availableUpdateVersion}'
+                                : 'Buscar actualizaciones (v${AppConstants.appVersion})',
+                            style: TextStyle(
+                              color: widget.availableUpdateVersion != null
+                                  ? AppColors.signalAmber
+                                  : AppColors.ink,
+                              fontWeight: widget.availableUpdateVersion != null
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
                             ),
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 16,
-                      color: AppColors.textMuted,
-                    ),
                   ],
                 ),
               ),
-            ),
+            ],
           ),
-
-          const SizedBox(width: 6),
-
-          IconButton(
-            tooltip: 'Búsqueda global (F)',
-            icon: const Icon(Icons.search_rounded, size: 20),
-            color: AppColors.textSecondary,
-            onPressed: widget.onOpenSearch,
-          ),
-
-          IconButton(
-            tooltip: 'Actualizar guía EPG',
-            icon: state.isSyncingEpg
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.accentCyan,
-                    ),
-                  )
-                : const Icon(Icons.sync_rounded, size: 20),
-            color: AppColors.textSecondary,
-            onPressed: state.isSyncingEpg ? null : ctrl.refreshAllEpg,
-          ),
-
-          if (PlatformCapabilities.isDesktop) ...[
-            IconButton(
-              tooltip: 'Atajos de teclado (F1)',
-              icon: const Icon(Icons.keyboard_outlined, size: 20),
-              color: AppColors.textSecondary,
-              onPressed: widget.onOpenShortcuts,
-            ),
-            IconButton(
-              tooltip: widget.isOsFullscreen
-                  ? 'Salir de pantalla completa del monitor (F11)'
-                  : 'Pantalla completa del monitor (F11)',
-              icon: Icon(
-                widget.isOsFullscreen
-                    ? Icons.fullscreen_exit_rounded
-                    : Icons.fullscreen_rounded,
-                size: 21,
-              ),
-              color: widget.isOsFullscreen
-                  ? AppColors.accentCyan
-                  : AppColors.textSecondary,
-              onPressed: widget.onToggleOsFullscreen,
-            ),
-          ],
-
-          _FocusablePopupWrapper(
-            borderRadius: 20,
-            child: PopupMenuButton<String>(
-              tooltip: widget.availableUpdateVersion != null
-                  ? 'Actualización disponible (v${widget.availableUpdateVersion})'
-                  : 'Opciones',
-              icon: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  const Icon(
-                    Icons.settings_outlined,
-                    size: 20,
-                    color: AppColors.textSecondary,
-                  ),
-                  if (widget.availableUpdateVersion != null)
-                    Positioned(
-                      right: -2,
-                      top: -2,
-                      child: Container(
-                        width: 7,
-                        height: 7,
-                        decoration: const BoxDecoration(
-                          color: AppColors.accentCyan,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              color: AppColors.bgElevated,
-              onSelected: (value) {
-                if (value == 'playlists') {
-                  widget.onOpenPlaylists();
-                } else if (value == 'hidden') {
-                  ctrl.toggleShowHiddenGroups();
-                } else if (value == 'q_auto') {
-                  ctrl.setBackgroundQualityMode(VideoQualityPreset.auto);
-                } else if (value == 'q_lite') {
-                  ctrl.setBackgroundQualityMode(VideoQualityPreset.lite);
-                } else if (value == 'q_raw') {
-                  ctrl.setBackgroundQualityMode(VideoQualityPreset.original);
-                } else if (value == 'tv_gpu_fast') {
-                  ctrl.setAndroidDirectSurfaceMode(false);
-                } else if (value == 'tv_direct_surface') {
-                  ctrl.setAndroidDirectSurfaceMode(true);
-                } else if (value == 'check_updates') {
-                  widget.onCheckUpdates?.call();
-                }
-              },
-              itemBuilder: (_) => [
-                const PopupMenuItem(
-                  value: 'playlists',
-                  child: Text('Gestionar listas M3U / Xtream / EPG'),
-                ),
-                PopupMenuItem(
-                  value: 'hidden',
-                  child: Text(
-                    state.showHiddenGroups
-                        ? 'Ocultar categorías escondidas'
-                        : 'Mostrar categorías ocultas',
-                  ),
-                ),
-                const PopupMenuDivider(),
-                if (PlatformCapabilities.isDesktop) ...[
-                  PopupMenuItem(
-                    value: 'q_auto',
-                    child: Row(
-                      children: [
-                        Icon(
-                          state.activeQualityProfile.preset ==
-                                  VideoQualityPreset.auto
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: AppColors.accentCyan,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Mejora GPU Automática (Recomendado)'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'q_lite',
-                    child: Row(
-                      children: [
-                        Icon(
-                          state.activeQualityProfile.preset ==
-                                  VideoQualityPreset.lite
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: AppColors.textSecondary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Mejora GPU Ligera (bajo consumo)'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'q_raw',
-                    child: Row(
-                      children: [
-                        Icon(
-                          state.activeQualityProfile.preset ==
-                                  VideoQualityPreset.original
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: AppColors.textSecondary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Sin mejora GPU (Original)'),
-                      ],
-                    ),
-                  ),
-                ] else ...[
-                  PopupMenuItem(
-                    value: 'tv_gpu_fast',
-                    child: Row(
-                      children: [
-                        Icon(
-                          !PlatformCapabilities.androidDirectSurfaceMode
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: AppColors.accentCyan,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Motor Hardware Directo (Recomendado)'),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'tv_direct_surface',
-                    child: Row(
-                      children: [
-                        Icon(
-                          PlatformCapabilities.androidDirectSurfaceMode
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 16,
-                          color: AppColors.textSecondary,
-                        ),
-                        const SizedBox(width: 8),
-                        const Text('Motor Ultra Fluido (MediaCodec Embed)'),
-                      ],
-                    ),
-                  ),
-                ],
-                const PopupMenuDivider(),
-                PopupMenuItem(
-                  value: 'check_updates',
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.system_update_alt_rounded,
-                        size: 16,
-                        color: widget.availableUpdateVersion != null
-                            ? AppColors.accentCyan
-                            : AppColors.textSecondary,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        widget.availableUpdateVersion != null
-                            ? 'Actualizar a v${widget.availableUpdateVersion}'
-                            : 'Buscar actualizaciones (v${AppConstants.appVersion})',
-                        style: TextStyle(
-                          color: widget.availableUpdateVersion != null
-                              ? AppColors.accentCyan
-                              : AppColors.textPrimary,
-                          fontWeight: widget.availableUpdateVersion != null
-                              ? FontWeight.w700
-                              : FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
         ),
       ),
     );
@@ -580,7 +569,7 @@ class _FocusablePopupWrapper extends StatefulWidget {
 
   const _FocusablePopupWrapper({
     required this.child,
-    this.borderRadius = 11,
+    this.borderRadius = 8,
   });
 
   @override
@@ -589,6 +578,7 @@ class _FocusablePopupWrapper extends StatefulWidget {
 
 class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
   bool _hasFocus = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -597,18 +587,25 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
       onFocusChange: (focused) {
         if (_hasFocus != focused) setState(() => _hasFocus = focused);
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 110),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(widget.borderRadius),
-          border: Border.all(
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          decoration: BoxDecoration(
             color: _hasFocus
-                ? AppColors.accentCyan.withValues(alpha: 0.9)
-                : Colors.transparent,
-            width: 1.6,
+                ? AppColors.surfaceLift
+                : (_hovered
+                    ? AppColors.ink.withValues(alpha: 0.06)
+                    : Colors.transparent),
+            borderRadius: BorderRadius.circular(widget.borderRadius),
+            border: Border.all(
+              color: _hasFocus ? AppColors.focusRing : Colors.transparent,
+              width: 1.5,
+            ),
           ),
+          child: widget.child,
         ),
-        child: widget.child,
       ),
     );
   }
@@ -616,17 +613,13 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
 
 class _HeaderSectionTab extends StatelessWidget {
   final FocusNode? focusNode;
-  final IconData icon;
   final String label;
-  final int? count;
   final bool active;
   final VoidCallback onTap;
 
   const _HeaderSectionTab({
     this.focusNode,
-    required this.icon,
     required this.label,
-    this.count,
     required this.active,
     required this.onTap,
   });
@@ -637,74 +630,47 @@ class _HeaderSectionTab extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       ensureVisibleOnFocus: false,
-      builder: (context, highlighted, focused) => AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-        decoration: BoxDecoration(
-          color: focused
-              ? const Color(0xFF163858)
-              : (active
-                  ? AppColors.accentBluePill
-                  : (highlighted ? AppColors.bgElevated : Colors.transparent)),
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: focused
-                ? AppColors.accentCyan
-                : (active
-                    ? AppColors.accentCyan.withValues(alpha: 0.5)
-                    : Colors.transparent),
-            width: focused ? 1.6 : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: (active || focused)
-                  ? AppColors.accentCyan
-                  : AppColors.textSecondary,
+      builder: (context, highlighted, focused) => Stack(
+        alignment: Alignment.center,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: focused
+                  ? AppColors.surfaceLift
+                  : (highlighted
+                      ? AppColors.ink.withValues(alpha: 0.05)
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: focused ? AppColors.focusRing : Colors.transparent,
+                width: 1.5,
+              ),
             ),
-            const SizedBox(width: 7),
-            Text(
+            child: Text(
               label,
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 13.5,
                 fontWeight:
-                    (active || focused) ? FontWeight.w700 : FontWeight.w600,
-                color: focused
-                    ? Colors.white
-                    : (active
-                        ? AppColors.accentCyan
-                        : AppColors.textSecondary),
+                    (active || focused) ? FontWeight.w600 : FontWeight.w500,
+                color: (active || focused || highlighted)
+                    ? AppColors.ink
+                    : AppColors.inkSecondary,
               ),
             ),
-            if (count != null && count! > 0) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
-                decoration: BoxDecoration(
-                  color: (active || focused)
-                      ? AppColors.accentCyan.withValues(alpha: 0.2)
-                      : AppColors.bgElevated,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  '$count',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w700,
-                    color: (active || focused)
-                        ? AppColors.accentCyan
-                        : AppColors.textMuted,
-                  ),
-                ),
+          ),
+          if (active)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 0,
+              child: Container(
+                height: 2,
+                color: AppColors.ink,
               ),
-            ],
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }

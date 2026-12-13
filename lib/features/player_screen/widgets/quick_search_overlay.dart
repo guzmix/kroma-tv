@@ -87,7 +87,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     final next = (_selectedIdx + delta).clamp(0, _items.length - 1);
     setState(() => _selectedIdx = next);
     if (_scrollCtrl.hasClients) {
-      const rowH = 58.0;
+      const rowH = 56.0;
       final top = next * rowH;
       final viewport = _scrollCtrl.position.viewportDimension;
       final maxScroll = _scrollCtrl.position.maxScrollExtent;
@@ -121,14 +121,14 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   Widget build(BuildContext context) {
     final kroma = ref.read(kromaControllerProvider.notifier);
     final screen = MediaQuery.sizeOf(context);
-    final modalW = (screen.width - 40).clamp(320.0, 660.0);
-    final modalMaxH = (screen.height - 64).clamp(260.0, 540.0);
-    final topPad = screen.height < 620 ? 24.0 : 70.0;
+    final modalW = (screen.width - 40).clamp(320.0, 640.0);
+    final modalMaxH = (screen.height - 64).clamp(260.0, 520.0);
+    final topPad = screen.height < 620 ? 24.0 : 68.0;
 
     return GestureDetector(
       onTap: () => kroma.toggleSearch(false),
       child: Container(
-        color: Colors.black.withValues(alpha: 0.65),
+        color: Colors.black.withValues(alpha: 0.68),
         alignment: Alignment.topCenter,
         padding: EdgeInsets.only(top: topPad),
         child: GestureDetector(
@@ -137,15 +137,13 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
             width: modalW,
             constraints: BoxConstraints(maxHeight: modalMaxH),
             decoration: BoxDecoration(
-              color: AppColors.bgSurface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: AppColors.accentCyan.withValues(alpha: 0.5),
-              ),
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.hairlineStrong),
               boxShadow: [
                 BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.7),
-                  blurRadius: 32,
+                  color: Colors.black.withValues(alpha: 0.68),
+                  blurRadius: 34,
                 ),
               ],
             ),
@@ -153,7 +151,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Padding(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
                   child: Focus(
                     onKeyEvent: (_, event) {
                       if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -184,45 +182,58 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                       focusNode: _focusNode,
                       onChanged: _onChanged,
                       onSubmitted: (_) => _playSelected(),
-                      style: const TextStyle(fontSize: 15),
+                      style: const TextStyle(
+                        fontSize: 15,
+                        color: AppColors.ink,
+                      ),
                       decoration: InputDecoration(
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
                         hintText:
-                            'Buscar canales TV, programas EPG, películas o series...',
+                            'Buscar canales, programas, películas o series',
                         prefixIcon: const Icon(
                           Icons.search_rounded,
-                          color: AppColors.accentCyan,
+                          size: 20,
+                          color: AppColors.inkSecondary,
                         ),
                         suffixIcon: IconButton(
-                          icon: const Icon(Icons.close_rounded),
+                          icon: const Icon(Icons.close_rounded, size: 19),
+                          color: AppColors.inkMuted,
                           onPressed: () => kroma.toggleSearch(false),
                         ),
                       ),
                     ),
                   ),
                 ),
-                const Divider(height: 1, color: AppColors.borderSubtle),
+                const Divider(height: 1, color: AppColors.hairline),
                 if (_searching)
                   const Padding(
                     padding: EdgeInsets.all(24),
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.accentCyan,
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.ink,
+                      ),
                     ),
                   )
                 else if (_ctrl.text.trim().isEmpty)
                   const Padding(
-                    padding: EdgeInsets.all(24),
+                    padding: EdgeInsets.all(22),
                     child: Text(
-                      'Busca cualquier canal en directo, película, serie o programa en emisión.',
-                      style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                      'Escribe el nombre de un canal, programa, película o serie.',
+                      style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
                     ),
                   )
                 else if (_items.isEmpty)
                   const Padding(
-                    padding: EdgeInsets.all(24),
+                    padding: EdgeInsets.all(22),
                     child: Text(
-                      'Sin resultados para esa búsqueda.',
-                      style: TextStyle(color: AppColors.textMuted, fontSize: 13),
+                      'Sin resultados para esta búsqueda.',
+                      style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
                     ),
                   )
                 else
@@ -234,7 +245,9 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                       itemCount: _items.length,
                       separatorBuilder: (_, _) => const Divider(
                         height: 1,
-                        color: AppColors.borderSubtle,
+                        indent: 12,
+                        endIndent: 12,
+                        color: AppColors.hairline,
                       ),
                       itemBuilder: (context, idx) {
                         final item = _items[idx];
@@ -242,36 +255,29 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
 
                         if (item.vodItem != null) {
                           final v = item.vodItem!;
-                          final isSeries = v.contentType == MediaContentType.series;
+                          final isSeries =
+                              v.contentType == MediaContentType.series;
                           return Container(
                             decoration: BoxDecoration(
                               color: selected
-                                  ? AppColors.accentBluePill
+                                  ? AppColors.surfaceLift
                                   : Colors.transparent,
                               borderRadius: BorderRadius.circular(8),
                               border: Border.all(
                                 color: selected
-                                    ? AppColors.accentCyan.withValues(alpha: 0.7)
+                                    ? AppColors.focusRing
                                     : Colors.transparent,
+                                width: 1.4,
                               ),
                             ),
                             child: ListTile(
                               dense: true,
-                              leading: Container(
-                                width: 38,
-                                height: 34,
-                                alignment: Alignment.center,
-                                decoration: BoxDecoration(
-                                  color: AppColors.bgElevated,
-                                  borderRadius: BorderRadius.circular(7),
-                                ),
-                                child: Icon(
-                                  isSeries
-                                      ? Icons.video_library_outlined
-                                      : Icons.local_movies_outlined,
-                                  size: 17,
-                                  color: AppColors.accentAmber,
-                                ),
+                              leading: Icon(
+                                isSeries
+                                    ? Icons.video_library_outlined
+                                    : Icons.local_movies_outlined,
+                                size: 19,
+                                color: AppColors.signalAmber,
                               ),
                               title: Row(
                                 children: [
@@ -283,29 +289,36 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        color: AppColors.textPrimary,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.ink,
                                       ),
                                     ),
                                   ),
                                   if (v.rating != null) ...[
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 10),
                                     RatingBadge(rating: v.rating),
                                   ],
                                 ],
                               ),
                               subtitle: Text(
-                                '${isSeries ? "SERIE" : "PELÍCULA"}${v.year != null ? " · ${v.year}" : ""} · ${v.groupName}',
+                                [
+                                  isSeries ? 'Serie' : 'Película',
+                                  if (v.year != null) '${v.year}',
+                                  v.groupName,
+                                ].join('   '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  fontSize: 11.5,
-                                  color: AppColors.textSecondary,
+                                  fontSize: 12,
+                                  color: AppColors.inkMuted,
                                 ),
                               ),
-                              trailing: const Icon(
-                                Icons.play_circle_outline_rounded,
-                                color: AppColors.accentCyan,
+                              trailing: Icon(
+                                Icons.play_arrow_rounded,
+                                size: 20,
+                                color: selected
+                                    ? AppColors.ink
+                                    : AppColors.inkMuted,
                               ),
                               onTap: () => _activateItem(item),
                             ),
@@ -316,55 +329,47 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         return Container(
                           decoration: BoxDecoration(
                             color: selected
-                                ? AppColors.accentBluePill
+                                ? AppColors.surfaceLift
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
                               color: selected
-                                  ? AppColors.accentCyan.withValues(alpha: 0.7)
+                                  ? AppColors.focusRing
                                   : Colors.transparent,
+                              width: 1.4,
                             ),
                           ),
                           child: ListTile(
                             dense: true,
-                            leading: Container(
-                              width: 38,
-                              height: 34,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
-                                color: AppColors.bgElevated,
-                                borderRadius: BorderRadius.circular(7),
-                              ),
-                              child: const Text(
-                                'TV',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.accentCyan,
-                                ),
-                              ),
+                            leading: const Icon(
+                              Icons.tv_rounded,
+                              size: 19,
+                              color: AppColors.inkSecondary,
                             ),
                             title: Text(
                               hit.channel.name,
                               style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.ink,
                               ),
                             ),
                             subtitle: Text(
                               hit.matchedProgram != null
-                                  ? '${hit.matchedProgram!.title} (${hit.matchedProgram!.timeRangeLabel}) · ${hit.channel.groupName}'
+                                  ? '${hit.matchedProgram!.title}  ${hit.matchedProgram!.timeRangeLabel}   ${hit.channel.groupName}'
                                   : hit.channel.groupName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 fontSize: 12,
-                                color: AppColors.textSecondary,
+                                color: AppColors.inkMuted,
                               ),
                             ),
-                            trailing: const Icon(
-                              Icons.play_circle_outline_rounded,
-                              color: AppColors.accentCyan,
+                            trailing: Icon(
+                              Icons.play_arrow_rounded,
+                              size: 20,
+                              color: selected
+                                  ? AppColors.ink
+                                  : AppColors.inkMuted,
                             ),
                             onTap: () => _activateItem(item),
                           ),

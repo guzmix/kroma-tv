@@ -1,13 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
 
-/// Unified Desktop (mouse hover + click) and Android TV / Fire TV (D-Pad focus + OK/Select)
-/// interactive wrapper. Auto-scrolls into view when focused via keyboard or remote.
+/// Unified Desktop (mouse hover + click + right-click) and Android TV / Fire TV
+/// (D-Pad focus + OK/Select + hold-OK / Menu long-press) interactive wrapper.
 class TvFocusable extends StatefulWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final ValueChanged<Offset>? onSecondaryTapPosition;
   final bool autofocus;
   final bool ensureVisibleOnFocus;
   final FocusNode? focusNode;
@@ -19,6 +22,7 @@ class TvFocusable extends StatefulWidget {
     required this.builder,
     this.onTap,
     this.onLongPress,
+    this.onSecondaryTapPosition,
     this.autofocus = false,
     this.ensureVisibleOnFocus = true,
     this.focusNode,
@@ -31,6 +35,8 @@ class TvFocusable extends StatefulWidget {
 class _TvFocusableState extends State<TvFocusable> {
   bool _hovered = false;
   bool _focused = false;
+  Timer? _selectHoldTimer;
+  bool _selectHeldFired = false;
 
   static bool isSelectKey(LogicalKeyboardKey key) {
     return key == LogicalKeyboardKey.select ||
@@ -39,7 +45,22 @@ class _TvFocusableState extends State<TvFocusable> {
         key == LogicalKeyboardKey.gameButtonA;
   }
 
+  static bool _isContextKey(LogicalKeyboardKey key) {
+    return key == LogicalKeyboardKey.contextMenu ||
+        key == LogicalKeyboardKey.info;
+  }
+
+  @override
+  void dispose() {
+    _selectHoldTimer?.cancel();
+    super.dispose();
+  }
+
   void _handleFocusChange(bool focused) {
+    if (!focused) {
+      _selectHoldTimer?.cancel();
+      _selectHeldFired = false;
+    }
     if (_focused != focused) {
       setState(() => _focused = focused);
     }
@@ -63,9 +84,43 @@ class _TvFocusableState extends State<TvFocusable> {
       autofocus: widget.autofocus,
       onFocusChange: _handleFocusChange,
       onKeyEvent: (_, event) {
-        if (event is KeyDownEvent && isSelectKey(event.logicalKey)) {
-          widget.onTap?.call();
+        final key = event.logicalKey;
+        if (widget.onLongPress != null &&
+            event is KeyDownEvent &&
+            _isContextKey(key)) {
+          widget.onLongPress!();
           return KeyEventResult.handled;
+        }
+        if (isSelectKey(key)) {
+          if (widget.onLongPress == null) {
+            if (event is KeyDownEvent) {
+              widget.onTap?.call();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          }
+          if (event is KeyDownEvent) {
+            _selectHeldFired = false;
+            _selectHoldTimer?.cancel();
+            _selectHoldTimer = Timer(const Duration(milliseconds: 450), () {
+              if (!mounted) return;
+              _selectHeldFired = true;
+              widget.onLongPress?.call();
+            });
+            return KeyEventResult.handled;
+          }
+          if (event is KeyRepeatEvent) {
+            return KeyEventResult.handled;
+          }
+          if (event is KeyUpEvent) {
+            _selectHoldTimer?.cancel();
+            final firedLong = _selectHeldFired;
+            _selectHeldFired = false;
+            if (!firedLong) {
+              widget.onTap?.call();
+            }
+            return KeyEventResult.handled;
+          }
         }
         return KeyEventResult.ignored;
       },
@@ -78,6 +133,11 @@ class _TvFocusableState extends State<TvFocusable> {
         child: GestureDetector(
           onTap: widget.onTap,
           onLongPress: widget.onLongPress,
+          onSecondaryTapDown: widget.onSecondaryTapPosition != null
+              ? (details) => widget.onSecondaryTapPosition!(
+                    details.globalPosition,
+                  )
+              : null,
           child: widget.builder(context, _hovered || _focused, _focused),
         ),
       ),
@@ -202,11 +262,9 @@ class _TvTextFieldState extends State<TvTextField> {
   @override
   Widget build(BuildContext context) {
     final activeBorder = _editing
-        ? AppColors.accentEmerald
-        : (_navFocused
-            ? AppColors.accentCyan
-            : (_hovered ? AppColors.borderStrong : AppColors.borderSubtle));
-    final borderWidth = (_editing || _navFocused) ? 1.6 : 1.0;
+        ? AppColors.signalAmber
+        : (_navFocused ? AppColors.focusRing : Colors.transparent);
+    final borderWidth = (_editing || _navFocused) ? 1.5 : 1.0;
 
     return Focus(
       focusNode: _navFocus,
@@ -262,14 +320,14 @@ class _TvTextFieldState extends State<TvTextField> {
         child: GestureDetector(
           onTap: _editing ? null : _enterEditing,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
+            duration: const Duration(milliseconds: 110),
             decoration: BoxDecoration(
               color: _editing
-                  ? const Color(0xFF102436)
-                  : (_navFocused
-                      ? const Color(0xFF142B42)
-                      : AppColors.bgElevated),
-              borderRadius: BorderRadius.circular(10),
+                  ? AppColors.surface
+                  : (_navFocused || _hovered
+                      ? AppColors.surfaceLift
+                      : AppColors.surfaceElevated),
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(color: activeBorder, width: borderWidth),
             ),
             child: _editing ? _buildLiveInput() : _buildNavigationPreview(),
@@ -315,53 +373,24 @@ class _TvTextFieldState extends State<TvTextField> {
             _exitEditing(moveDirection: TraversalDirection.down);
           }
         },
-        style: const TextStyle(fontSize: 13.5, color: AppColors.textPrimary),
+        style: const TextStyle(fontSize: 13.5, color: AppColors.ink),
         decoration: InputDecoration(
           labelText: widget.labelText,
           labelStyle: const TextStyle(
-            color: AppColors.accentEmerald,
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
+            color: AppColors.signalAmber,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
           ),
           hintText: widget.hintText,
           prefixIcon: widget.prefixIcon,
-          suffixIcon: widget.suffixIcon ??
-              Padding(
-                padding: const EdgeInsets.only(right: 10),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 2.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.accentEmerald.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(
-                          color: AppColors.accentEmerald.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: const Text(
-                        'ESCRIBIENDO · ↓ / Esc',
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.accentEmerald,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+          suffixIcon: widget.suffixIcon,
           filled: false,
           border: InputBorder.none,
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
           contentPadding: const EdgeInsets.symmetric(
             horizontal: 13,
-            vertical: 11,
+            vertical: 10,
           ),
         ),
       ),
@@ -372,7 +401,7 @@ class _TvTextFieldState extends State<TvTextField> {
     final raw = widget.controller.text;
     final hasValue = raw.isNotEmpty;
     final displayText = !hasValue
-        ? (widget.hintText ?? 'Pulsa Enter / OK para escribir...')
+        ? (widget.hintText ?? 'Pulsa Enter para escribir')
         : (widget.obscureText ? '•' * raw.length : raw);
 
     return Padding(
@@ -388,53 +417,48 @@ class _TvTextFieldState extends State<TvTextField> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  widget.labelText,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: _navFocused ? FontWeight.w700 : FontWeight.w600,
-                    color: _navFocused
-                        ? AppColors.accentCyan
-                        : AppColors.textSecondary,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.labelText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight:
+                              _navFocused ? FontWeight.w600 : FontWeight.w500,
+                          color: _navFocused
+                              ? AppColors.ink
+                              : AppColors.inkMuted,
+                        ),
+                      ),
+                    ),
+                    if (_navFocused)
+                      const Text(
+                        'Enter para editar',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 2.5),
+                const SizedBox(height: 2),
                 Text(
                   displayText,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
-                    fontWeight: hasValue ? FontWeight.w600 : FontWeight.w400,
-                    color: hasValue ? AppColors.textPrimary : AppColors.textMuted,
+                    fontWeight: hasValue ? FontWeight.w500 : FontWeight.w400,
+                    color: hasValue ? AppColors.ink : AppColors.inkMuted,
                   ),
                 ),
               ],
             ),
           ),
-          if (_navFocused) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.accentCyan.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: AppColors.accentCyan.withValues(alpha: 0.75),
-                ),
-              ),
-              child: const Text(
-                'OK / Enter para editar',
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  color: AppColors.accentCyan,
-                ),
-              ),
-            ),
-          ],
           if (widget.suffixIcon != null) widget.suffixIcon!,
         ],
       ),

@@ -6,7 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/services/app_update_service.dart';
 
-/// Fire TV / Desktop D-Pad-friendly OTA update dialog backed by GitHub Releases.
+/// Clean Fire TV / Desktop D-Pad-friendly OTA update dialog.
 class AppUpdateDialog extends StatefulWidget {
   final AppReleaseInfo release;
   final bool isManualCheck;
@@ -48,7 +48,6 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   Future<void> _startDownloadAndInstall() async {
     if (_isDownloading || _isInstalling) return;
 
-    // If APK was already downloaded and user just came back from Fire TV permissions
     if (_downloadedFile != null && await _downloadedFile!.exists()) {
       await _triggerInstall(_downloadedFile!);
       return;
@@ -97,7 +96,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       if (!mounted) return;
       setState(() {
         _isDownloading = false;
-        _errorMessage = 'Error al descargar la actualización: $e';
+        _errorMessage = 'No se pudo descargar la actualización: $e';
       });
     }
   }
@@ -150,8 +149,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
-    final maxW = (screen.width * 0.78).clamp(360.0, 560.0);
-    final maxH = (screen.height * 0.84).clamp(300.0, 480.0);
+    final maxW = (screen.width * 0.78).clamp(360.0, 520.0);
+    final maxH = (screen.height * 0.84).clamp(280.0, 460.0);
     final release = widget.release;
     final notes = release.releaseNotes.isNotEmpty
         ? release.releaseNotes
@@ -166,123 +165,81 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 : 'Sin binario compatible'));
 
     return Dialog(
-      backgroundColor: AppColors.bgSurface,
+      backgroundColor: AppColors.surface,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: AppColors.borderSubtle),
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: AppColors.hairlineStrong),
       ),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxW, maxHeight: maxH),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
+          padding: const EdgeInsets.fromLTRB(24, 22, 24, 20),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Row(
+              const Text(
+                'Nueva versión disponible',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.25,
+                  color: AppColors.ink,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 12,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.accentCyan.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(11),
-                      border: Border.all(
-                        color: AppColors.accentCyan.withValues(alpha: 0.45),
+                  Text(
+                    'v${release.currentVersion} a v${release.latestVersion}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      color: AppColors.signalAmber,
+                    ),
+                  ),
+                  if (release.formattedSize.isNotEmpty)
+                    Text(
+                      release.formattedSize,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                        color: AppColors.inkMuted,
                       ),
                     ),
-                    child: const Icon(
-                      Icons.system_update_alt_rounded,
-                      color: AppColors.accentCyan,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Nueva versión disponible',
-                          style: TextStyle(
-                            fontSize: 16.5,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text(
-                              'v${release.currentVersion} → v${release.latestVersion}',
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.accentCyan,
-                              ),
-                            ),
-                            if (release.formattedSize.isNotEmpty)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.bgElevated,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: AppColors.borderSubtle,
-                                  ),
-                                ),
-                                child: Text(
-                                  release.formattedSize,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppColors.textSecondary,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
                 ],
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 16),
+              const Divider(height: 1, color: AppColors.hairline),
               Flexible(
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.bgElevated,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppColors.borderSubtle),
-                  ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
                   child: SingleChildScrollView(
                     child: Text(
                       notes,
                       style: const TextStyle(
-                        fontSize: 12.5,
-                        height: 1.45,
-                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                        height: 1.5,
+                        color: AppColors.inkSecondary,
                       ),
                     ),
                   ),
                 ),
               ),
+              const Divider(height: 1, color: AppColors.hairline),
               if (_isDownloading || _statusMessage != null) ...[
                 const SizedBox(height: 12),
                 if (_isDownloading) ...[
                   ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: BorderRadius.circular(2),
                     child: LinearProgressIndicator(
                       value: _progress?.fraction,
-                      minHeight: 7,
-                      backgroundColor: AppColors.bgElevated,
-                      color: AppColors.accentCyan,
+                      minHeight: 3.5,
+                      backgroundColor: AppColors.hairline,
+                      color: AppColors.signalAmber,
                     ),
                   ),
                   const SizedBox(height: 6),
@@ -292,8 +249,8 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     _statusMessage!,
                     style: const TextStyle(
                       fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.accentCyan,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.signalAmber,
                     ),
                   ),
               ],
@@ -303,14 +260,14 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                   _errorMessage!,
                   style: const TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFFFF6B6B),
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.onAirRed,
                   ),
                 ),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: 18),
               Wrap(
-                spacing: 10,
+                spacing: 8,
                 runSpacing: 8,
                 alignment: WrapAlignment.end,
                 children: [
@@ -319,27 +276,31 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       onTap: _ignoreAndClose,
                       builder: (_, isHighlighted, isFocused) => Container(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
+                          horizontal: 12,
                           vertical: 9,
                         ),
                         decoration: BoxDecoration(
-                          color: isHighlighted
-                              ? AppColors.bgElevated
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(10),
+                          color: isFocused
+                              ? AppColors.surfaceLift
+                              : (isHighlighted
+                                  ? AppColors.ink.withValues(alpha: 0.06)
+                                  : Colors.transparent),
+                          borderRadius: BorderRadius.circular(8),
                           border: Border.all(
                             color: isFocused
-                                ? AppColors.accentCyan
-                                : AppColors.borderSubtle,
-                            width: isFocused ? 1.6 : 1,
+                                ? AppColors.focusRing
+                                : Colors.transparent,
+                            width: 1.5,
                           ),
                         ),
-                        child: const Text(
+                        child: Text(
                           'Omitir versión',
                           style: TextStyle(
                             fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textMuted,
+                            fontWeight: FontWeight.w500,
+                            color: isFocused
+                                ? AppColors.ink
+                                : AppColors.inkMuted,
                           ),
                         ),
                       ),
@@ -348,27 +309,29 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     onTap: _closeOrCancel,
                     builder: (_, isHighlighted, isFocused) => Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 15,
+                        horizontal: 14,
                         vertical: 9,
                       ),
                       decoration: BoxDecoration(
-                        color: isHighlighted
-                            ? AppColors.bgSurface
-                            : AppColors.bgElevated,
-                        borderRadius: BorderRadius.circular(10),
+                        color: isFocused
+                            ? AppColors.surfaceLift
+                            : (isHighlighted
+                                ? AppColors.ink.withValues(alpha: 0.08)
+                                : AppColors.ink.withValues(alpha: 0.05)),
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: isFocused
-                              ? AppColors.accentCyan
-                              : AppColors.borderSubtle,
-                          width: isFocused ? 1.6 : 1,
+                              ? AppColors.focusRing
+                              : Colors.transparent,
+                          width: 1.5,
                         ),
                       ),
                       child: Text(
                         _isDownloading ? 'Cancelar' : 'Más tarde',
                         style: const TextStyle(
                           fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink,
                         ),
                       ),
                     ),
@@ -387,26 +350,24 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       ),
                       decoration: BoxDecoration(
                         color: release.hasInstallableAsset
-                            ? (isHighlighted
-                                ? AppColors.accentCyan.withValues(alpha: 0.9)
-                                : AppColors.accentCyan)
-                            : AppColors.bgElevated,
-                        borderRadius: BorderRadius.circular(10),
+                            ? (isHighlighted ? Colors.white : AppColors.ink)
+                            : AppColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(8),
                         border: Border.all(
                           color: isFocused
-                              ? Colors.white
+                              ? AppColors.signalAmber
                               : Colors.transparent,
-                          width: 1.6,
+                          width: 1.8,
                         ),
                       ),
                       child: Text(
                         primaryLabel,
                         style: TextStyle(
                           fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           color: release.hasInstallableAsset
-                              ? AppColors.bgVoid
-                              : AppColors.textMuted,
+                              ? AppColors.canvas
+                              : AppColors.inkMuted,
                         ),
                       ),
                     ),

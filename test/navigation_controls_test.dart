@@ -1,7 +1,11 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/core/widgets/tv_focusable.dart';
+import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -336,4 +340,92 @@ void main() {
       liveGuideNode.dispose();
     },
   );
+
+  testWidgets(
+    'ContinueWatchingCard opens options menu on Windows right-click and triggers actions',
+    (tester) async {
+      var resumed = false;
+      var moreInfo = false;
+      var removed = false;
+
+      const sampleMovie = VodItem(
+        id: 42,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Dune: Parte Dos (2024)',
+        cleanTitle: 'Dune: Parte Dos',
+        normalizedTitle: 'dunepartedos',
+        groupName: 'Cine',
+        streamUrl: 'https://example.com/dune.mkv',
+        resumePositionSec: 1200,
+        durationSec: 7200,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                height: 162,
+                child: ContinueWatchingCard(
+                  item: sampleMovie,
+                  onTap: () => resumed = true,
+                  onPlayFromStart: () {},
+                  onMoreInfo: () => moreInfo = true,
+                  onRemove: () => removed = true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Right-click (secondary button) opens options menu
+      final center = tester.getCenter(find.byType(ContinueWatchingCard));
+      await tester.tapAt(center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reanudar'), findsOneWidget);
+      expect(find.text('Ver desde el inicio'), findsOneWidget);
+      expect(find.text('Más información'), findsOneWidget);
+      expect(find.text('Eliminar de continuar viendo'), findsOneWidget);
+
+      await tester.tap(find.text('Más información'));
+      await tester.pumpAndSettle();
+      expect(moreInfo, isTrue);
+      expect(resumed, isFalse);
+
+      // Right-click again and remove from continue watching
+      await tester.tapAt(center, buttons: kSecondaryMouseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Eliminar de continuar viendo'));
+      await tester.pumpAndSettle();
+      expect(removed, isTrue);
+    },
+  );
+
+  testWidgets('OsdTopBackBar invokes onBack when tapped while visible', (
+    tester,
+  ) async {
+    var wentBack = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: OsdTopBackBar(
+            visible: true,
+            onBack: () => wentBack = true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Volver'), findsOneWidget);
+    await tester.tap(find.text('Volver'));
+    await tester.pumpAndSettle();
+    expect(wentBack, isTrue);
+  });
 }
