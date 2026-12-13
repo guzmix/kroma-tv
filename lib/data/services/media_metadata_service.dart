@@ -1,0 +1,311 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/vod_item.dart';
+import 'vod_taxonomy.dart';
+
+class EnrichedMediaMetadata {
+  final double? compositeRating;
+  final double? imdbRating;
+  final double? letterboxdRating5;
+  final int voteCount;
+  final String? ratingSource;
+  final String? posterUrl;
+  final String? backdropUrl;
+  final int? year;
+  final String? plot;
+  final String? genres;
+  final String? runtime;
+  final String? imdbId;
+
+  const EnrichedMediaMetadata({
+    this.compositeRating,
+    this.imdbRating,
+    this.letterboxdRating5,
+    this.voteCount = 0,
+    this.ratingSource,
+    this.posterUrl,
+    this.backdropUrl,
+    this.year,
+    this.plot,
+    this.genres,
+    this.runtime,
+    this.imdbId,
+  });
+
+  bool get hasUsefulData =>
+      compositeRating != null ||
+      imdbRating != null ||
+      letterboxdRating5 != null ||
+      (plot != null && plot!.isNotEmpty) ||
+      (posterUrl != null && posterUrl!.isNotEmpty);
+}
+
+/// Free, keyless multi-source metadata & ratings engine:
+/// 1. Stremio Cinemeta -> IMDb ID, IMDb rating (0..10), HD poster, backdrop, runtime, genres, plot
+/// 2. Letterboxd (`/imdb/<ttId>/`) -> Letterboxd rating (0..5) AND real community `ratingCount` votes!
+/// 3. TVMaze -> fallback for Series ratings & details
+/// Combines IMDb + Letterboxd + TMDB into a weighted composite rating + Bayesian vote-weighted rank.
+class MediaMetadataService {
+  MediaMetadataService._();
+  static final MediaMetadataService instance = MediaMetadataService._();
+
+  static const int _maxConcurrent = 3;
+  static const String _browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+  int _activeRequests = 0;
+  final Map<String, Future<EnrichedMediaMetadata?>> _inFlight = {};
+
+  Future<EnrichedMediaMetadata?> fetchMetadata({
+    required MediaContentType type,
+    required String title,
+    int? year,
+    double? existingTmdbRating,
+    bool includeLetterboxd = true,
+  }) async {
+    final cleanQuery = title.trim();
+    if (cleanQuery.length < 2) return null;
+
+    final cacheKey =
+        '${type.name}|${cleanQuery.toLowerCase()}|${year ?? ""}|$includeLetterboxd';
+    final existing = _inFlight[cacheKey];
+    if (existing != null) return existing;
+
+    final future = _queuedFetch(
+      type: type,
+      query: cleanQuery,
+      year: year,
+      existingTmdbRating: existingTmdbRating,
+      includeLetterboxd: includeLetterboxd,
+    );
+    _inFlight[cacheKey] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlight.remove(cacheKey);
+    }
+  }
+
+  Future<EnrichedMediaMetadata?> _queuedFetch({
+    required MediaContentType type,
+    required String query,
+    int? year,
+    double? existingTmdbRating,
+    required bool includeLetterboxd,
+  }) async {
+    while (_activeRequests >= _maxConcurrent) {
+      await Future<void>.delayed(const Duration(milliseconds: 90));
+    }
+    _activeRequests++;
+    try {
+      final isSeries = type == MediaContentType.series;
+      final cinemeta = await _fetchFromCinemeta(
+        isSeries: isSeries,
+        query: query,
+        year: year,
+      );
+
+      double? imdbRating = cinemeta?.imdbRating;
+      double? letterboxd5;
+      int voteCount = 0;
+      String? imdbId = cinemeta?.imdbId;
+
+      // Fetch real Letterboxd score + community vote count directly via IMDb ID redirect!
+      if (!isSeries && includeLetterboxd && imdbId != null && imdbId.startsWith('tt')) {
+        final lb = await _fetchLetterboxdByImdbId(imdbId);
+        if (lb != null) {
+          letterboxd5 = lb.$1;
+          voteCount = lb.$2;
+        }
+      }
+
+      // Fallback for Series via TVMaze if Cinemeta had no rating
+      EnrichedMediaMetadata? tvMaze;
+      if (isSeries && imdbRating == null) {
+        tvMaze = await _fetchFromTvMaze(query);
+      }
+
+      final tmdbOrTvMaze = existingTmdbRating ?? tvMaze?.imdbRating;
+      final composite = VodTaxonomy.computeCompositeRating(
+        imdbRating: imdbRating,
+        letterboxdRating5: letterboxd5,
+        tmdbRating: tmdbOrTvMaze,
+      );
+
+      final sources = <String>[
+        if (imdbRating != null) 'IMDb',
+        if (letterboxd5 != null) 'Letterboxd',
+        if (existingTmdbRating != null) 'TMDB',
+        if (tvMaze?.imdbRating != null && existingTmdbRating == null) 'TVMaze',
+      ];
+
+      final sourceLabel = sources.length >= 2
+          ? 'Media (${sources.join(" + ")})'
+          : (sources.isNotEmpty ? sources.first : null);
+
+      return EnrichedMediaMetadata(
+        compositeRating: composite,
+        imdbRating: imdbRating,
+        letterboxdRating5: letterboxd5,
+        voteCount: voteCount,
+        ratingSource: sourceLabel,
+        posterUrl: cinemeta?.posterUrl ?? tvMaze?.posterUrl,
+        backdropUrl: cinemeta?.backdropUrl,
+        year: cinemeta?.year ?? tvMaze?.year,
+        plot: cinemeta?.plot ?? tvMaze?.plot,
+        genres: cinemeta?.genres ?? tvMaze?.genres,
+        runtime: cinemeta?.runtime,
+        imdbId: imdbId,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      _activeRequests--;
+    }
+  }
+
+  /// Resolves `https://letterboxd.com/imdb/ttXXXXXXX/` and extracts JSON-LD
+  /// `ratingValue` (0..5) and `ratingCount` (real community votes).
+  Future<(double rating5, int votes)?> _fetchLetterboxdByImdbId(
+    String imdbId,
+  ) async {
+    try {
+      final uri = Uri.parse('https://letterboxd.com/imdb/$imdbId/');
+      final resp = await http
+          .get(uri, headers: {'User-Agent': _browserUa, 'Accept': 'text/html'})
+          .timeout(const Duration(seconds: 7));
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+      final html = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      final match = RegExp(
+        r'"ratingValue"\s*:\s*([0-9]+(?:\.[0-9]+)?).*?"ratingCount"\s*:\s*(\d+)',
+        dotAll: true,
+      ).firstMatch(html);
+      if (match == null) return null;
+      final val5 = double.tryParse(match.group(1) ?? '');
+      final cnt = int.tryParse(match.group(2) ?? '') ?? 0;
+      if (val5 == null || val5 <= 0 || val5 > 5.0) return null;
+      return (double.parse(val5.toStringAsFixed(2)), cnt);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<EnrichedMediaMetadata?> _fetchFromCinemeta({
+    required bool isSeries,
+    required String query,
+    int? year,
+  }) async {
+    final kind = isSeries ? 'series' : 'movie';
+    final encoded = Uri.encodeComponent(query);
+    final searchUri = Uri.parse(
+      'https://v3-cinemeta.strem.io/catalog/$kind/top/search=$encoded.json',
+    );
+    final searchResp = await http
+        .get(searchUri, headers: {'Accept': 'application/json'})
+        .timeout(const Duration(seconds: 7));
+    if (searchResp.statusCode != 200) return null;
+
+    final searchJson = jsonDecode(utf8.decode(searchResp.bodyBytes));
+    final metas = searchJson is Map ? searchJson['metas'] : null;
+    if (metas is! List || metas.isEmpty) return null;
+
+    Map<dynamic, dynamic>? best;
+    if (year != null) {
+      for (final m in metas.take(6)) {
+        if (m is Map) {
+          final rel = m['releaseInfo']?.toString() ?? '';
+          if (rel.startsWith('$year')) {
+            best = m;
+            break;
+          }
+        }
+      }
+    }
+    best ??= metas.first is Map ? metas.first as Map : null;
+    if (best == null) return null;
+
+    final imdbId = best['imdb_id']?.toString() ?? best['id']?.toString();
+    if (imdbId == null || imdbId.isEmpty) return null;
+
+    final metaUri = Uri.parse(
+      'https://v3-cinemeta.strem.io/meta/$kind/$imdbId.json',
+    );
+    final metaResp = await http
+        .get(metaUri, headers: {'Accept': 'application/json'})
+        .timeout(const Duration(seconds: 7));
+    if (metaResp.statusCode != 200) {
+      return EnrichedMediaMetadata(
+        imdbId: imdbId,
+        posterUrl: best['poster']?.toString(),
+        backdropUrl: best['background']?.toString(),
+        year: _parseYearPrefix(best['releaseInfo']?.toString()),
+      );
+    }
+
+    final metaRoot = jsonDecode(utf8.decode(metaResp.bodyBytes));
+    final meta = metaRoot is Map ? metaRoot['meta'] : null;
+    if (meta is! Map) return null;
+
+    final ratingRaw = meta['imdbRating']?.toString();
+    final rating = ratingRaw != null ? double.tryParse(ratingRaw) : null;
+    final genresList = meta['genres'];
+    final genresStr = genresList is List
+        ? genresList.map((e) => e.toString()).take(4).join(' · ')
+        : null;
+
+    return EnrichedMediaMetadata(
+      imdbRating: (rating != null && rating > 0 && rating <= 10)
+          ? double.parse(rating.toStringAsFixed(1))
+          : null,
+      posterUrl: meta['poster']?.toString() ?? best['poster']?.toString(),
+      backdropUrl:
+          meta['background']?.toString() ?? best['background']?.toString(),
+      year: _parseYearPrefix(
+        meta['releaseInfo']?.toString() ?? meta['year']?.toString(),
+      ),
+      plot: meta['description']?.toString(),
+      genres: (genresStr != null && genresStr.isNotEmpty) ? genresStr : null,
+      runtime: meta['runtime']?.toString(),
+      imdbId: imdbId,
+    );
+  }
+
+  Future<EnrichedMediaMetadata?> _fetchFromTvMaze(String query) async {
+    final uri = Uri.parse(
+      'https://api.tvmaze.com/singlesearch/shows?q=${Uri.encodeQueryComponent(query)}',
+    );
+    final resp = await http.get(uri).timeout(const Duration(seconds: 7));
+    if (resp.statusCode != 200) return null;
+    final data = jsonDecode(utf8.decode(resp.bodyBytes));
+    if (data is! Map) return null;
+
+    final ratingMap = data['rating'];
+    final avg =
+        ratingMap is Map ? (ratingMap['average'] as num?)?.toDouble() : null;
+    final imageMap = data['image'];
+    final poster = imageMap is Map
+        ? (imageMap['original']?.toString() ?? imageMap['medium']?.toString())
+        : null;
+    final rawSummary = data['summary']?.toString();
+    final cleanPlot = rawSummary?.replaceAll(RegExp(r'<[^>]*>'), '').trim();
+    final genresList = data['genres'];
+    final genresStr = genresList is List
+        ? genresList.map((e) => e.toString()).take(4).join(' · ')
+        : null;
+
+    return EnrichedMediaMetadata(
+      imdbRating: avg != null ? double.parse(avg.toStringAsFixed(1)) : null,
+      posterUrl: poster,
+      year: _parseYearPrefix(data['premiered']?.toString()),
+      plot: cleanPlot,
+      genres: (genresStr != null && genresStr.isNotEmpty) ? genresStr : null,
+    );
+  }
+
+  int? _parseYearPrefix(String? raw) {
+    if (raw == null || raw.length < 4) return null;
+    return int.tryParse(raw.substring(0, 4));
+  }
+}

@@ -1,0 +1,676 @@
+import 'dart:convert';
+import 'dart:isolate';
+
+import 'package:http/http.dart' as http;
+
+import '../../core/constants/app_constants.dart';
+import '../../core/utils/channel_name_normalizer.dart';
+import '../models/channel.dart';
+import '../models/vod_item.dart';
+import '../services/vod_taxonomy.dart';
+import 'm3u_parser.dart';
+
+class XtreamCredentials {
+  final String serverUrl;
+  final String username;
+  final String password;
+
+  const XtreamCredentials({
+    required this.serverUrl,
+    required this.username,
+    required this.password,
+  });
+}
+
+class XtreamFetchResult {
+  final List<Channel> channels;
+  final List<VodItem> vodItems;
+  final String epgUrl;
+
+  const XtreamFetchResult({
+    required this.channels,
+    required this.vodItems,
+    required this.epgUrl,
+  });
+}
+
+class XtreamVodDetail {
+  final String? plot;
+  final String? genres;
+  final String? runtime;
+  final String? backdropUrl;
+  final String? posterUrl;
+  final int? year;
+  final double? rating;
+
+  const XtreamVodDetail({
+    this.plot,
+    this.genres,
+    this.runtime,
+    this.backdropUrl,
+    this.posterUrl,
+    this.year,
+    this.rating,
+  });
+}
+
+class XtreamClient {
+  /// Auto-detects Xtream Codes server credentials either from:
+  /// 1) An M3U playlist URL like `http://host:8080/get.php?username=U&password=P&type=m3u_plus`, OR
+  /// 2) Embedded channel stream URLs inside any custom/Dropbox/local M3U like:
+  ///    `http://host:8080/live/<user>/<pass>/<id>.ts` or `http://host:8080/<user>/<pass>/<id>`.
+  static XtreamCredentials? detectCredentials({
+    String? playlistUrl,
+    Iterable<String> sampleStreamUrls = const [],
+  }) {
+    // 1. Check playlist URL itself (e.g. get.php?username=...&password=...)
+    if (playlistUrl != null && playlistUrl.startsWith('http')) {
+      final uri = Uri.tryParse(playlistUrl.trim());
+      if (uri != null && uri.host.isNotEmpty) {
+        final u = uri.queryParameters['username']?.trim();
+        final p = uri.queryParameters['password']?.trim();
+        if (u != null && u.isNotEmpty && p != null && p.isNotEmpty) {
+          return XtreamCredentials(
+            serverUrl: _originOf(uri),
+            username: u,
+            password: p,
+          );
+        }
+      }
+    }
+
+    // 2. Scan embedded stream URLs inside the M3U (like custom organized Dropbox M3Us!)
+    final counts = <String, int>{};
+    final credsByKey = <String, XtreamCredentials>{};
+    var scanned = 0;
+
+    for (final raw in sampleStreamUrls) {
+      if (scanned >= 80) break;
+      scanned++;
+      final uri = Uri.tryParse(raw.trim());
+      if (uri == null || uri.host.isEmpty) continue;
+      final segs = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+
+      String? user;
+      String? pass;
+      String? idPart;
+
+      if (segs.length == 4 &&
+          (segs[0] == 'live' || segs[0] == 'movie' || segs[0] == 'series')) {
+        user = segs[1];
+        pass = segs[2];
+        idPart = segs[3];
+      } else if (segs.length == 3) {
+        user = segs[0];
+        pass = segs[1];
+        idPart = segs[2];
+      }
+
+      if (user == null || pass == null || idPart == null) continue;
+      // Last segment must be a numeric stream ID (optionally followed by .ts/.m3u8/.mkv/.mp4)
+      if (!RegExp(r'^\d+(?:\.(?:ts|m3u8|mkv|mp4|avi))?$', caseSensitive: false)
+          .hasMatch(idPart)) {
+        continue;
+      }
+      // Exclude obvious static/CDN paths
+      if (user.toLowerCase() == 'hls' ||
+          user.toLowerCase() == 'live' ||
+          pass.toLowerCase() == 'hls') {
+        continue;
+      }
+
+      final origin = _originOf(uri);
+      final key = '$origin|$user|$pass';
+      counts[key] = (counts[key] ?? 0) + 1;
+      credsByKey.putIfAbsent(
+        key,
+        () => XtreamCredentials(
+          serverUrl: origin,
+          username: user!,
+          password: pass!,
+        ),
+      );
+    }
+
+    if (counts.isEmpty) return null;
+    // Pick the dominant Xtream provider seen across stream URLs (require >=2 matches if >2 streams)
+    final sorted = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final best = sorted.first;
+    if (scanned >= 3 && best.value < 2) return null;
+    return credsByKey[best.key];
+  }
+
+  static String _originOf(Uri uri) {
+    final portPart = uri.hasPort &&
+            !((uri.scheme == 'http' && uri.port == 80) ||
+                (uri.scheme == 'https' && uri.port == 443))
+        ? ':${uri.port}'
+        : '';
+    return '${uri.scheme}://${uri.host}$portPart';
+  }
+
+  static Future<XtreamFetchResult> fetchLiveChannels({
+    required String serverUrl,
+    required String username,
+    required String password,
+    required int playlistId,
+    String userAgent = AppConstants.defaultUserAgent,
+  }) async {
+    final base = _normalizeBaseUrl(serverUrl);
+    final headers = {'User-Agent': userAgent};
+    final u = Uri.encodeQueryComponent(username);
+    final p = Uri.encodeQueryComponent(password);
+
+    Uri api(String action) =>
+        Uri.parse('$base/player_api.php?username=$u&password=$p&action=$action');
+
+    final liveResponses = await Future.wait([
+      http.get(api('get_live_categories'), headers: headers).timeout(AppConstants.playlistFetchTimeout),
+      http.get(api('get_live_streams'), headers: headers).timeout(AppConstants.playlistFetchTimeout),
+    ]);
+
+    final catResp = liveResponses[0];
+    final streamsResp = liveResponses[1];
+
+    if (streamsResp.statusCode != 200) {
+      throw Exception(
+        'Error Xtream Codes (HTTP ${streamsResp.statusCode}). Revisa servidor, usuario y contraseña.',
+      );
+    }
+
+    final categoryNames = _parseCategoryMap(catResp);
+    final decodedStreams = jsonDecode(utf8.decode(streamsResp.bodyBytes));
+    if (decodedStreams is! List) {
+      throw Exception('Respuesta Xtream inesperada (no es una lista de canales).');
+    }
+
+    final channels = <Channel>[];
+    var numCounter = 1;
+
+    for (final raw in decodedStreams) {
+      if (raw is! Map) continue;
+      final streamId = raw['stream_id']?.toString();
+      if (streamId == null || streamId.isEmpty) continue;
+
+      final rawName = (raw['name']?.toString() ?? 'Canal $numCounter').trim();
+      final cleanName = ChannelNameNormalizer.cleanDisplayName(rawName);
+      final catId = raw['category_id']?.toString() ?? '';
+      final group = categoryNames[catId] ?? 'General';
+      final icon = raw['stream_icon']?.toString();
+      final epgId = raw['epg_channel_id']?.toString();
+      final chNo = int.tryParse(raw['num']?.toString() ?? '') ?? numCounter;
+
+      final streamUrl = '$base/live/$username/$password/$streamId.ts';
+
+      channels.add(
+        Channel(
+          playlistId: playlistId,
+          channelNumber: chNo,
+          name: cleanName,
+          normalizedName: ChannelNameNormalizer.normalize(cleanName),
+          streamUrl: streamUrl,
+          logoUrl: (icon != null && icon.startsWith('http')) ? icon : null,
+          groupName: group,
+          tvgId: (epgId != null && epgId.isNotEmpty) ? epgId : null,
+          tvgName: cleanName,
+          userAgent: userAgent,
+        ),
+      );
+      numCounter++;
+    }
+
+    final vodItems = await fetchVodAndSeriesCatalog(
+      serverUrl: base,
+      username: username,
+      password: password,
+      playlistId: playlistId,
+      userAgent: userAgent,
+    );
+
+    final epgUrl = '$base/xmltv.php?username=$u&password=$p';
+    return XtreamFetchResult(
+      channels: channels,
+      vodItems: vodItems,
+      epgUrl: epgUrl,
+    );
+  }
+
+  /// Fetches BOTH Movies (`get_vod_streams`) AND Series (`get_series`) from an Xtream server,
+  /// parsing large JSON catalogs in a background isolate so UI never stutters.
+  static Future<List<VodItem>> fetchVodAndSeriesCatalog({
+    required String serverUrl,
+    required String username,
+    required String password,
+    required int playlistId,
+    String userAgent = AppConstants.defaultUserAgent,
+  }) async {
+    final base = _normalizeBaseUrl(serverUrl);
+    final headers = {'User-Agent': userAgent};
+    final u = Uri.encodeQueryComponent(username);
+    final p = Uri.encodeQueryComponent(password);
+
+    Uri api(String action) =>
+        Uri.parse('$base/player_api.php?username=$u&password=$p&action=$action');
+
+    Future<String?> safeGet(String action) async {
+      try {
+        final r = await http
+            .get(api(action), headers: headers)
+            .timeout(const Duration(seconds: 45));
+        if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
+          return utf8.decode(r.bodyBytes, allowMalformed: true);
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    final payloads = await Future.wait([
+      safeGet('get_vod_categories'),
+      safeGet('get_vod_streams'),
+      safeGet('get_series_categories'),
+      safeGet('get_series'),
+    ]);
+
+    return Isolate.run(
+      () => _parseVodAndSeriesPayloads(
+        base: base,
+        username: username,
+        password: password,
+        playlistId: playlistId,
+        userAgent: userAgent,
+        vodCatJson: payloads[0],
+        vodStreamsJson: payloads[1],
+        seriesCatJson: payloads[2],
+        seriesJson: payloads[3],
+      ),
+    );
+  }
+
+  static List<VodItem> _parseVodAndSeriesPayloads({
+    required String base,
+    required String username,
+    required String password,
+    required int playlistId,
+    required String userAgent,
+    String? vodCatJson,
+    String? vodStreamsJson,
+    String? seriesCatJson,
+    String? seriesJson,
+  }) {
+    final result = <VodItem>[];
+
+    Map<String, String> decodeCatMap(String? rawJson) {
+      final map = <String, String>{};
+      if (rawJson == null || rawJson.isEmpty) return map;
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map) {
+              final id = item['category_id']?.toString();
+              final name = item['category_name']?.toString();
+              if (id != null && name != null && name.isNotEmpty) {
+                map[id] = name;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+      return map;
+    }
+
+    // 1. Movies (`get_vod_streams`)
+    if (vodStreamsJson != null && vodStreamsJson.isNotEmpty) {
+      try {
+        final vodCats = decodeCatMap(vodCatJson);
+        final list = jsonDecode(vodStreamsJson);
+        if (list is List) {
+          for (final raw in list) {
+            if (raw is! Map) continue;
+            final streamId = raw['stream_id']?.toString();
+            if (streamId == null || streamId.isEmpty) continue;
+            final rawName = (raw['name']?.toString() ?? '').trim();
+            if (rawName.isEmpty) continue;
+            final ext = (raw['container_extension']?.toString() ?? 'mkv').trim();
+            final safeExt = ext.isEmpty ? 'mkv' : ext;
+            final catId = raw['category_id']?.toString() ?? '';
+            final group = VodTaxonomy.repairMojibake(vodCats[catId] ?? 'Películas');
+            final icon = raw['stream_icon']?.toString();
+            final score = _parseXtreamRating(raw['rating'], raw['rating_5based']);
+            final streamUrl = '$base/movie/$username/$password/$streamId.$safeExt';
+            final cls = M3uParser.classifyEntry(
+              name: rawName,
+              group: group,
+              streamUrl: streamUrl,
+              attrRating: score,
+            );
+            final platform = VodTaxonomy.extractPlatform(group);
+            final canonicalGenre = VodTaxonomy.extractCanonicalGenre(group);
+            final poster = (icon != null && icon.startsWith('http')) ? icon : null;
+            final rankScore = VodTaxonomy.computeRankScore(
+              cleanTitle: cls.cleanTitle,
+              rawGroup: group,
+              tmdbRating: score,
+              year: cls.year,
+              hasPoster: poster != null,
+            );
+
+            result.add(
+              VodItem(
+                playlistId: playlistId,
+                contentType: MediaContentType.movie,
+                title: rawName,
+                cleanTitle: cls.cleanTitle,
+                normalizedTitle: ChannelNameNormalizer.normalize(cls.cleanTitle),
+                groupName: group,
+                platform: platform,
+                canonicalGenre: canonicalGenre,
+                streamUrl: streamUrl,
+                posterUrl: poster,
+                year: cls.year,
+                rating: score,
+                ratingSource: score != null ? 'TMDB' : null,
+                tmdbRating: score,
+                rankScore: rankScore,
+                xtreamVodId: streamId,
+                userAgent: userAgent,
+                metadataFetched: false,
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Series (`get_series`) — stored as rich catalog entries; episodes load on-demand via get_series_info
+    if (seriesJson != null && seriesJson.isNotEmpty) {
+      try {
+        final seriesCats = decodeCatMap(seriesCatJson);
+        final list = jsonDecode(seriesJson);
+        if (list is List) {
+          for (final raw in list) {
+            if (raw is! Map) continue;
+            final seriesId = raw['series_id']?.toString();
+            if (seriesId == null || seriesId.isEmpty) continue;
+            final rawName = (raw['name']?.toString() ?? '').trim();
+            if (rawName.isEmpty) continue;
+            final catId = raw['category_id']?.toString() ?? '';
+            final group = VodTaxonomy.repairMojibake(seriesCats[catId] ?? 'Series');
+            final cover = raw['cover']?.toString();
+            final plot = raw['plot']?.toString();
+            final genre = raw['genre']?.toString();
+            final releaseDate = raw['releaseDate']?.toString();
+            final year = (releaseDate != null && releaseDate.length >= 4)
+                ? int.tryParse(releaseDate.substring(0, 4))
+                : null;
+            final score = _parseXtreamRating(raw['rating'], raw['rating_5based']);
+
+            String? backdrop;
+            final bp = raw['backdrop_path'];
+            if (bp is List && bp.isNotEmpty && bp.first is String) {
+              backdrop = bp.first as String;
+            } else if (bp is String && bp.startsWith('http')) {
+              backdrop = bp;
+            }
+
+            final clean = M3uParser.classifyEntry(
+              name: rawName,
+              group: group,
+              streamUrl: 'xtream-series://$seriesId',
+              attrRating: score,
+            ).cleanTitle;
+            final platform = VodTaxonomy.extractPlatform(group);
+            final canonicalGenre = VodTaxonomy.extractCanonicalGenre(
+              group,
+              apiGenres: genre,
+            );
+            final poster = (cover != null && cover.startsWith('http')) ? cover : null;
+            final rankScore = VodTaxonomy.computeRankScore(
+              cleanTitle: clean,
+              rawGroup: group,
+              tmdbRating: score,
+              year: year,
+              hasPoster: poster != null,
+            );
+
+            result.add(
+              VodItem(
+                playlistId: playlistId,
+                contentType: MediaContentType.series,
+                title: rawName,
+                cleanTitle: clean,
+                normalizedTitle: ChannelNameNormalizer.normalize(clean),
+                groupName: group,
+                platform: platform,
+                canonicalGenre: canonicalGenre,
+                streamUrl: 'xtream-series://$seriesId',
+                posterUrl: poster,
+                backdropUrl: backdrop,
+                year: year,
+                rating: score,
+                ratingSource: score != null ? 'TMDB' : null,
+                tmdbRating: score,
+                rankScore: rankScore,
+                plot: (plot != null && plot.trim().isNotEmpty) ? plot.trim() : null,
+                genres: (genre != null && genre.trim().isNotEmpty) ? genre.trim() : null,
+                seriesName: clean,
+                xtreamSeriesId: seriesId,
+                seasonNumber: 1,
+                episodeNumber: 0,
+                userAgent: userAgent,
+                // Keep false until IMDb rating merges with TMDB on visible cards!
+                metadataFetched: false,
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+    }
+
+    return result;
+  }
+
+  /// Fetches all seasons and playable episodes for one Xtream Series (`get_series_info`).
+  static Future<List<VodItem>> fetchSeriesEpisodes({
+    required String serverUrl,
+    required String username,
+    required String password,
+    required int playlistId,
+    required SeriesSummary series,
+    String userAgent = AppConstants.defaultUserAgent,
+  }) async {
+    final seriesId = series.xtreamSeriesId;
+    if (seriesId == null || seriesId.isEmpty) return const [];
+
+    final base = _normalizeBaseUrl(serverUrl);
+    final u = Uri.encodeQueryComponent(username);
+    final p = Uri.encodeQueryComponent(password);
+    final uri = Uri.parse(
+      '$base/player_api.php?username=$u&password=$p&action=get_series_info&series_id=$seriesId',
+    );
+
+    final resp = await http
+        .get(uri, headers: {'User-Agent': userAgent})
+        .timeout(const Duration(seconds: 25));
+    if (resp.statusCode != 200) return const [];
+
+    final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+    if (decoded is! Map) return const [];
+
+    final episodesNode = decoded['episodes'];
+    final episodes = <VodItem>[];
+
+    void addEpisodeMap(Map<dynamic, dynamic> ep, int fallbackSeason) {
+      final epId = ep['id']?.toString();
+      if (epId == null || epId.isEmpty) return;
+      final ext = (ep['container_extension']?.toString() ?? 'mkv').trim();
+      final safeExt = ext.isEmpty ? 'mkv' : ext;
+      final season = int.tryParse(ep['season']?.toString() ?? '') ?? fallbackSeason;
+      final epNum = int.tryParse(ep['episode_num']?.toString() ?? '') ?? 1;
+      final title = (ep['title']?.toString() ?? '${series.seriesName} S${season}E$epNum').trim();
+      final info = ep['info'] is Map ? ep['info'] as Map : null;
+      final plot = info?['plot']?.toString();
+      final durationSec = int.tryParse(info?['duration_secs']?.toString() ?? '') ?? 0;
+      final runtime = info?['duration']?.toString();
+      final img = info?['movie_image']?.toString();
+      final epRating = _parseXtreamRating(info?['rating'], null) ?? series.rating;
+
+      episodes.add(
+        VodItem(
+          playlistId: playlistId,
+          contentType: MediaContentType.series,
+          title: title,
+          cleanTitle: title,
+          normalizedTitle: series.normalizedTitle,
+          groupName: series.groupName,
+          platform: series.platform,
+          canonicalGenre: series.canonicalGenre,
+          streamUrl: '$base/series/$username/$password/$epId.$safeExt',
+          posterUrl: (img != null && img.startsWith('http')) ? img : series.posterUrl,
+          backdropUrl: series.backdropUrl,
+          year: series.year,
+          rating: epRating,
+          ratingSource: series.ratingSource,
+          imdbRating: series.imdbRating,
+          letterboxdRating: series.letterboxdRating,
+          tmdbRating: series.tmdbRating,
+          voteCount: series.voteCount,
+          rankScore: series.rankScore,
+          plot: (plot != null && plot.trim().isNotEmpty) ? plot.trim() : series.plot,
+          genres: series.genres,
+          runtime: runtime,
+          seriesName: series.seriesName,
+          xtreamSeriesId: seriesId,
+          seasonNumber: season,
+          episodeNumber: epNum,
+          durationSec: durationSec,
+          userAgent: userAgent,
+          isFavorite: series.isFavorite,
+          metadataFetched: true,
+        ),
+      );
+    }
+
+    if (episodesNode is Map) {
+      for (final entry in episodesNode.entries) {
+        final sNum = int.tryParse(entry.key.toString()) ?? 1;
+        final list = entry.value;
+        if (list is List) {
+          for (final item in list) {
+            if (item is Map) addEpisodeMap(item, sNum);
+          }
+        }
+      }
+    } else if (episodesNode is List) {
+      for (final item in episodesNode) {
+        if (item is Map) addEpisodeMap(item, 1);
+      }
+    }
+
+    episodes.sort((a, b) {
+      final sCmp = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+      if (sCmp != 0) return sCmp;
+      return (a.episodeNumber ?? 1).compareTo(b.episodeNumber ?? 1);
+    });
+    return episodes;
+  }
+
+  /// Fetches full Spanish movie details (`plot`, `genre`, `runtime`, `backdrop`) via `get_vod_info`.
+  static Future<XtreamVodDetail?> fetchVodDetails({
+    required String serverUrl,
+    required String username,
+    required String password,
+    required String vodId,
+    String userAgent = AppConstants.defaultUserAgent,
+  }) async {
+    try {
+      final base = _normalizeBaseUrl(serverUrl);
+      final u = Uri.encodeQueryComponent(username);
+      final p = Uri.encodeQueryComponent(password);
+      final uri = Uri.parse(
+        '$base/player_api.php?username=$u&password=$p&action=get_vod_info&vod_id=$vodId',
+      );
+      final resp = await http
+          .get(uri, headers: {'User-Agent': userAgent})
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
+      final info = decoded is Map && decoded['info'] is Map
+          ? decoded['info'] as Map
+          : null;
+      if (info == null) return null;
+
+      String? backdrop;
+      final bp = info['backdrop_path'];
+      if (bp is List && bp.isNotEmpty && bp.first is String) {
+        backdrop = bp.first as String;
+      } else if (bp is String && bp.startsWith('http')) {
+        backdrop = bp;
+      }
+
+      final rel = info['releasedate']?.toString() ?? info['releaseDate']?.toString();
+      final year =
+          (rel != null && rel.length >= 4) ? int.tryParse(rel.substring(0, 4)) : null;
+      final runRaw = info['duration']?.toString() ?? info['episode_run_time']?.toString();
+      final runtime = (runRaw != null && runRaw.trim().isNotEmpty)
+          ? (RegExp(r'^\d+$').hasMatch(runRaw.trim()) ? '${runRaw.trim()} min' : runRaw.trim())
+          : null;
+
+      return XtreamVodDetail(
+        plot: info['plot']?.toString() ?? info['description']?.toString(),
+        genres: info['genre']?.toString(),
+        runtime: runtime,
+        backdropUrl: backdrop,
+        posterUrl: info['cover_big']?.toString() ?? info['movie_image']?.toString(),
+        year: year,
+        rating: _parseXtreamRating(info['rating'], info['rating_5based']),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, String> _parseCategoryMap(http.Response resp) {
+    final map = <String, String>{};
+    if (resp.statusCode != 200) return map;
+    try {
+      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
+      if (decoded is List) {
+        for (final item in decoded) {
+          if (item is Map) {
+            final id = item['category_id']?.toString();
+            final name = item['category_name']?.toString();
+            if (id != null && name != null && name.isNotEmpty) {
+              map[id] = name;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return map;
+  }
+
+  static double? _parseXtreamRating(dynamic rating10, dynamic rating5) {
+    final r10 = double.tryParse(rating10?.toString().replaceAll(',', '.') ?? '');
+    if (r10 != null && r10 > 0 && r10 <= 10) {
+      return double.parse(r10.toStringAsFixed(1));
+    }
+    final r5 = double.tryParse(rating5?.toString().replaceAll(',', '.') ?? '');
+    if (r5 != null && r5 > 0 && r5 <= 5) {
+      return double.parse((r5 * 2.0).toStringAsFixed(1));
+    }
+    return null;
+  }
+
+  static String _normalizeBaseUrl(String raw) {
+    var s = raw.trim();
+    if (!s.startsWith('http://') && !s.startsWith('https://')) {
+      s = 'http://$s';
+    }
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s;
+  }
+}

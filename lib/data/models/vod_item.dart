@@ -1,0 +1,518 @@
+enum AppSection { live, movies, series }
+
+enum MediaContentType { live, movie, series }
+
+enum VodSortMode { acclaimed, ratingDesc, yearDesc, titleAsc }
+
+extension VodSortModeLabel on VodSortMode {
+  String get label {
+    switch (this) {
+      case VodSortMode.acclaimed:
+        return 'Destacadas (Top)';
+      case VodSortMode.ratingDesc:
+        return 'Mejor nota media';
+      case VodSortMode.yearDesc:
+        return 'Más recientes';
+      case VodSortMode.titleAsc:
+        return 'Título A–Z';
+    }
+  }
+}
+
+class VodItem {
+  final int? id;
+  final int playlistId;
+  final MediaContentType contentType;
+  final String title;
+  final String cleanTitle;
+  final String normalizedTitle;
+  final String groupName;
+  final String platform;
+  final String canonicalGenre;
+  final String streamUrl;
+  final String? posterUrl;
+  final String? backdropUrl;
+  final int? year;
+  final double? rating; // Weighted multi-source composite 0..10
+  final String? ratingSource;
+  final double? imdbRating; // 0..10
+  final double? letterboxdRating; // 0..5
+  final double? tmdbRating; // 0..10
+  final int voteCount;
+  final double rankScore; // Bayesian acclaim score for Top 25 & Hero
+  final String? plot;
+  final String? genres;
+  final String? runtime;
+  final String? imdbId;
+  final String? xtreamVodId;
+  final String? xtreamSeriesId;
+  final String? seriesName;
+  final int? seasonNumber;
+  final int? episodeNumber;
+  final String? userAgent;
+  final String? referrer;
+  final bool isFavorite;
+  final int resumePositionSec;
+  final int durationSec;
+  final int? lastWatchedMs;
+  final bool metadataFetched;
+
+  const VodItem({
+    this.id,
+    required this.playlistId,
+    required this.contentType,
+    required this.title,
+    required this.cleanTitle,
+    required this.normalizedTitle,
+    required this.groupName,
+    this.platform = 'Otros',
+    this.canonicalGenre = 'Otros',
+    required this.streamUrl,
+    this.posterUrl,
+    this.backdropUrl,
+    this.year,
+    this.rating,
+    this.ratingSource,
+    this.imdbRating,
+    this.letterboxdRating,
+    this.tmdbRating,
+    this.voteCount = 0,
+    this.rankScore = 5.5,
+    this.plot,
+    this.genres,
+    this.runtime,
+    this.imdbId,
+    this.xtreamVodId,
+    this.xtreamSeriesId,
+    this.seriesName,
+    this.seasonNumber,
+    this.episodeNumber,
+    this.userAgent,
+    this.referrer,
+    this.isFavorite = false,
+    this.resumePositionSec = 0,
+    this.durationSec = 0,
+    this.lastWatchedMs,
+    this.metadataFetched = false,
+  });
+
+  double get watchProgress {
+    if (durationSec <= 0 || resumePositionSec <= 0) return 0.0;
+    return (resumePositionSec / durationSec).clamp(0.0, 1.0);
+  }
+
+  bool get hasResume => resumePositionSec >= 10 && watchProgress < 0.94;
+
+  bool get isXtreamSeriesStub =>
+      streamUrl.startsWith('xtream-series://') &&
+      xtreamSeriesId != null &&
+      xtreamSeriesId!.isNotEmpty;
+
+  String get episodeCode {
+    final s = seasonNumber ?? 1;
+    final e = episodeNumber ?? 1;
+    return 'T${s.toString().padLeft(2, '0')} · E${e.toString().padLeft(2, '0')}';
+  }
+
+  String get remainingTimeLabel {
+    if (durationSec <= 0 || resumePositionSec <= 0) return '';
+    final remMin = ((durationSec - resumePositionSec) / 60).ceil().clamp(1, 999);
+    if (remMin >= 60) {
+      final h = remMin ~/ 60;
+      final m = remMin % 60;
+      return 'Quedan ${h}h ${m}m';
+    }
+    return 'Quedan $remMin min';
+  }
+
+  VodItem copyWith({
+    int? id,
+    int? playlistId,
+    MediaContentType? contentType,
+    String? title,
+    String? cleanTitle,
+    String? normalizedTitle,
+    String? groupName,
+    String? platform,
+    String? canonicalGenre,
+    String? streamUrl,
+    String? posterUrl,
+    String? backdropUrl,
+    int? year,
+    double? rating,
+    String? ratingSource,
+    double? imdbRating,
+    double? letterboxdRating,
+    double? tmdbRating,
+    int? voteCount,
+    double? rankScore,
+    String? plot,
+    String? genres,
+    String? runtime,
+    String? imdbId,
+    String? xtreamVodId,
+    String? xtreamSeriesId,
+    String? seriesName,
+    int? seasonNumber,
+    int? episodeNumber,
+    String? userAgent,
+    String? referrer,
+    bool? isFavorite,
+    int? resumePositionSec,
+    int? durationSec,
+    int? lastWatchedMs,
+    bool? metadataFetched,
+  }) {
+    return VodItem(
+      id: id ?? this.id,
+      playlistId: playlistId ?? this.playlistId,
+      contentType: contentType ?? this.contentType,
+      title: title ?? this.title,
+      cleanTitle: cleanTitle ?? this.cleanTitle,
+      normalizedTitle: normalizedTitle ?? this.normalizedTitle,
+      groupName: groupName ?? this.groupName,
+      platform: platform ?? this.platform,
+      canonicalGenre: canonicalGenre ?? this.canonicalGenre,
+      streamUrl: streamUrl ?? this.streamUrl,
+      posterUrl: posterUrl ?? this.posterUrl,
+      backdropUrl: backdropUrl ?? this.backdropUrl,
+      year: year ?? this.year,
+      rating: rating ?? this.rating,
+      ratingSource: ratingSource ?? this.ratingSource,
+      imdbRating: imdbRating ?? this.imdbRating,
+      letterboxdRating: letterboxdRating ?? this.letterboxdRating,
+      tmdbRating: tmdbRating ?? this.tmdbRating,
+      voteCount: voteCount ?? this.voteCount,
+      rankScore: rankScore ?? this.rankScore,
+      plot: plot ?? this.plot,
+      genres: genres ?? this.genres,
+      runtime: runtime ?? this.runtime,
+      imdbId: imdbId ?? this.imdbId,
+      xtreamVodId: xtreamVodId ?? this.xtreamVodId,
+      xtreamSeriesId: xtreamSeriesId ?? this.xtreamSeriesId,
+      seriesName: seriesName ?? this.seriesName,
+      seasonNumber: seasonNumber ?? this.seasonNumber,
+      episodeNumber: episodeNumber ?? this.episodeNumber,
+      userAgent: userAgent ?? this.userAgent,
+      referrer: referrer ?? this.referrer,
+      isFavorite: isFavorite ?? this.isFavorite,
+      resumePositionSec: resumePositionSec ?? this.resumePositionSec,
+      durationSec: durationSec ?? this.durationSec,
+      lastWatchedMs: lastWatchedMs ?? this.lastWatchedMs,
+      metadataFetched: metadataFetched ?? this.metadataFetched,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'playlist_id': playlistId,
+        'content_type': contentType.name,
+        'title': title,
+        'clean_title': cleanTitle,
+        'normalized_title': normalizedTitle,
+        'group_name': groupName,
+        'platform': platform,
+        'canonical_genre': canonicalGenre,
+        'stream_url': streamUrl,
+        'poster_url': posterUrl,
+        'backdrop_url': backdropUrl,
+        'year': year,
+        'rating': rating,
+        'rating_source': ratingSource,
+        'imdb_rating': imdbRating,
+        'letterboxd_rating': letterboxdRating,
+        'tmdb_rating': tmdbRating,
+        'vote_count': voteCount,
+        'rank_score': rankScore,
+        'plot': plot,
+        'genres': genres,
+        'runtime': runtime,
+        'imdb_id': imdbId,
+        'xtream_vod_id': xtreamVodId,
+        'xtream_series_id': xtreamSeriesId,
+        'series_name': seriesName,
+        'season_number': seasonNumber,
+        'episode_number': episodeNumber,
+        'user_agent': userAgent,
+        'referrer': referrer,
+        'is_favorite': isFavorite ? 1 : 0,
+        'resume_position_sec': resumePositionSec,
+        'duration_sec': durationSec,
+        'last_watched_ms': lastWatchedMs,
+        'metadata_fetched': metadataFetched ? 1 : 0,
+      };
+
+  factory VodItem.fromMap(Map<String, Object?> map) {
+    final typeStr = (map['content_type'] as String?) ?? MediaContentType.movie.name;
+    return VodItem(
+      id: map['id'] as int?,
+      playlistId: (map['playlist_id'] as int?) ?? 0,
+      contentType: MediaContentType.values.firstWhere(
+        (e) => e.name == typeStr,
+        orElse: () => MediaContentType.movie,
+      ),
+      title: (map['title'] as String?) ?? '',
+      cleanTitle: (map['clean_title'] as String?) ?? '',
+      normalizedTitle: (map['normalized_title'] as String?) ?? '',
+      groupName: (map['group_name'] as String?) ?? 'VOD',
+      platform: (map['platform'] as String?) ?? 'Otros',
+      canonicalGenre: (map['canonical_genre'] as String?) ?? 'Otros',
+      streamUrl: (map['stream_url'] as String?) ?? '',
+      posterUrl: map['poster_url'] as String?,
+      backdropUrl: map['backdrop_url'] as String?,
+      year: map['year'] as int?,
+      rating: (map['rating'] as num?)?.toDouble(),
+      ratingSource: map['rating_source'] as String?,
+      imdbRating: (map['imdb_rating'] as num?)?.toDouble(),
+      letterboxdRating: (map['letterboxd_rating'] as num?)?.toDouble(),
+      tmdbRating: (map['tmdb_rating'] as num?)?.toDouble(),
+      voteCount: (map['vote_count'] as int?) ?? 0,
+      rankScore: (map['rank_score'] as num?)?.toDouble() ?? 5.5,
+      plot: map['plot'] as String?,
+      genres: map['genres'] as String?,
+      runtime: map['runtime'] as String?,
+      imdbId: map['imdb_id'] as String?,
+      xtreamVodId: map['xtream_vod_id'] as String?,
+      xtreamSeriesId: map['xtream_series_id'] as String?,
+      seriesName: map['series_name'] as String?,
+      seasonNumber: map['season_number'] as int?,
+      episodeNumber: map['episode_number'] as int?,
+      userAgent: map['user_agent'] as String?,
+      referrer: map['referrer'] as String?,
+      isFavorite: ((map['is_favorite'] as int?) ?? 0) == 1,
+      resumePositionSec: (map['resume_position_sec'] as int?) ?? 0,
+      durationSec: (map['duration_sec'] as int?) ?? 0,
+      lastWatchedMs: map['last_watched_ms'] as int?,
+      metadataFetched: ((map['metadata_fetched'] as int?) ?? 0) == 1,
+    );
+  }
+}
+
+class SeriesSummary {
+  final int playlistId;
+  final String seriesName;
+  final String normalizedTitle;
+  final String groupName;
+  final String platform;
+  final String canonicalGenre;
+  final String? posterUrl;
+  final String? backdropUrl;
+  final int? year;
+  final double? rating;
+  final String? ratingSource;
+  final double? imdbRating;
+  final double? letterboxdRating;
+  final double? tmdbRating;
+  final int voteCount;
+  final double rankScore;
+  final String? plot;
+  final String? genres;
+  final String? imdbId;
+  final String? xtreamSeriesId;
+  final int seasonCount;
+  final int episodeCount;
+  final bool isFavorite;
+  final int? lastWatchedMs;
+  final bool metadataFetched;
+
+  const SeriesSummary({
+    required this.playlistId,
+    required this.seriesName,
+    required this.normalizedTitle,
+    required this.groupName,
+    this.platform = 'Otros',
+    this.canonicalGenre = 'Otros',
+    this.posterUrl,
+    this.backdropUrl,
+    this.year,
+    this.rating,
+    this.ratingSource,
+    this.imdbRating,
+    this.letterboxdRating,
+    this.tmdbRating,
+    this.voteCount = 0,
+    this.rankScore = 5.5,
+    this.plot,
+    this.genres,
+    this.imdbId,
+    this.xtreamSeriesId,
+    required this.seasonCount,
+    required this.episodeCount,
+    this.isFavorite = false,
+    this.lastWatchedMs,
+    this.metadataFetched = false,
+  });
+
+  bool get isXtreamBacked => xtreamSeriesId != null && xtreamSeriesId!.isNotEmpty;
+
+  SeriesSummary copyWith({
+    String? posterUrl,
+    String? backdropUrl,
+    int? year,
+    double? rating,
+    String? ratingSource,
+    double? imdbRating,
+    double? letterboxdRating,
+    double? tmdbRating,
+    int? voteCount,
+    double? rankScore,
+    String? plot,
+    String? genres,
+    String? imdbId,
+    bool? isFavorite,
+    bool? metadataFetched,
+  }) {
+    return SeriesSummary(
+      playlistId: playlistId,
+      seriesName: seriesName,
+      normalizedTitle: normalizedTitle,
+      groupName: groupName,
+      platform: platform,
+      canonicalGenre: canonicalGenre,
+      posterUrl: posterUrl ?? this.posterUrl,
+      backdropUrl: backdropUrl ?? this.backdropUrl,
+      year: year ?? this.year,
+      rating: rating ?? this.rating,
+      ratingSource: ratingSource ?? this.ratingSource,
+      imdbRating: imdbRating ?? this.imdbRating,
+      letterboxdRating: letterboxdRating ?? this.letterboxdRating,
+      tmdbRating: tmdbRating ?? this.tmdbRating,
+      voteCount: voteCount ?? this.voteCount,
+      rankScore: rankScore ?? this.rankScore,
+      plot: plot ?? this.plot,
+      genres: genres ?? this.genres,
+      imdbId: imdbId ?? this.imdbId,
+      xtreamSeriesId: xtreamSeriesId,
+      seasonCount: seasonCount,
+      episodeCount: episodeCount,
+      isFavorite: isFavorite ?? this.isFavorite,
+      lastWatchedMs: lastWatchedMs,
+      metadataFetched: metadataFetched ?? this.metadataFetched,
+    );
+  }
+}
+
+class GenreShelfCard {
+  final String genre;
+  final int count;
+  final String? previewImageUrl;
+
+  const GenreShelfCard({
+    required this.genre,
+    required this.count,
+    this.previewImageUrl,
+  });
+}
+
+class VodHomeData {
+  final List<VodItem> heroMovies;
+  final List<SeriesSummary> heroSeries;
+  final List<VodItem> continueWatching;
+  final List<VodItem> topMovies;
+  final List<SeriesSummary> topSeries;
+  final Map<String, int> platformCounts;
+  final List<GenreShelfCard> genreCards;
+  final Map<String, int> decadeCounts;
+  final Map<String, List<VodItem>> movieGenreRows;
+  final Map<String, List<SeriesSummary>> seriesGenreRows;
+
+  const VodHomeData({
+    this.heroMovies = const [],
+    this.heroSeries = const [],
+    this.continueWatching = const [],
+    this.topMovies = const [],
+    this.topSeries = const [],
+    this.platformCounts = const {},
+    this.genreCards = const [],
+    this.decadeCounts = const {},
+    this.movieGenreRows = const {},
+    this.seriesGenreRows = const {},
+  });
+
+  VodHomeData replaceMovie(VodItem updated) {
+    if (updated.id == null) return this;
+    List<VodItem> swap(List<VodItem> list) {
+      var changed = false;
+      final out = list.map((m) {
+        if (m.id == updated.id) {
+          changed = true;
+          return updated;
+        }
+        return m;
+      }).toList();
+      return changed ? out : list;
+    }
+
+    final nextRows = <String, List<VodItem>>{};
+    for (final entry in movieGenreRows.entries) {
+      nextRows[entry.key] = swap(entry.value);
+    }
+
+    return VodHomeData(
+      heroMovies: swap(heroMovies),
+      heroSeries: heroSeries,
+      continueWatching: swap(continueWatching),
+      topMovies: swap(topMovies),
+      topSeries: topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      movieGenreRows: nextRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
+
+  /// Inserts, updates, or removes an item in the Continue Watching shelf immediately.
+  VodHomeData upsertContinueWatching(VodItem updated) {
+    if (updated.id == null) return this;
+    final filtered = continueWatching.where((m) => m.id != updated.id).toList();
+    final nextCont = updated.hasResume
+        ? <VodItem>[updated, ...filtered].take(12).toList()
+        : filtered;
+
+    return VodHomeData(
+      heroMovies: heroMovies,
+      heroSeries: heroSeries,
+      continueWatching: nextCont,
+      topMovies: topMovies,
+      topSeries: topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
+
+  VodHomeData replaceSeries(SeriesSummary updated) {
+    List<SeriesSummary> swap(List<SeriesSummary> list) {
+      var changed = false;
+      final out = list.map((s) {
+        if (s.seriesName == updated.seriesName) {
+          changed = true;
+          return updated;
+        }
+        return s;
+      }).toList();
+      return changed ? out : list;
+    }
+
+    final nextRows = <String, List<SeriesSummary>>{};
+    for (final entry in seriesGenreRows.entries) {
+      nextRows[entry.key] = swap(entry.value);
+    }
+
+    return VodHomeData(
+      heroMovies: heroMovies,
+      heroSeries: swap(heroSeries),
+      continueWatching: continueWatching,
+      topMovies: topMovies,
+      topSeries: swap(topSeries),
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: nextRows,
+    );
+  }
+}

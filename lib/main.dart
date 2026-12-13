@@ -1,0 +1,66 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:window_manager/window_manager.dart';
+
+import 'core/constants/app_constants.dart';
+import 'core/theme/app_theme.dart';
+import 'core/utils/platform_capabilities.dart';
+import 'features/player_screen/player_screen.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize libmpv native media engine
+  MediaKit.ensureInitialized();
+
+  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final win = WindowManager.instance.getCurrent();
+      if (win != null) {
+        win.title = '${AppConstants.appName} — ${AppConstants.appTagline}';
+        win.setSize(const Size(1440, 860).toNative(), false);
+        win.minimumSize = const Size(1024, 640).toNative();
+        win.center();
+      }
+    });
+  }
+
+  if (Platform.isAndroid) {
+    final prefs = await SharedPreferences.getInstance();
+    PlatformCapabilities.androidDirectSurfaceMode =
+        prefs.getBool(PlatformCapabilities.androidDirectSurfacePrefKey) ??
+            false;
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
+
+  runApp(const ProviderScope(child: KromaTvApp()));
+}
+
+class KromaTvApp extends StatelessWidget {
+  const KromaTvApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: AppConstants.appName,
+      debugShowCheckedModeBanner: false,
+      shortcuts: <ShortcutActivator, Intent>{
+        ...WidgetsApp.defaultShortcuts,
+        const SingleActivator(LogicalKeyboardKey.select): const ActivateIntent(),
+        const SingleActivator(LogicalKeyboardKey.gameButtonA):
+            const ActivateIntent(),
+      },
+      theme: AppTheme.dark(),
+      home: const PlayerScreen(),
+    );
+  }
+}

@@ -1,0 +1,388 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
+import 'package:kroma_tv/core/utils/platform_capabilities.dart';
+import 'package:kroma_tv/data/models/stream_metrics.dart';
+import 'package:kroma_tv/data/models/video_quality_profile.dart';
+import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/data/parsers/m3u_parser.dart';
+import 'package:kroma_tv/data/parsers/xmltv_parser.dart';
+import 'package:kroma_tv/data/parsers/xtream_client.dart';
+import 'package:kroma_tv/data/services/app_update_service.dart';
+import 'package:kroma_tv/data/services/vod_taxonomy.dart';
+import 'package:kroma_tv/player/iptv_player_controller.dart';
+import 'package:kroma_tv/player/video_quality_engine.dart';
+import 'package:media_kit/media_kit.dart';
+
+void main() {
+  group('ChannelNameNormalizer', () {
+    test('normalizes Spanish TV channel names and strips tags', () {
+      expect(
+        ChannelNameNormalizer.normalize('24 Horas (Spain) (720p) [Geo-blocked]'),
+        '24horas',
+      );
+      expect(
+        ChannelNameNormalizer.normalize('24Horas.es@SD'),
+        '24horas',
+      );
+      expect(
+        ChannelNameNormalizer.normalize('La 1 FHD España'),
+        'la1',
+      );
+      expect(
+        ChannelNameNormalizer.extractBadgeFromName('Antena 3 (1080p)'),
+        'FHD',
+      );
+    });
+  });
+
+  group('M3uParser', () {
+    test('parses #EXTM3U url-tvg, groups, logos, and VLC opts', () {
+      const sample = '''
+#EXTM3U x-tvg-url="https://example.com/epg.xml.gz"
+#EXTINF:-1 tvg-id="La1.es@HD" tvg-logo="https://img/la1.png" group-title="Public;General",La 1 (1080p) [Geo-blocked]
+#EXTVLCOPT:http-user-agent=CustomAgent/1.0
+https://stream.example.com/la1.m3u8
+#EXTINF:-1 tvg-id="Deportes.es" group-title="Deportes",Teledeporte HD
+https://stream.example.com/tdp.m3u8
+''';
+      final result = M3uParser.parseSync(sample, playlistId: 1);
+      expect(result.detectedEpgUrls, ['https://example.com/epg.xml.gz']);
+      expect(result.channels.length, 2);
+      expect(result.channels[0].name, 'La 1 (1080p)');
+      expect(result.channels[0].groupName, 'General');
+      expect(result.channels[0].userAgent, 'CustomAgent/1.0');
+      expect(result.channels[1].groupName, 'Deportes');
+    });
+
+    test('classifies Live TV, Movies, and Series episodes with ratings & seasons', () {
+      const sample = '''
+#EXTM3U
+#EXTINF:-1 tvg-id="mcine.es" group-title="03 · CINE Y SERIES",M+ Cine FHD
+http://provider.test/live/u/p/101.ts
+#EXTINF:-1 tvg-logo="https://img/dune.jpg" rating="8.6" group-title="VOD · Estrenos",ES | Dune: Parte Dos (2024) [4K]
+http://provider.test/movie/u/p/555.mkv
+#EXTINF:-1 tvg-logo="https://img/bb.jpg" group-title="VOD · Series",Breaking Bad (2008) S01 E02 ★ 9.5
+http://provider.test/series/u/p/9001.mp4
+#EXTINF:-1 group-title="Series",La Casa de Papel 2x05
+http://provider.test/series/u/p/9002.mkv
+''';
+      final result = M3uParser.parseSync(sample, playlistId: 1);
+      // Live TV channel in "CINE Y SERIES" must NOT be misclassified into VOD
+      expect(result.channels.length, 1);
+      expect(result.channels.first.name, 'M+ Cine FHD');
+
+      expect(result.vodItems.length, 3);
+      final movie = result.vodItems[0];
+      expect(movie.contentType, MediaContentType.movie);
+      expect(movie.cleanTitle, 'Dune: Parte Dos');
+      expect(movie.year, 2024);
+      expect(movie.rating, 8.6);
+
+      final ep1 = result.vodItems[1];
+      expect(ep1.contentType, MediaContentType.series);
+      expect(ep1.seriesName, 'Breaking Bad');
+      expect(ep1.seasonNumber, 1);
+      expect(ep1.episodeNumber, 2);
+      expect(ep1.rating, 9.5);
+
+      final ep2 = result.vodItems[2];
+      expect(ep2.contentType, MediaContentType.series);
+      expect(ep2.seriesName, 'La Casa de Papel');
+      expect(ep2.seasonNumber, 2);
+      expect(ep2.episodeNumber, 5);
+    });
+  });
+
+  group('XtreamClient credential auto-detection', () {
+    test('detects credentials from get.php M3U URL', () {
+      final creds = XtreamClient.detectCredentials(
+        playlistUrl:
+            'http://example.top:8080/get.php?username=myuser&password=mypass&type=m3u_plus&output=mpegts',
+      );
+      expect(creds, isNotNull);
+      expect(creds!.serverUrl, 'http://example.top:8080');
+      expect(creds.username, 'myuser');
+      expect(creds.password, 'mypass');
+    });
+
+    test('detects credentials embedded in custom Dropbox M3U stream URLs', () {
+      final creds = XtreamClient.detectCredentials(
+        playlistUrl: 'https://www.dropbox.com/scl/fi/abc/iptv_organizada.m3u?dl=1',
+        sampleStreamUrls: const [
+          'http://example.top:8080/user123/pass456/77063',
+          'http://example.top:8080/user123/pass456/77064',
+          'http://example.top:8080/user123/pass456/77065',
+        ],
+      );
+      expect(creds, isNotNull);
+      expect(creds!.serverUrl, 'http://example.top:8080');
+      expect(creds.username, 'user123');
+      expect(creds.password, 'pass456');
+    });
+
+    test('ignores normal public non-Xtream HLS URLs', () {
+      final creds = XtreamClient.detectCredentials(
+        playlistUrl: 'https://iptv-org.github.io/iptv/countries/es.m3u',
+        sampleStreamUrls: const [
+          'https://rtvelivestream.rtve.es/rtvesec/24h/24h_main_dvr.m3u8',
+          'https://directes-tv-int.3catdirectes.cat/live-origin/canal324-hls/master.m3u8',
+          'https://streaming004.gestec-video.com/hls/7TVJAEN.m3u8',
+        ],
+      );
+      expect(creds, isNull);
+    });
+  });
+
+  group('XmltvParser', () {
+    test('parses gzipped XMLTV with timezone offset and channel aliases', () {
+      final now = DateTime.now().toUtc();
+      String fmt(DateTime dt) =>
+          '${dt.year.toString().padLeft(4, '0')}'
+          '${dt.month.toString().padLeft(2, '0')}'
+          '${dt.day.toString().padLeft(2, '0')}'
+          '${dt.hour.toString().padLeft(2, '0')}'
+          '${dt.minute.toString().padLeft(2, '0')}'
+          '${dt.second.toString().padLeft(2, '0')} +0000';
+
+      final xml = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="24h.es">
+    <display-name>24 Horas</display-name>
+  </channel>
+  <programme start="${fmt(now.subtract(const Duration(minutes: 15)))}" stop="${fmt(now.add(const Duration(minutes: 45)))}" channel="24h.es">
+    <title>Telediario en directo</title>
+    <desc>Noticias de última hora.</desc>
+    <category>Informativos</category>
+  </programme>
+</tv>
+''';
+      final gz = Uint8List.fromList(GZipCodec().encode(utf8.encode(xml)));
+      final parsed = XmltvParser.parseBytesSync(gz);
+      expect(parsed.programs.length, 1);
+      expect(parsed.programs.first.title, 'Telediario en directo');
+      expect(parsed.normalizedToChannelId['24horas'], '24h.es');
+    });
+  });
+
+  group('VideoQualityEngine auto-adaptive rules', () {
+    final engine = VideoQualityEngine();
+
+    test('applies strong deblock + FSRCNNX for SD streams', () {
+      const metrics = StreamMetrics(width: 720, height: 576, fps: 25);
+      final (resolved, reason) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+      );
+      expect(resolved.deblockLevel, DeblockLevel.strong);
+      expect(resolved.lumaUpscaler, LumaUpscaler.fsrcnnx8);
+      expect(reason.contains('SD'), isTrue);
+    });
+
+    test('skips 2x luma upscale and activates HDR tone-mapping for 4K HDR', () {
+      const metrics = StreamMetrics(
+        width: 3840,
+        height: 2160,
+        fps: 50,
+        isHdr: true,
+      );
+      final (resolved, reason) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+      );
+      expect(resolved.lumaUpscaler, LumaUpscaler.none);
+      expect(resolved.hdrToneMapping, HdrToneMapping.bt2446a);
+      expect(reason.contains('4K HDR'), isTrue);
+    });
+
+    test('enforces deinterlacing + anti-judder for 1080i interlaced sports', () {
+      const metrics = StreamMetrics(
+        width: 1920,
+        height: 1080,
+        fps: 50,
+        isInterlaced: true,
+      );
+      final (resolved, reason) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+      );
+      expect(resolved.deinterlaceMode, DeinterlaceMode.force);
+      expect(resolved.antiJudderInterpolation, isTrue);
+      expect(reason.contains('Deportes/50fps'), isTrue);
+    });
+
+    test('tvLite tier disables all heavy GPU shaders & deinterlace for 50/60fps Fire TV', () {
+      const metrics = StreamMetrics(
+        width: 1920,
+        height: 1080,
+        fps: 50,
+        isInterlaced: true,
+      );
+      final (resolved, _) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+        tierOverride: HardwareGpuTier.tvLite,
+      );
+      expect(resolved.lumaUpscaler, LumaUpscaler.none);
+      expect(resolved.chromaUpscaler, ChromaUpscaler.native);
+      expect(resolved.casSharpness, 0.0);
+      expect(resolved.vibrance, 0.0);
+      expect(resolved.debandEnabled, isFalse);
+      expect(resolved.deinterlaceMode, DeinterlaceMode.off);
+      expect(resolved.antiJudderInterpolation, isFalse);
+    });
+  });
+
+  group('VodTaxonomy multi-source ratings, platform/genre unification & Bayesian acclaim', () {
+    test('repairs UTF-8 mojibake and extracts unified Platform and Genre across providers', () {
+      expect(VodTaxonomy.repairMojibake('ES | NETFLIX | AcciÃ³n'), 'ES | NETFLIX | Acción');
+      expect(VodTaxonomy.extractPlatform('ES | NETFLIX | AcciÃ³n'), 'Netflix');
+      expect(VodTaxonomy.extractPlatform('ES | HBO | Sci'), 'HBO Max');
+      expect(VodTaxonomy.extractPlatform('ES | AMAZON PRIME | Drama'), 'Prime Video');
+      expect(VodTaxonomy.extractPlatform('ES | DISNEY | Animacion'), 'Disney+');
+      expect(VodTaxonomy.extractPlatform('ES | APPLE TV | Thriller'), 'Apple TV+');
+
+      expect(VodTaxonomy.extractCanonicalGenre('ES | NETFLIX | AcciÃ³n'), 'Acción');
+      expect(VodTaxonomy.extractCanonicalGenre('ES | HBO | Sci'), 'Ciencia Ficción');
+      expect(VodTaxonomy.extractCanonicalGenre('ES | DISNEY | Animacion'), 'Animación');
+      expect(VodTaxonomy.extractCanonicalGenre('ES | HULU | Comedy'), 'Comedia');
+    });
+
+    test('averages IMDb, Letterboxd (0..5 -> 0..10), and TMDB cleanly', () {
+      final composite = VodTaxonomy.computeCompositeRating(
+        imdbRating: 9.2,
+        letterboxdRating5: 4.51, // 9.02/10
+        tmdbRating: 8.7,
+      );
+      expect(composite, isNotNull);
+      expect(composite!, closeTo(9.0, 0.1));
+    });
+
+    test('Bayesian acclaim ranks El Padrino above obscure 1-vote 10/10 movie', () {
+      final godfatherRank = VodTaxonomy.computeRankScore(
+        cleanTitle: 'El Padrino',
+        rawGroup: 'ES | NETFLIX | Drama',
+        tmdbRating: 8.7,
+        year: 1972,
+        hasPoster: true,
+      );
+      final obscure10Rank = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Película Desconocida Rara 2025',
+        rawGroup: 'ES | OTROS | Drama',
+        tmdbRating: 10.0,
+        year: 2025,
+        hasPoster: true,
+      );
+      expect(godfatherRank, greaterThan(obscure10Rank + 2.0));
+
+      // Also verify after real Letterboxd + IMDb vote enrichment
+      final enrichedGodfather = VodTaxonomy.computeRankScore(
+        cleanTitle: 'El Padrino',
+        rawGroup: 'ES | NETFLIX | Drama',
+        imdbRating: 9.2,
+        letterboxdRating5: 4.51,
+        tmdbRating: 8.7,
+        voteCount: 3095863,
+        year: 1972,
+        hasPoster: true,
+      );
+      final lowVoteMovie = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Short Film Niche',
+        rawGroup: 'ES | OTROS | Drama',
+        imdbRating: 9.5,
+        letterboxdRating5: 4.8,
+        voteCount: 40,
+        year: 2024,
+        hasPoster: true,
+      );
+      expect(enrichedGodfather, greaterThan(lowVoteMovie + 2.0));
+    });
+  });
+
+  group('Default Spanish (Spain) audio track preference', () {
+    test('prefers Castilian / Spain over Latino and English tracks', () {
+      final tracks = [
+        const AudioTrack('1', 'English', 'eng'),
+        const AudioTrack('2', 'Español Latino', 'spa'),
+        const AudioTrack('3', 'Castellano AC3 5.1', 'spa'),
+      ];
+      final picked = KromaController.pickPreferredSpanishAudioTrack(tracks);
+      expect(picked?.id, '3');
+    });
+
+    test('prefers neutral Spanish over Latin American Spanish', () {
+      final tracks = [
+        const AudioTrack('1', 'Latino', 'es-419'),
+        const AudioTrack('2', 'Spanish 5.1', 'spa'),
+        const AudioTrack('3', 'English', 'eng'),
+      ];
+      final picked = KromaController.pickPreferredSpanishAudioTrack(tracks);
+      expect(picked?.id, '2');
+    });
+
+    test('returns null when only non-Spanish tracks exist', () {
+      final tracks = [
+        const AudioTrack('1', 'English', 'eng'),
+        const AudioTrack('2', 'French', 'fre'),
+      ];
+      expect(KromaController.pickPreferredSpanishAudioTrack(tracks), isNull);
+    });
+  });
+
+  group('AppUpdateService OTA version & asset resolution', () {
+    test('compares semantic versions accurately including multi-digit & pre-releases', () {
+      expect(AppUpdateService.compareVersions('v1.0.1', '1.0.0'), greaterThan(0));
+      expect(AppUpdateService.compareVersions('1.0.10', '1.0.2'), greaterThan(0));
+      expect(AppUpdateService.compareVersions('v1.1.0', '1.1.0+5'), 0);
+      expect(AppUpdateService.compareVersions('1.1.0', '1.1.0-beta.1'), greaterThan(0));
+      expect(AppUpdateService.compareVersions('1.0.0', '1.2.0'), lessThan(0));
+    });
+
+    test('selects Fire TV armeabi-v7a, Android arm64-v8a, and Windows zip cleanly', () {
+      final assets = [
+        {
+          'name': 'KromaTV-v1.1.0-android-armeabi-v7a.apk',
+          'browser_download_url': 'https://example.com/v7a.apk',
+          'size': 59000000,
+        },
+        {
+          'name': 'KromaTV-v1.1.0-android-arm64-v8a.apk',
+          'browser_download_url': 'https://example.com/v8a.apk',
+          'size': 62000000,
+        },
+        {
+          'name': 'KromaTV-v1.1.0-windows-x64.zip',
+          'browser_download_url': 'https://example.com/win.zip',
+          'size': 48000000,
+        },
+      ];
+
+      final fireTvAsset = AppUpdateService.selectAssetForPlatform(
+        assets,
+        isAndroid: true,
+        isWindows: false,
+        androidAbis: const ['armeabi-v7a', 'armeabi'],
+      );
+      expect(fireTvAsset?['name'], 'KromaTV-v1.1.0-android-armeabi-v7a.apk');
+
+      final arm64Asset = AppUpdateService.selectAssetForPlatform(
+        assets,
+        isAndroid: true,
+        isWindows: false,
+        androidAbis: const ['arm64-v8a', 'armeabi-v7a'],
+      );
+      expect(arm64Asset?['name'], 'KromaTV-v1.1.0-android-arm64-v8a.apk');
+
+      final winAsset = AppUpdateService.selectAssetForPlatform(
+        assets,
+        isAndroid: false,
+        isWindows: true,
+      );
+      expect(winAsset?['name'], 'KromaTV-v1.1.0-windows-x64.zip');
+    });
+  });
+}

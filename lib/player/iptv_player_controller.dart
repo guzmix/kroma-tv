@@ -1,0 +1,2075 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core/constants/app_constants.dart';
+import '../core/utils/platform_capabilities.dart';
+import '../data/db/app_database.dart';
+import '../data/models/channel.dart';
+import '../data/models/epg_program.dart';
+import '../data/models/playlist_source.dart';
+import '../data/models/stream_metrics.dart';
+import '../data/models/video_quality_profile.dart';
+import '../data/models/vod_item.dart';
+import '../data/repositories/iptv_repository.dart';
+import 'video_quality_engine.dart';
+
+enum ChannelSortMode { number, nameAsc, favoritesFirst }
+
+enum GuideFocusZone { header, categories, channels, epg }
+
+extension ChannelSortModeLabel on ChannelSortMode {
+  String get label {
+    switch (this) {
+      case ChannelSortMode.number:
+        return 'Por orden';
+      case ChannelSortMode.nameAsc:
+        return 'Nombre A–Z';
+      case ChannelSortMode.favoritesFirst:
+        return 'Favoritos primero';
+    }
+  }
+}
+
+class KromaAppState {
+  final AppSection activeSection;
+  final List<PlaylistSource> playlists;
+  final int? activePlaylistId; // null = Todas las listas
+  final bool isHydratingVod;
+
+  // Live TV state
+  final List<ChannelGroupSummary> groups;
+  final String selectedGroupKey;
+  final List<Channel> visibleChannels;
+  final Channel? highlightedChannel;
+  final Channel? playingChannel;
+  final EpgProgram? selectedProgram;
+  final Map<String, EpgProgram> nowPlayingEpg;
+  final Map<String, List<EpgProgram>> epgWindowMap;
+
+  // Movies & Series VOD state (Nuvio Cinematic Home + Unified Explorer)
+  final int moviesTotalCount;
+  final int seriesTotalCount;
+  final VodHomeData movieHomeData;
+  final VodHomeData seriesHomeData;
+  final bool movieExplorerOpen;
+  final String? moviePlatformFilter;
+  final String? movieGenreFilter;
+  final String? movieDecadeFilter;
+  final bool movieOnlyFavorites;
+  final String movieSearchQuery;
+  final bool seriesExplorerOpen;
+  final String? seriesPlatformFilter;
+  final String? seriesGenreFilter;
+  final String? seriesDecadeFilter;
+  final bool seriesOnlyFavorites;
+  final String seriesSearchQuery;
+  final List<ChannelGroupSummary> movieGroups;
+  final String selectedMovieGroupKey;
+  final List<VodItem> visibleMovies;
+  final VodSortMode movieSortMode;
+  final List<ChannelGroupSummary> seriesGroups;
+  final String selectedSeriesGroupKey;
+  final List<SeriesSummary> visibleSeries;
+  final VodSortMode seriesSortMode;
+  final VodItem? playingVod;
+  final List<VodItem> playingSeriesEpisodes;
+  final Duration playbackPosition;
+  final Duration playbackDuration;
+  final Tracks availableTracks;
+  final Track activeTrack;
+
+  // Shared player & UI state
+  final VideoQualityProfile activeQualityProfile;
+  final StreamMetrics streamMetrics;
+  final bool isGuideOpen;
+  final bool isSearchOpen;
+  final bool isSidebarCollapsed;
+  final bool showHiddenGroups;
+  final ChannelSortMode sortMode;
+  final int timelineVisibleHours;
+  final DateTime timelineStartLocal;
+  final GuideFocusZone focusZone;
+  final int keyboardScrollNonce;
+  final bool isBuffering;
+  final bool isPlaying;
+  final bool isMuted;
+  final double volume;
+  final bool isSyncingEpg;
+  final String? errorMessage;
+  final String? statusToast;
+  final bool isLoadingData;
+
+  KromaAppState({
+    this.activeSection = AppSection.live,
+    this.playlists = const [],
+    this.activePlaylistId,
+    this.isHydratingVod = false,
+    this.groups = const [],
+    this.selectedGroupKey = AppConstants.groupAll,
+    this.visibleChannels = const [],
+    this.highlightedChannel,
+    this.playingChannel,
+    this.selectedProgram,
+    this.nowPlayingEpg = const {},
+    this.epgWindowMap = const {},
+    this.moviesTotalCount = 0,
+    this.seriesTotalCount = 0,
+    this.movieHomeData = const VodHomeData(),
+    this.seriesHomeData = const VodHomeData(),
+    this.movieExplorerOpen = false,
+    this.moviePlatformFilter,
+    this.movieGenreFilter,
+    this.movieDecadeFilter,
+    this.movieOnlyFavorites = false,
+    this.movieSearchQuery = '',
+    this.seriesExplorerOpen = false,
+    this.seriesPlatformFilter,
+    this.seriesGenreFilter,
+    this.seriesDecadeFilter,
+    this.seriesOnlyFavorites = false,
+    this.seriesSearchQuery = '',
+    this.movieGroups = const [],
+    this.selectedMovieGroupKey = AppConstants.vodGroupAll,
+    this.visibleMovies = const [],
+    this.movieSortMode = VodSortMode.acclaimed,
+    this.seriesGroups = const [],
+    this.selectedSeriesGroupKey = AppConstants.vodGroupAll,
+    this.visibleSeries = const [],
+    this.seriesSortMode = VodSortMode.acclaimed,
+    this.playingVod,
+    this.playingSeriesEpisodes = const [],
+    this.playbackPosition = Duration.zero,
+    this.playbackDuration = Duration.zero,
+    this.availableTracks = const Tracks(),
+    this.activeTrack = const Track(),
+    this.activeQualityProfile = const VideoQualityProfile(
+      preset: VideoQualityPreset.auto,
+    ),
+    this.streamMetrics = const StreamMetrics(),
+    this.isGuideOpen = true,
+    this.isSearchOpen = false,
+    this.isSidebarCollapsed = false,
+    this.showHiddenGroups = false,
+    this.sortMode = ChannelSortMode.number,
+    this.timelineVisibleHours = 3,
+    DateTime? timelineStartLocal,
+    this.focusZone = GuideFocusZone.channels,
+    this.keyboardScrollNonce = 0,
+    this.isBuffering = false,
+    this.isPlaying = false,
+    this.isMuted = false,
+    this.volume = 100.0,
+    this.isSyncingEpg = false,
+    this.errorMessage,
+    this.statusToast,
+    this.isLoadingData = true,
+  }) : timelineStartLocal = timelineStartLocal ?? _defaultTimelineAnchor();
+
+  static DateTime _defaultTimelineAnchor() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day, now.hour);
+  }
+
+  bool get hasPlaylists => playlists.isNotEmpty;
+  bool get hasActivePlayback => playingChannel != null || playingVod != null;
+  bool get isPlayingVod => playingVod != null;
+
+  VodItem? get nextEpisode {
+    final cur = playingVod;
+    if (cur == null ||
+        cur.contentType != MediaContentType.series ||
+        playingSeriesEpisodes.isEmpty) {
+      return null;
+    }
+    final idx = playingSeriesEpisodes.indexWhere((e) => e.id == cur.id);
+    if (idx < 0 || idx + 1 >= playingSeriesEpisodes.length) return null;
+    return playingSeriesEpisodes[idx + 1];
+  }
+
+  PlaylistSource? get activePlaylist {
+    if (activePlaylistId == null) return null;
+    for (final p in playlists) {
+      if (p.id == activePlaylistId) return p;
+    }
+    return null;
+  }
+
+  KromaAppState copyWith({
+    AppSection? activeSection,
+    List<PlaylistSource>? playlists,
+    int? activePlaylistId,
+    bool clearActivePlaylistId = false,
+    bool? isHydratingVod,
+    List<ChannelGroupSummary>? groups,
+    String? selectedGroupKey,
+    List<Channel>? visibleChannels,
+    Channel? highlightedChannel,
+    bool clearHighlightedChannel = false,
+    Channel? playingChannel,
+    bool clearPlayingChannel = false,
+    EpgProgram? selectedProgram,
+    bool clearSelectedProgram = false,
+    Map<String, EpgProgram>? nowPlayingEpg,
+    Map<String, List<EpgProgram>>? epgWindowMap,
+    int? moviesTotalCount,
+    int? seriesTotalCount,
+    VodHomeData? movieHomeData,
+    VodHomeData? seriesHomeData,
+    bool? movieExplorerOpen,
+    String? moviePlatformFilter,
+    bool clearMoviePlatformFilter = false,
+    String? movieGenreFilter,
+    bool clearMovieGenreFilter = false,
+    String? movieDecadeFilter,
+    bool clearMovieDecadeFilter = false,
+    bool? movieOnlyFavorites,
+    String? movieSearchQuery,
+    bool? seriesExplorerOpen,
+    String? seriesPlatformFilter,
+    bool clearSeriesPlatformFilter = false,
+    String? seriesGenreFilter,
+    bool clearSeriesGenreFilter = false,
+    String? seriesDecadeFilter,
+    bool clearSeriesDecadeFilter = false,
+    bool? seriesOnlyFavorites,
+    String? seriesSearchQuery,
+    List<ChannelGroupSummary>? movieGroups,
+    String? selectedMovieGroupKey,
+    List<VodItem>? visibleMovies,
+    VodSortMode? movieSortMode,
+    List<ChannelGroupSummary>? seriesGroups,
+    String? selectedSeriesGroupKey,
+    List<SeriesSummary>? visibleSeries,
+    VodSortMode? seriesSortMode,
+    VodItem? playingVod,
+    bool clearPlayingVod = false,
+    List<VodItem>? playingSeriesEpisodes,
+    Duration? playbackPosition,
+    Duration? playbackDuration,
+    Tracks? availableTracks,
+    Track? activeTrack,
+    VideoQualityProfile? activeQualityProfile,
+    StreamMetrics? streamMetrics,
+    bool? isGuideOpen,
+    bool? isSearchOpen,
+    bool? isSidebarCollapsed,
+    bool? showHiddenGroups,
+    ChannelSortMode? sortMode,
+    int? timelineVisibleHours,
+    DateTime? timelineStartLocal,
+    GuideFocusZone? focusZone,
+    int? keyboardScrollNonce,
+    bool? isBuffering,
+    bool? isPlaying,
+    bool? isMuted,
+    double? volume,
+    bool? isSyncingEpg,
+    String? errorMessage,
+    bool clearError = false,
+    String? statusToast,
+    bool clearToast = false,
+    bool? isLoadingData,
+  }) {
+    return KromaAppState(
+      activeSection: activeSection ?? this.activeSection,
+      playlists: playlists ?? this.playlists,
+      activePlaylistId: clearActivePlaylistId
+          ? null
+          : (activePlaylistId ?? this.activePlaylistId),
+      isHydratingVod: isHydratingVod ?? this.isHydratingVod,
+      groups: groups ?? this.groups,
+      selectedGroupKey: selectedGroupKey ?? this.selectedGroupKey,
+      visibleChannels: visibleChannels ?? this.visibleChannels,
+      highlightedChannel: clearHighlightedChannel
+          ? null
+          : (highlightedChannel ?? this.highlightedChannel),
+      playingChannel: clearPlayingChannel
+          ? null
+          : (playingChannel ?? this.playingChannel),
+      selectedProgram: clearSelectedProgram
+          ? null
+          : (selectedProgram ?? this.selectedProgram),
+      nowPlayingEpg: nowPlayingEpg ?? this.nowPlayingEpg,
+      epgWindowMap: epgWindowMap ?? this.epgWindowMap,
+      moviesTotalCount: moviesTotalCount ?? this.moviesTotalCount,
+      seriesTotalCount: seriesTotalCount ?? this.seriesTotalCount,
+      movieHomeData: movieHomeData ?? this.movieHomeData,
+      seriesHomeData: seriesHomeData ?? this.seriesHomeData,
+      movieExplorerOpen: movieExplorerOpen ?? this.movieExplorerOpen,
+      moviePlatformFilter: clearMoviePlatformFilter
+          ? null
+          : (moviePlatformFilter ?? this.moviePlatformFilter),
+      movieGenreFilter: clearMovieGenreFilter
+          ? null
+          : (movieGenreFilter ?? this.movieGenreFilter),
+      movieDecadeFilter: clearMovieDecadeFilter
+          ? null
+          : (movieDecadeFilter ?? this.movieDecadeFilter),
+      movieOnlyFavorites: movieOnlyFavorites ?? this.movieOnlyFavorites,
+      movieSearchQuery: movieSearchQuery ?? this.movieSearchQuery,
+      seriesExplorerOpen: seriesExplorerOpen ?? this.seriesExplorerOpen,
+      seriesPlatformFilter: clearSeriesPlatformFilter
+          ? null
+          : (seriesPlatformFilter ?? this.seriesPlatformFilter),
+      seriesGenreFilter: clearSeriesGenreFilter
+          ? null
+          : (seriesGenreFilter ?? this.seriesGenreFilter),
+      seriesDecadeFilter: clearSeriesDecadeFilter
+          ? null
+          : (seriesDecadeFilter ?? this.seriesDecadeFilter),
+      seriesOnlyFavorites: seriesOnlyFavorites ?? this.seriesOnlyFavorites,
+      seriesSearchQuery: seriesSearchQuery ?? this.seriesSearchQuery,
+      movieGroups: movieGroups ?? this.movieGroups,
+      selectedMovieGroupKey:
+          selectedMovieGroupKey ?? this.selectedMovieGroupKey,
+      visibleMovies: visibleMovies ?? this.visibleMovies,
+      movieSortMode: movieSortMode ?? this.movieSortMode,
+      seriesGroups: seriesGroups ?? this.seriesGroups,
+      selectedSeriesGroupKey:
+          selectedSeriesGroupKey ?? this.selectedSeriesGroupKey,
+      visibleSeries: visibleSeries ?? this.visibleSeries,
+      seriesSortMode: seriesSortMode ?? this.seriesSortMode,
+      playingVod: clearPlayingVod ? null : (playingVod ?? this.playingVod),
+      playingSeriesEpisodes:
+          playingSeriesEpisodes ?? this.playingSeriesEpisodes,
+      playbackPosition: playbackPosition ?? this.playbackPosition,
+      playbackDuration: playbackDuration ?? this.playbackDuration,
+      availableTracks: availableTracks ?? this.availableTracks,
+      activeTrack: activeTrack ?? this.activeTrack,
+      activeQualityProfile: activeQualityProfile ?? this.activeQualityProfile,
+      streamMetrics: streamMetrics ?? this.streamMetrics,
+      isGuideOpen: isGuideOpen ?? this.isGuideOpen,
+      isSearchOpen: isSearchOpen ?? this.isSearchOpen,
+      isSidebarCollapsed: isSidebarCollapsed ?? this.isSidebarCollapsed,
+      showHiddenGroups: showHiddenGroups ?? this.showHiddenGroups,
+      sortMode: sortMode ?? this.sortMode,
+      timelineVisibleHours: timelineVisibleHours ?? this.timelineVisibleHours,
+      timelineStartLocal: timelineStartLocal ?? this.timelineStartLocal,
+      focusZone: focusZone ?? this.focusZone,
+      keyboardScrollNonce: keyboardScrollNonce ?? this.keyboardScrollNonce,
+      isBuffering: isBuffering ?? this.isBuffering,
+      isPlaying: isPlaying ?? this.isPlaying,
+      isMuted: isMuted ?? this.isMuted,
+      volume: volume ?? this.volume,
+      isSyncingEpg: isSyncingEpg ?? this.isSyncingEpg,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      statusToast: clearToast ? null : (statusToast ?? this.statusToast),
+      isLoadingData: isLoadingData ?? this.isLoadingData,
+    );
+  }
+}
+
+final iptvRepositoryProvider = Provider<IptvRepository>((ref) {
+  return IptvRepository();
+});
+
+final kromaControllerProvider =
+    NotifierProvider<KromaController, KromaAppState>(KromaController.new);
+
+class KromaController extends Notifier<KromaAppState> {
+  late final Player player;
+  late final VideoController videoController;
+  final VideoQualityEngine _qualityEngine = VideoQualityEngine();
+
+  final List<StreamSubscription<dynamic>> _subs = [];
+  final Set<int> _enrichingMovieIds = {};
+  final Set<String> _enrichingSeriesNames = {};
+  Timer? _metricsTimer;
+  Timer? _epgRefreshTimer;
+  Timer? _reconnectTimer;
+  Timer? _resumeSaveTimer;
+  Timer? _toastTimer;
+
+  int _reconnectAttempts = 0;
+  String _lastAutoSignature = '';
+  List<String> _activeShaders = const [];
+  String _autoDecisionSummary = '';
+  bool _initialized = false;
+  GuideFocusZone _lastLiveFocusZone = GuideFocusZone.channels;
+  DateTime? _lastKeyboardNavAt;
+  int _selectGroupToken = 0;
+
+  // Per-stream track default enforcement (Castilian Spanish audio + subtitles OFF)
+  int _streamLoadEpoch = 0;
+  int _audioDefaultsAppliedEpoch = -1;
+  int _subDefaultsAppliedEpoch = -1;
+  int _userOverrodeAudioEpoch = -1;
+  int _userOverrodeSubEpoch = -1;
+
+  // Reliable VOD resume seek fallback once libmpv reports valid duration
+  int? _pendingResumeVodId;
+  int _pendingResumeSec = 0;
+
+  /// Picks the best Spanish (Spain / Castilian) audio track, strictly preferring
+  /// explicit Spain/Castilian labels over neutral Spanish, and neutral Spanish
+  /// over Latin American Spanish. Returns null if no Spanish track is present.
+  static AudioTrack? pickPreferredSpanishAudioTrack(List<AudioTrack> tracks) {
+    final candidates = tracks
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (candidates.isEmpty) return null;
+
+    AudioTrack? bestTrack;
+    var bestScore = 0;
+
+    final latinoRe = RegExp(
+      r'\b(latino|lat|latin|es[-_]?419|419|es[-_]?mx|mx|mexico|méxico|hispano|america|américa|la)\b',
+    );
+    final spainRe = RegExp(
+      r'\b(es[-_]?es|spa[-_]?es|castellano|cast|españa|espana|spain|iberico|ibérico|peninsular)\b',
+    );
+    final genericEsTitleRe = RegExp(r'\b(español|espanol|spanish|esp|spa)\b');
+
+    for (final t in candidates) {
+      final lang = (t.language ?? '').trim().toLowerCase();
+      final title = (t.title ?? '').trim().toLowerCase();
+      final combined = '$lang $title';
+
+      final isLatino = latinoRe.hasMatch(combined);
+      final isExplicitSpain = spainRe.hasMatch(combined) && !isLatino;
+      final isSpanishLang = lang == 'es' ||
+          lang == 'spa' ||
+          lang == 'esp' ||
+          lang.startsWith('es-') ||
+          lang.startsWith('es_') ||
+          lang.startsWith('spa-') ||
+          lang.startsWith('spa_') ||
+          genericEsTitleRe.hasMatch(title) ||
+          isExplicitSpain;
+
+      if (!isSpanishLang) continue;
+
+      final score = isExplicitSpain ? 100 : (isLatino ? 40 : 75);
+      if (score > bestScore) {
+        bestScore = score;
+        bestTrack = t;
+      }
+    }
+
+    return bestTrack;
+  }
+
+  IptvRepository get _repo => ref.read(iptvRepositoryProvider);
+
+  @override
+  KromaAppState build() {
+    if (!_initialized) {
+      _initialized = true;
+      player = Player(
+        configuration: PlayerConfiguration(
+          title: AppConstants.appName,
+          logLevel: MPVLogLevel.warn,
+          bufferSize: PlatformCapabilities.isDesktop
+              ? 48 * 1024 * 1024
+              : 20 * 1024 * 1024,
+        ),
+      );
+      videoController = VideoController(
+        player,
+        configuration: PlatformCapabilities.isAndroid
+            ? VideoControllerConfiguration(
+                enableHardwareAcceleration: true,
+                vo: PlatformCapabilities.androidVideoOutput,
+                hwdec: PlatformCapabilities.hwdecValue,
+              )
+            : const VideoControllerConfiguration(),
+      );
+      _attachPlayerListeners();
+      ref.onDispose(_disposeResources);
+      Future.microtask(_boot);
+    }
+    return KromaAppState();
+  }
+
+  Future<void> _boot() async {
+    await _qualityEngine.configurePlayerBaseline(player);
+    final prefs = await SharedPreferences.getInstance();
+    final savedPlId = prefs.getInt('kroma_active_playlist_id');
+    await reloadLibrary(preferredPlaylistId: savedPlId);
+
+    _epgRefreshTimer = Timer.periodic(const Duration(seconds: 60), (_) async {
+      await _refreshEpgMapsFromDb();
+    });
+
+    _metricsTimer = Timer.periodic(
+      PlatformCapabilities.isDesktop
+          ? const Duration(milliseconds: 1200)
+          : const Duration(seconds: 6),
+      (_) => _pollMetricsAndAutoAdapt(),
+    );
+
+    _resumeSaveTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (!state.isGuideOpen && state.playingVod != null) {
+        _persistActiveVodResume();
+      }
+    });
+  }
+
+  void _attachPlayerListeners() {
+    _subs.add(
+      player.stream.buffering.listen((buffering) {
+        state = state.copyWith(isBuffering: buffering);
+      }),
+    );
+
+    _subs.add(
+      player.stream.playing.listen((playing) {
+        if (playing) {
+          _reconnectAttempts = 0;
+          _reconnectTimer?.cancel();
+        } else if (!state.isGuideOpen && state.playingVod != null) {
+          _persistActiveVodResume();
+        }
+        state = state.copyWith(isPlaying: playing, clearError: playing);
+      }),
+    );
+
+    _subs.add(
+      player.stream.completed.listen((completed) {
+        if (completed && state.playingVod != null) {
+          _persistActiveVodResume(markCompleted: true);
+        }
+      }),
+    );
+
+    _subs.add(
+      player.stream.position.listen((pos) {
+        if (state.playingVod != null &&
+            (pos.inSeconds - state.playbackPosition.inSeconds).abs() >= 1) {
+          state = state.copyWith(playbackPosition: pos);
+        }
+      }),
+    );
+
+    _subs.add(
+      player.stream.duration.listen((dur) {
+        if (state.playingVod != null && dur != state.playbackDuration) {
+          state = state.copyWith(playbackDuration: dur);
+        }
+        // Fallback seek if the IPTV stream ignored mpv's initial `start` option until demuxed
+        final pendingId = _pendingResumeVodId;
+        if (pendingId != null &&
+            state.playingVod?.id == pendingId &&
+            dur > Duration.zero &&
+            _pendingResumeSec >= 10) {
+          final targetSec = _pendingResumeSec;
+          _pendingResumeVodId = null;
+          _pendingResumeSec = 0;
+          final curSec = player.state.position.inSeconds;
+          if (curSec < targetSec - 6 && targetSec < dur.inSeconds - 10) {
+            player.seek(Duration(seconds: targetSec));
+            state = state.copyWith(
+              playbackPosition: Duration(seconds: targetSec),
+            );
+          }
+        }
+      }),
+    );
+
+    _subs.add(
+      player.stream.tracks.listen((tracks) {
+        state = state.copyWith(availableTracks: tracks);
+        _applyDefaultLanguageAndSubtitles(tracks);
+      }),
+    );
+
+    _subs.add(
+      player.stream.track.listen((track) {
+        state = state.copyWith(activeTrack: track);
+      }),
+    );
+
+    _subs.add(
+      player.stream.error.listen((err) {
+        if (err.trim().isEmpty) return;
+        state = state.copyWith(errorMessage: err);
+        if (state.playingChannel != null) {
+          _scheduleAutoReconnect();
+        }
+      }),
+    );
+  }
+
+  Future<void> _applyDefaultLanguageAndSubtitles(Tracks tracks) async {
+    final epoch = _streamLoadEpoch;
+    if (epoch == 0) return;
+
+    // 1. Always enforce subtitles OFF by default per stream unless user manually picked one
+    final realSubs = tracks.subtitle
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (_subDefaultsAppliedEpoch != epoch &&
+        _userOverrodeSubEpoch != epoch &&
+        realSubs.isNotEmpty) {
+      _subDefaultsAppliedEpoch = epoch;
+      try {
+        await player.setSubtitleTrack(SubtitleTrack.no());
+      } catch (_) {}
+    }
+
+    // 2. Always prefer Español (España / Castellano) audio per stream unless user switched manually
+    final realAudio = tracks.audio
+        .where((t) => t.id != 'auto' && t.id != 'no')
+        .toList();
+    if (_audioDefaultsAppliedEpoch != epoch &&
+        _userOverrodeAudioEpoch != epoch &&
+        realAudio.isNotEmpty) {
+      _audioDefaultsAppliedEpoch = epoch;
+      final preferred = pickPreferredSpanishAudioTrack(realAudio);
+      if (preferred != null && player.state.track.audio.id != preferred.id) {
+        try {
+          await player.setAudioTrack(preferred);
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _refreshEpgMapsFromDb() async {
+    final nowUtc = DateTime.now().toUtc();
+    final fromUtc = nowUtc.subtract(const Duration(hours: 2));
+    final toUtc = nowUtc.add(const Duration(hours: 28));
+    final results = await Future.wait([
+      _repo.getNowPlayingMap(),
+      _repo.getEpgWindowMap(fromUtc, toUtc),
+    ]);
+    state = state.copyWith(
+      nowPlayingEpg: results[0] as Map<String, EpgProgram>,
+      epgWindowMap: results[1] as Map<String, List<EpgProgram>>,
+    );
+  }
+
+  List<Channel> _applySort(List<Channel> list, ChannelSortMode mode) {
+    final copy = [...list];
+    switch (mode) {
+      case ChannelSortMode.number:
+        copy.sort((a, b) => a.channelNumber.compareTo(b.channelNumber));
+      case ChannelSortMode.nameAsc:
+        copy.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      case ChannelSortMode.favoritesFirst:
+        copy.sort((a, b) {
+          if (a.isFavorite != b.isFavorite) return a.isFavorite ? -1 : 1;
+          return a.channelNumber.compareTo(b.channelNumber);
+        });
+    }
+    return copy;
+  }
+
+  Future<void> selectPlaylist(int? playlistId) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (playlistId == null) {
+      await prefs.remove('kroma_active_playlist_id');
+    } else {
+      await prefs.setInt('kroma_active_playlist_id', playlistId);
+    }
+    await reloadLibrary(
+      autoSelectFirstGroup: true,
+      preferredPlaylistId: playlistId,
+      forceExplicitPlaylistId: true,
+    );
+    final pl = state.activePlaylist;
+    showToast(
+      pl != null ? 'Lista activa: ${pl.name}' : 'Mostrando todas las listas',
+    );
+  }
+
+  Future<void> reloadLibrary({
+    bool autoSelectFirstGroup = false,
+    int? preferredPlaylistId,
+    bool forceExplicitPlaylistId = false,
+  }) async {
+    state = state.copyWith(isLoadingData: true);
+    final playlists = await _repo.getPlaylists();
+
+    int? resolvedPlId = forceExplicitPlaylistId
+        ? preferredPlaylistId
+        : (preferredPlaylistId ?? state.activePlaylistId);
+    if (playlists.isEmpty) {
+      resolvedPlId = null;
+    } else if (resolvedPlId != null &&
+        !playlists.any((p) => p.id == resolvedPlId)) {
+      resolvedPlId = playlists.first.id;
+    } else if (!forceExplicitPlaylistId &&
+        resolvedPlId == null &&
+        playlists.length == 1) {
+      resolvedPlId = playlists.first.id;
+    }
+
+    final groups = await _repo.getGroupSummaries(
+      includeHidden: state.showHiddenGroups,
+      playlistId: resolvedPlId,
+    );
+
+    final nowUtc = DateTime.now().toUtc();
+    final parallel = await Future.wait([
+      _repo.getNowPlayingMap(),
+      _repo.getEpgWindowMap(
+        nowUtc.subtract(const Duration(hours: 2)),
+        nowUtc.add(const Duration(hours: 28)),
+      ),
+      _repo.getVodCounts(playlistId: resolvedPlId),
+      _repo.getVodGroupSummaries(
+        MediaContentType.movie,
+        playlistId: resolvedPlId,
+      ),
+      _repo.getVodGroupSummaries(
+        MediaContentType.series,
+        playlistId: resolvedPlId,
+      ),
+      _repo.getVodHomeData(
+        MediaContentType.movie,
+        playlistId: resolvedPlId,
+      ),
+      _repo.getVodHomeData(
+        MediaContentType.series,
+        playlistId: resolvedPlId,
+      ),
+    ]);
+    final nowMap = parallel[0] as Map<String, EpgProgram>;
+    final windowMap = parallel[1] as Map<String, List<EpgProgram>>;
+    final (moviesCount, seriesCount) = parallel[2] as (int, int);
+    final movieGroups = parallel[3] as List<ChannelGroupSummary>;
+    final seriesGroups = parallel[4] as List<ChannelGroupSummary>;
+    final movieHomeData = parallel[5] as VodHomeData;
+    final seriesHomeData = parallel[6] as VodHomeData;
+
+    var selectedGroup = state.selectedGroupKey;
+    final groupKeys = groups.map((g) => g.key).toSet();
+    if (autoSelectFirstGroup || !groupKeys.contains(selectedGroup)) {
+      selectedGroup = AppConstants.groupAll;
+    }
+
+    final rawChannels = await _repo.getChannelsForGroup(
+      selectedGroup,
+      playlistId: resolvedPlId,
+    );
+    final channels = _applySort(rawChannels, state.sortMode);
+
+    Channel? highlighted = state.highlightedChannel;
+    if (highlighted == null && channels.isNotEmpty) {
+      highlighted = channels.first;
+    } else if (highlighted != null &&
+        !channels.any((c) => c.id == highlighted!.id) &&
+        channels.isNotEmpty) {
+      highlighted = channels.first;
+    } else if (channels.isEmpty) {
+      highlighted = null;
+    }
+
+    final liveProg = highlighted != null
+        ? AppDatabase.lookupLiveProgram(highlighted, nowMap)
+        : null;
+
+    final mGroupKey =
+        autoSelectFirstGroup ||
+                !movieGroups.any((g) => g.key == state.selectedMovieGroupKey)
+            ? AppConstants.vodGroupAll
+            : state.selectedMovieGroupKey;
+    final sGroupKey =
+        autoSelectFirstGroup ||
+                !seriesGroups.any((g) => g.key == state.selectedSeriesGroupKey)
+            ? AppConstants.vodGroupAll
+            : state.selectedSeriesGroupKey;
+
+    final visibleMovies = await _repo.queryUnifiedMovies(
+      playlistId: resolvedPlId,
+      platform: autoSelectFirstGroup ? null : state.moviePlatformFilter,
+      genre: autoSelectFirstGroup ? null : state.movieGenreFilter,
+      decadeId: autoSelectFirstGroup ? null : state.movieDecadeFilter,
+      onlyFavorites: autoSelectFirstGroup ? false : state.movieOnlyFavorites,
+      searchQuery: autoSelectFirstGroup ? '' : state.movieSearchQuery,
+      sortMode: state.movieSortMode,
+    );
+    final visibleSeries = await _repo.queryUnifiedSeries(
+      playlistId: resolvedPlId,
+      platform: autoSelectFirstGroup ? null : state.seriesPlatformFilter,
+      genre: autoSelectFirstGroup ? null : state.seriesGenreFilter,
+      decadeId: autoSelectFirstGroup ? null : state.seriesDecadeFilter,
+      onlyFavorites: autoSelectFirstGroup ? false : state.seriesOnlyFavorites,
+      searchQuery: autoSelectFirstGroup ? '' : state.seriesSearchQuery,
+      sortMode: state.seriesSortMode,
+    );
+
+    state = state.copyWith(
+      playlists: playlists,
+      activePlaylistId: resolvedPlId,
+      clearActivePlaylistId: resolvedPlId == null,
+      groups: groups,
+      selectedGroupKey: selectedGroup,
+      visibleChannels: channels,
+      highlightedChannel: highlighted,
+      clearHighlightedChannel: highlighted == null,
+      selectedProgram: liveProg,
+      clearSelectedProgram: liveProg == null,
+      nowPlayingEpg: nowMap,
+      epgWindowMap: windowMap,
+      moviesTotalCount: moviesCount,
+      seriesTotalCount: seriesCount,
+      movieHomeData: movieHomeData,
+      seriesHomeData: seriesHomeData,
+      movieExplorerOpen: autoSelectFirstGroup ? false : state.movieExplorerOpen,
+      clearMoviePlatformFilter: autoSelectFirstGroup,
+      clearMovieGenreFilter: autoSelectFirstGroup,
+      clearMovieDecadeFilter: autoSelectFirstGroup,
+      movieOnlyFavorites: autoSelectFirstGroup ? false : state.movieOnlyFavorites,
+      movieSearchQuery: autoSelectFirstGroup ? '' : state.movieSearchQuery,
+      seriesExplorerOpen: autoSelectFirstGroup ? false : state.seriesExplorerOpen,
+      clearSeriesPlatformFilter: autoSelectFirstGroup,
+      clearSeriesGenreFilter: autoSelectFirstGroup,
+      clearSeriesDecadeFilter: autoSelectFirstGroup,
+      seriesOnlyFavorites: autoSelectFirstGroup ? false : state.seriesOnlyFavorites,
+      seriesSearchQuery: autoSelectFirstGroup ? '' : state.seriesSearchQuery,
+      movieGroups: movieGroups,
+      selectedMovieGroupKey: mGroupKey,
+      visibleMovies: visibleMovies,
+      seriesGroups: seriesGroups,
+      selectedSeriesGroupKey: sGroupKey,
+      visibleSeries: visibleSeries,
+      isLoadingData: false,
+    );
+
+    // Background auto-hydration for already-imported M3U playlists whose URLs embed Xtream credentials!
+    if (moviesCount == 0 && seriesCount == 0 && playlists.isNotEmpty) {
+      Future.microtask(() => _autoHydrateExistingPlaylistsVod(playlists, resolvedPlId));
+    }
+  }
+
+  Future<void> _autoHydrateExistingPlaylistsVod(
+    List<PlaylistSource> playlists,
+    int? activePlId,
+  ) async {
+    if (state.isHydratingVod) return;
+    final targets = activePlId != null
+        ? playlists.where((p) => p.id == activePlId).toList()
+        : playlists;
+    if (targets.isEmpty) return;
+
+    state = state.copyWith(isHydratingVod: true);
+    try {
+      var hydratedTotal = 0;
+      for (final pl in targets) {
+        hydratedTotal += await _repo.hydrateXtreamVodForExistingPlaylist(pl);
+      }
+      if (hydratedTotal > 0) {
+        final plId = state.activePlaylistId;
+        final (mCnt, sCnt) = await _repo.getVodCounts(playlistId: plId);
+        final results = await Future.wait([
+          _repo.getVodGroupSummaries(MediaContentType.movie, playlistId: plId),
+          _repo.getVodGroupSummaries(MediaContentType.series, playlistId: plId),
+          _repo.getVodHomeData(MediaContentType.movie, playlistId: plId),
+          _repo.getVodHomeData(MediaContentType.series, playlistId: plId),
+          _repo.queryUnifiedMovies(playlistId: plId, sortMode: state.movieSortMode),
+          _repo.queryUnifiedSeries(playlistId: plId, sortMode: state.seriesSortMode),
+        ]);
+        state = state.copyWith(
+          moviesTotalCount: mCnt,
+          seriesTotalCount: sCnt,
+          movieGroups: results[0] as List<ChannelGroupSummary>,
+          seriesGroups: results[1] as List<ChannelGroupSummary>,
+          movieHomeData: results[2] as VodHomeData,
+          seriesHomeData: results[3] as VodHomeData,
+          visibleMovies: results[4] as List<VodItem>,
+          visibleSeries: results[5] as List<SeriesSummary>,
+        );
+        showToast('Detectadas $mCnt películas y $sCnt series desde tu servidor');
+      }
+    } catch (_) {
+    } finally {
+      state = state.copyWith(isHydratingVod: false);
+    }
+  }
+
+  // ---- Top Section Switching (TV en directo | Películas | Series) ----
+
+  Future<void> setActiveSection(AppSection section) async {
+    if (state.activeSection == section && state.isGuideOpen) {
+      // Clicking active Movies or Series tab again returns to Cinematic Home if inside Explorer
+      if (section == AppSection.movies && state.movieExplorerOpen) {
+        closeMovieExplorer();
+      } else if (section == AppSection.series && state.seriesExplorerOpen) {
+        closeSeriesExplorer();
+      }
+      return;
+    }
+    await _persistActiveVodResume();
+    state = state.copyWith(
+      activeSection: section,
+      isGuideOpen: true,
+      isSearchOpen: false,
+    );
+    if (section == AppSection.movies) {
+      await _refreshMoviesList();
+    } else if (section == AppSection.series) {
+      await _refreshSeriesList();
+    }
+  }
+
+  Future<void> _refreshMoviesList() async {
+    final plId = state.activePlaylistId;
+    final home = await _repo.getVodHomeData(
+      MediaContentType.movie,
+      playlistId: plId,
+    );
+    final movies = await _repo.queryUnifiedMovies(
+      playlistId: plId,
+      platform: state.moviePlatformFilter,
+      genre: state.movieGenreFilter,
+      decadeId: state.movieDecadeFilter,
+      onlyFavorites: state.movieOnlyFavorites,
+      searchQuery: state.movieSearchQuery,
+      sortMode: state.movieSortMode,
+    );
+    state = state.copyWith(movieHomeData: home, visibleMovies: movies);
+  }
+
+  Future<void> _refreshSeriesList() async {
+    final plId = state.activePlaylistId;
+    final home = await _repo.getVodHomeData(
+      MediaContentType.series,
+      playlistId: plId,
+    );
+    final series = await _repo.queryUnifiedSeries(
+      playlistId: plId,
+      platform: state.seriesPlatformFilter,
+      genre: state.seriesGenreFilter,
+      decadeId: state.seriesDecadeFilter,
+      onlyFavorites: state.seriesOnlyFavorites,
+      searchQuery: state.seriesSearchQuery,
+      sortMode: state.seriesSortMode,
+    );
+    state = state.copyWith(seriesHomeData: home, visibleSeries: series);
+  }
+
+  Future<void> openMovieExplorer({
+    String? platform,
+    String? genre,
+    String? decadeId,
+    bool onlyFavorites = false,
+    String searchQuery = '',
+    VodSortMode? sortMode,
+  }) async {
+    final mode = sortMode ?? state.movieSortMode;
+    final movies = await _repo.queryUnifiedMovies(
+      playlistId: state.activePlaylistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: mode,
+    );
+    state = state.copyWith(
+      movieExplorerOpen: true,
+      moviePlatformFilter: platform,
+      clearMoviePlatformFilter: platform == null,
+      movieGenreFilter: genre,
+      clearMovieGenreFilter: genre == null,
+      movieDecadeFilter: decadeId,
+      clearMovieDecadeFilter: decadeId == null,
+      movieOnlyFavorites: onlyFavorites,
+      movieSearchQuery: searchQuery,
+      movieSortMode: mode,
+      visibleMovies: movies,
+    );
+  }
+
+  Future<void> updateMovieExplorerFilters({
+    String? platform,
+    bool clearPlatform = false,
+    String? genre,
+    bool clearGenre = false,
+    String? decadeId,
+    bool clearDecade = false,
+    bool? onlyFavorites,
+    String? searchQuery,
+    VodSortMode? sortMode,
+  }) async {
+    final nextPlatform = clearPlatform ? null : (platform ?? state.moviePlatformFilter);
+    final nextGenre = clearGenre ? null : (genre ?? state.movieGenreFilter);
+    final nextDecade = clearDecade ? null : (decadeId ?? state.movieDecadeFilter);
+    final nextFav = onlyFavorites ?? state.movieOnlyFavorites;
+    final nextQuery = searchQuery ?? state.movieSearchQuery;
+    final nextSort = sortMode ?? state.movieSortMode;
+
+    final movies = await _repo.queryUnifiedMovies(
+      playlistId: state.activePlaylistId,
+      platform: nextPlatform,
+      genre: nextGenre,
+      decadeId: nextDecade,
+      onlyFavorites: nextFav,
+      searchQuery: nextQuery,
+      sortMode: nextSort,
+    );
+    state = state.copyWith(
+      movieExplorerOpen: true,
+      moviePlatformFilter: nextPlatform,
+      clearMoviePlatformFilter: nextPlatform == null,
+      movieGenreFilter: nextGenre,
+      clearMovieGenreFilter: nextGenre == null,
+      movieDecadeFilter: nextDecade,
+      clearMovieDecadeFilter: nextDecade == null,
+      movieOnlyFavorites: nextFav,
+      movieSearchQuery: nextQuery,
+      movieSortMode: nextSort,
+      visibleMovies: movies,
+    );
+  }
+
+  void closeMovieExplorer() {
+    state = state.copyWith(movieExplorerOpen: false);
+  }
+
+  Future<void> openSeriesExplorer({
+    String? platform,
+    String? genre,
+    String? decadeId,
+    bool onlyFavorites = false,
+    String searchQuery = '',
+    VodSortMode? sortMode,
+  }) async {
+    final mode = sortMode ?? state.seriesSortMode;
+    final series = await _repo.queryUnifiedSeries(
+      playlistId: state.activePlaylistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: mode,
+    );
+    state = state.copyWith(
+      seriesExplorerOpen: true,
+      seriesPlatformFilter: platform,
+      clearSeriesPlatformFilter: platform == null,
+      seriesGenreFilter: genre,
+      clearSeriesGenreFilter: genre == null,
+      seriesDecadeFilter: decadeId,
+      clearSeriesDecadeFilter: decadeId == null,
+      seriesOnlyFavorites: onlyFavorites,
+      seriesSearchQuery: searchQuery,
+      seriesSortMode: mode,
+      visibleSeries: series,
+    );
+  }
+
+  Future<void> updateSeriesExplorerFilters({
+    String? platform,
+    bool clearPlatform = false,
+    String? genre,
+    bool clearGenre = false,
+    String? decadeId,
+    bool clearDecade = false,
+    bool? onlyFavorites,
+    String? searchQuery,
+    VodSortMode? sortMode,
+  }) async {
+    final nextPlatform = clearPlatform ? null : (platform ?? state.seriesPlatformFilter);
+    final nextGenre = clearGenre ? null : (genre ?? state.seriesGenreFilter);
+    final nextDecade = clearDecade ? null : (decadeId ?? state.seriesDecadeFilter);
+    final nextFav = onlyFavorites ?? state.seriesOnlyFavorites;
+    final nextQuery = searchQuery ?? state.seriesSearchQuery;
+    final nextSort = sortMode ?? state.seriesSortMode;
+
+    final series = await _repo.queryUnifiedSeries(
+      playlistId: state.activePlaylistId,
+      platform: nextPlatform,
+      genre: nextGenre,
+      decadeId: nextDecade,
+      onlyFavorites: nextFav,
+      searchQuery: nextQuery,
+      sortMode: nextSort,
+    );
+    state = state.copyWith(
+      seriesExplorerOpen: true,
+      seriesPlatformFilter: nextPlatform,
+      clearSeriesPlatformFilter: nextPlatform == null,
+      seriesGenreFilter: nextGenre,
+      clearSeriesGenreFilter: nextGenre == null,
+      seriesDecadeFilter: nextDecade,
+      clearSeriesDecadeFilter: nextDecade == null,
+      seriesOnlyFavorites: nextFav,
+      seriesSearchQuery: nextQuery,
+      seriesSortMode: nextSort,
+      visibleSeries: series,
+    );
+  }
+
+  void closeSeriesExplorer() {
+    state = state.copyWith(seriesExplorerOpen: false);
+  }
+
+  Future<void> selectMovieGroup(String groupKey) async {
+    final movies = await _repo.getMoviesForGroup(
+      groupKey,
+      state.movieSortMode,
+      playlistId: state.activePlaylistId,
+    );
+    state = state.copyWith(
+      selectedMovieGroupKey: groupKey,
+      visibleMovies: movies,
+    );
+  }
+
+  Future<void> setMovieSortMode(VodSortMode mode) async {
+    await updateMovieExplorerFilters(sortMode: mode);
+  }
+
+  Future<void> selectSeriesGroup(String groupKey) async {
+    final series = await _repo.getSeriesSummariesForGroup(
+      groupKey,
+      state.seriesSortMode,
+      playlistId: state.activePlaylistId,
+    );
+    state = state.copyWith(
+      selectedSeriesGroupKey: groupKey,
+      visibleSeries: series,
+    );
+  }
+
+  Future<void> setSeriesSortMode(VodSortMode mode) async {
+    await updateSeriesExplorerFilters(sortMode: mode);
+  }
+
+  Future<void> toggleVodFavorite(VodItem item) async {
+    await _repo.toggleVodFavorite(item);
+    final nextFav = !item.isFavorite;
+    final toggled = item.copyWith(isFavorite: nextFav);
+    final updated = state.visibleMovies.map((m) {
+      if (m.id == item.id) return toggled;
+      return m;
+    }).toList();
+    state = state.copyWith(
+      movieHomeData: state.movieHomeData.replaceMovie(toggled),
+      visibleMovies: state.movieOnlyFavorites
+          ? updated.where((m) => m.isFavorite).toList()
+          : updated,
+    );
+    showToast(
+      nextFav
+          ? 'Película añadida a favoritos'
+          : 'Película quitada de favoritos',
+    );
+  }
+
+  Future<void> toggleSeriesFavorite(SeriesSummary series) async {
+    await _repo.toggleSeriesFavorite(series);
+    final nextFav = !series.isFavorite;
+    final toggled = series.copyWith(isFavorite: nextFav);
+    final updated = state.visibleSeries.map((s) {
+      if (s.seriesName == series.seriesName) return toggled;
+      return s;
+    }).toList();
+    state = state.copyWith(
+      seriesHomeData: state.seriesHomeData.replaceSeries(toggled),
+      visibleSeries: state.seriesOnlyFavorites
+          ? updated.where((s) => s.isFavorite).toList()
+          : updated,
+    );
+    showToast(
+      nextFav ? 'Serie añadida a favoritos' : 'Serie quitada de favoritos',
+    );
+  }
+
+  /// Lazily fetches multi-source ratings (IMDb + Letterboxd + TMDB) + backdrop + plot.
+  Future<VodItem> enrichMovieIfNeeded(
+    VodItem item, {
+    bool fetchDetailPlot = false,
+  }) async {
+    if (item.id == null) return item;
+    if (item.metadataFetched &&
+        (!fetchDetailPlot || (item.plot != null && item.plot!.isNotEmpty))) {
+      return item;
+    }
+    if (!fetchDetailPlot && _enrichingMovieIds.contains(item.id)) return item;
+    _enrichingMovieIds.add(item.id!);
+    try {
+      final enriched = await _repo.enrichMovie(
+        item,
+        fetchDetailPlot: fetchDetailPlot,
+      );
+      final nextVisible = state.visibleMovies.any((m) => m.id == enriched.id)
+          ? state.visibleMovies
+              .map((m) => m.id == enriched.id ? enriched : m)
+              .toList()
+          : state.visibleMovies;
+      state = state.copyWith(
+        visibleMovies: nextVisible,
+        movieHomeData: state.movieHomeData.replaceMovie(enriched),
+      );
+      return enriched;
+    } finally {
+      _enrichingMovieIds.remove(item.id);
+    }
+  }
+
+  /// Lazily fetches multi-source IMDb + TMDB/TVMaze rating + poster + backdrop + synopsis.
+  Future<SeriesSummary> enrichSeriesIfNeeded(SeriesSummary series) async {
+    if (series.metadataFetched) return series;
+    if (_enrichingSeriesNames.contains(series.seriesName)) return series;
+    _enrichingSeriesNames.add(series.seriesName);
+    try {
+      final enriched = await _repo.enrichSeries(series);
+      final nextVisible =
+          state.visibleSeries.any((s) => s.seriesName == enriched.seriesName)
+              ? state.visibleSeries
+                  .map((s) => s.seriesName == enriched.seriesName ? enriched : s)
+                  .toList()
+              : state.visibleSeries;
+      state = state.copyWith(
+        visibleSeries: nextVisible,
+        seriesHomeData: state.seriesHomeData.replaceSeries(enriched),
+      );
+      return enriched;
+    } finally {
+      _enrichingSeriesNames.remove(series.seriesName);
+    }
+  }
+
+  // ---- VOD Playback (Movies & Series Episodes) ----
+
+  Future<void> playVod(
+    VodItem item, {
+    bool startFromBeginning = false,
+    List<VodItem>? seriesEpisodes,
+  }) async {
+    await _persistActiveVodResume();
+    _reconnectTimer?.cancel();
+    _lastAutoSignature = '';
+    _streamLoadEpoch++;
+
+    final shouldResume = !startFromBeginning && item.hasResume;
+    final resumeSec = shouldResume ? item.resumePositionSec : 0;
+    _pendingResumeVodId = shouldResume ? item.id : null;
+    _pendingResumeSec = resumeSec;
+
+    final episodes = seriesEpisodes ??
+        (item.contentType == MediaContentType.series && item.seriesName != null
+            ? await _repo.getEpisodesForSeries(item.seriesName!)
+            : const <VodItem>[]);
+
+    state = state.copyWith(
+      clearPlayingChannel: true,
+      playingVod: item,
+      playingSeriesEpisodes: episodes,
+      playbackPosition: Duration(seconds: resumeSec),
+      playbackDuration: Duration(seconds: item.durationSec),
+      isGuideOpen: false,
+      isSearchOpen: false,
+      isBuffering: true,
+      clearError: true,
+      streamMetrics: const StreamMetrics(),
+    );
+
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      final ua = (item.userAgent != null && item.userAgent!.isNotEmpty)
+          ? item.userAgent!
+          : AppConstants.defaultUserAgent;
+      try {
+        await platform.setProperty('user-agent', ua);
+        await platform.setProperty('referrer', item.referrer ?? '');
+        await platform.setProperty(
+          'start',
+          shouldResume ? '+$resumeSec' : 'none',
+        );
+        await platform.setProperty('sid', 'no');
+      } catch (_) {}
+    }
+
+    await _applySilentAutoQuality();
+
+    final httpHeaders = <String, String>{
+      'User-Agent': (item.userAgent != null && item.userAgent!.isNotEmpty)
+          ? item.userAgent!
+          : AppConstants.defaultUserAgent,
+      if (item.referrer != null && item.referrer!.isNotEmpty)
+        'Referer': item.referrer!,
+    };
+
+    await player.open(
+      Media(
+        item.streamUrl,
+        httpHeaders: httpHeaders,
+        start: shouldResume ? Duration(seconds: resumeSec) : null,
+      ),
+      play: true,
+    );
+
+    if (shouldResume) {
+      showToast(
+        'Reanudando desde ${_formatDuration(Duration(seconds: resumeSec))}',
+      );
+    }
+  }
+
+  Future<void> playNextEpisode() async {
+    final next = state.nextEpisode;
+    if (next == null) return;
+    await playVod(next, seriesEpisodes: state.playingSeriesEpisodes);
+  }
+
+  Future<void> seekRelative(Duration delta) async {
+    if (state.playingVod == null) return;
+    final dur = state.playbackDuration;
+    var target = state.playbackPosition + delta;
+    if (target < Duration.zero) target = Duration.zero;
+    if (dur > Duration.zero && target > dur) target = dur;
+    await player.seek(target);
+    state = state.copyWith(playbackPosition: target);
+    final sign = delta.isNegative ? '' : '+';
+    showToast('$sign${delta.inSeconds}s (${_formatDuration(target)})');
+    await _persistActiveVodResume();
+  }
+
+  Future<void> seekTo(Duration target) async {
+    if (state.playingVod == null) return;
+    await player.seek(target);
+    state = state.copyWith(playbackPosition: target);
+    await _persistActiveVodResume();
+  }
+
+  Future<void> setAudioTrack(AudioTrack track) async {
+    _userOverrodeAudioEpoch = _streamLoadEpoch;
+    await player.setAudioTrack(track);
+    showToast('Audio: ${track.title ?? track.language ?? track.id}');
+  }
+
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {
+    _userOverrodeSubEpoch = _streamLoadEpoch;
+    await player.setSubtitleTrack(track);
+    showToast(
+      track.id == 'no'
+          ? 'Subtítulos desactivados'
+          : 'Subtítulos: ${track.title ?? track.language ?? track.id}',
+    );
+  }
+
+  Future<void> _persistActiveVodResume({bool markCompleted = false}) async {
+    final vod = state.playingVod;
+    if (vod == null || vod.id == null) return;
+
+    final livePos = player.state.position.inSeconds;
+    final liveDur = player.state.duration.inSeconds;
+    final pos = livePos > 0 ? livePos : state.playbackPosition.inSeconds;
+    final dur = liveDur > 0
+        ? liveDur
+        : (state.playbackDuration.inSeconds > 0
+            ? state.playbackDuration.inSeconds
+            : vod.durationSec);
+
+    final isFinished =
+        markCompleted || (dur >= 60 && pos / dur >= 0.94);
+
+    if (!isFinished && pos < 10) return;
+
+    final savedPos = isFinished ? 0 : pos;
+    await _repo.saveVodResume(vod.id!, savedPos, dur);
+    final updated = vod.copyWith(
+      resumePositionSec: savedPos,
+      durationSec: dur,
+      lastWatchedMs: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    if (vod.contentType == MediaContentType.series) {
+      state = state.copyWith(
+        playingVod: updated,
+        playingSeriesEpisodes: state.playingSeriesEpisodes
+            .map((e) => e.id == updated.id ? updated : e)
+            .toList(),
+        seriesHomeData: state.seriesHomeData.upsertContinueWatching(updated),
+      );
+    } else {
+      state = state.copyWith(
+        playingVod: updated,
+        movieHomeData: state.movieHomeData
+            .replaceMovie(updated)
+            .upsertContinueWatching(updated),
+        visibleMovies: state.visibleMovies
+            .map((m) => m.id == updated.id ? updated : m)
+            .toList(),
+      );
+    }
+  }
+
+  Future<void> exitVodToCatalog() async {
+    final vod = state.playingVod;
+    await _persistActiveVodResume();
+    await player.pause();
+    state = state.copyWith(isGuideOpen: true);
+    if (vod?.contentType == MediaContentType.series ||
+        state.activeSection == AppSection.series) {
+      await _refreshSeriesList();
+    }
+    if (vod?.contentType == MediaContentType.movie ||
+        state.activeSection == AppSection.movies) {
+      await _refreshMoviesList();
+    }
+  }
+
+  // ---- Live TV Selection & Unified Keyboard Navigation ----
+
+  Future<void> selectGroup(
+    String groupKey, {
+    bool triggeredByKeyboard = false,
+  }) async {
+    final token = ++_selectGroupToken;
+
+    // Immediately reflect the newly selected category so rapid ↑/↓ navigation
+    // in the sidebar never lags or double-reads the old selectedGroupKey.
+    if (triggeredByKeyboard) {
+      state = state.copyWith(
+        selectedGroupKey: groupKey,
+        focusZone: GuideFocusZone.categories,
+        keyboardScrollNonce: state.keyboardScrollNonce + 1,
+      );
+    }
+
+    final raw = await _repo.getChannelsForGroup(
+      groupKey,
+      playlistId: state.activePlaylistId,
+    );
+    if (token != _selectGroupToken) return;
+
+    final channels = _applySort(raw, state.sortMode);
+    final first = channels.isNotEmpty ? channels.first : null;
+    final liveProg = first != null
+        ? AppDatabase.lookupLiveProgram(first, state.nowPlayingEpg)
+        : null;
+
+    state = state.copyWith(
+      selectedGroupKey: groupKey,
+      visibleChannels: channels,
+      highlightedChannel: first,
+      clearHighlightedChannel: first == null,
+      selectedProgram: liveProg,
+      clearSelectedProgram: liveProg == null,
+      focusZone: triggeredByKeyboard
+          ? GuideFocusZone.categories
+          : GuideFocusZone.channels,
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
+  }
+
+  void setFocusZone(GuideFocusZone zone) {
+    if (zone != GuideFocusZone.header) {
+      _lastLiveFocusZone = zone;
+    }
+    if (zone == GuideFocusZone.categories && state.isSidebarCollapsed) {
+      state = state.copyWith(
+        isSidebarCollapsed: false,
+        focusZone: zone,
+        keyboardScrollNonce: state.keyboardScrollNonce + 1,
+      );
+      return;
+    }
+    if (zone == GuideFocusZone.channels || zone == GuideFocusZone.epg) {
+      final ensured = _ensureHighlightedChannelInVisibleList();
+      final prog = ensured != null ? _bestProgramForChannelInView(ensured) : null;
+      state = state.copyWith(
+        focusZone: zone,
+        highlightedChannel: ensured,
+        clearHighlightedChannel: ensured == null,
+        selectedProgram: prog,
+        clearSelectedProgram: prog == null,
+        keyboardScrollNonce: state.keyboardScrollNonce + 1,
+      );
+      return;
+    }
+    state = state.copyWith(
+      focusZone: zone,
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
+  }
+
+  void enterHeaderFocus() {
+    if (state.focusZone != GuideFocusZone.header) {
+      _lastLiveFocusZone = state.focusZone;
+      state = state.copyWith(focusZone: GuideFocusZone.header);
+    }
+  }
+
+  void leaveHeaderFocus() {
+    if (state.focusZone == GuideFocusZone.header) {
+      final target = (_lastLiveFocusZone == GuideFocusZone.channels ||
+                  _lastLiveFocusZone == GuideFocusZone.epg) &&
+              state.visibleChannels.isEmpty
+          ? GuideFocusZone.categories
+          : _lastLiveFocusZone;
+      setFocusZone(target);
+    }
+  }
+
+  void cycleLiveFocusColumn() {
+    switch (state.focusZone) {
+      case GuideFocusZone.header:
+        setFocusZone(GuideFocusZone.categories);
+      case GuideFocusZone.categories:
+        if (state.visibleChannels.isNotEmpty) {
+          setFocusZone(GuideFocusZone.channels);
+        }
+      case GuideFocusZone.channels:
+        if (state.visibleChannels.isNotEmpty) {
+          setFocusZone(GuideFocusZone.epg);
+        } else {
+          setFocusZone(GuideFocusZone.categories);
+        }
+      case GuideFocusZone.epg:
+        setFocusZone(GuideFocusZone.categories);
+    }
+  }
+
+  Channel? _ensureHighlightedChannelInVisibleList() {
+    final list = state.visibleChannels;
+    if (list.isEmpty) return null;
+    final cur = state.highlightedChannel;
+    if (cur != null && list.any((c) => c.id == cur.id)) {
+      return cur;
+    }
+    final playing = state.playingChannel;
+    if (playing != null && list.any((c) => c.id == playing.id)) {
+      return playing;
+    }
+    return list.first;
+  }
+
+  Future<bool> navigateGuideVertical(int delta) async {
+    if (state.focusZone == GuideFocusZone.header) return false;
+    _lastKeyboardNavAt = DateTime.now();
+
+    if (state.focusZone == GuideFocusZone.categories) {
+      final groups = state.groups;
+      if (groups.isEmpty) return false;
+      final idx = groups.indexWhere((g) => g.key == state.selectedGroupKey);
+      if (delta < 0 && idx <= 0) return false;
+      final nextIdx =
+          idx < 0 ? 0 : (idx + delta).clamp(0, groups.length - 1);
+      if (nextIdx != idx) {
+        await selectGroup(groups[nextIdx].key, triggeredByKeyboard: true);
+        return true;
+      }
+      return false;
+    }
+
+    final list = state.visibleChannels;
+    if (list.isEmpty) return false;
+    final current = _ensureHighlightedChannelInVisibleList();
+    final idx =
+        current == null ? -1 : list.indexWhere((c) => c.id == current.id);
+    if (delta < 0 && idx <= 0) return false;
+    final nextIdx = idx < 0 ? 0 : (idx + delta).clamp(0, list.length - 1);
+    if (nextIdx == idx && state.highlightedChannel?.id == list[nextIdx].id) {
+      return false;
+    }
+    final target = list[nextIdx];
+
+    final prog = _bestProgramForChannelInView(target);
+    state = state.copyWith(
+      highlightedChannel: target,
+      selectedProgram: prog,
+      clearSelectedProgram: prog == null,
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
+    return true;
+  }
+
+  /// Returns `true` when pressing Left at the leftmost column (`categories`)
+  /// should step out into the Top Header Bar (`TV | Películas | Series`).
+  bool navigateGuideHorizontal(int delta) {
+    if (state.focusZone == GuideFocusZone.header) return false;
+    _lastKeyboardNavAt = DateTime.now();
+
+    // 1. CATEGORIES -> CHANNELS (right) or TOP HEADER BAR (left)
+    if (state.focusZone == GuideFocusZone.categories) {
+      if (delta > 0 && state.visibleChannels.isNotEmpty) {
+        setFocusZone(GuideFocusZone.channels);
+        return false;
+      }
+      if (delta < 0) {
+        return true;
+      }
+      return false;
+    }
+
+    // 2. CHANNELS -> CATEGORIES (left) or EPG (right)
+    if (state.focusZone == GuideFocusZone.channels) {
+      if (delta < 0) {
+        setFocusZone(GuideFocusZone.categories);
+        return false;
+      }
+      if (delta > 0) {
+        final ch = _ensureHighlightedChannelInVisibleList();
+        if (ch == null) return false;
+        final prog = _bestProgramForChannelInView(ch);
+        _lastLiveFocusZone = GuideFocusZone.epg;
+        state = state.copyWith(
+          focusZone: GuideFocusZone.epg,
+          highlightedChannel: ch,
+          selectedProgram: prog,
+          clearSelectedProgram: prog == null,
+          keyboardScrollNonce: state.keyboardScrollNonce + 1,
+        );
+      }
+      return false;
+    }
+
+    // 3. EPG -> navigate programs left/right, returning cleanly to CHANNELS at the start
+    final ch = _ensureHighlightedChannelInVisibleList();
+    if (ch == null) {
+      if (delta < 0) setFocusZone(GuideFocusZone.channels);
+      return false;
+    }
+
+    final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+    final allProgs = AppDatabase.lookupChannelPrograms(ch, state.epgWindowMap)
+        .where((p) => p.endUtcMs > nowMs - 3600000)
+        .toList();
+
+    if (allProgs.isEmpty) {
+      if (delta < 0) {
+        setFocusZone(GuideFocusZone.channels);
+      } else {
+        shiftTimelineHours(1);
+      }
+      return false;
+    }
+
+    final currProg = state.selectedProgram;
+    var curIdx = currProg == null
+        ? allProgs.indexWhere((p) => p.isLiveAt(DateTime.now()))
+        : allProgs.indexWhere((p) => p.id == currProg.id);
+    if (curIdx < 0) curIdx = 0;
+
+    final liveIdx = allProgs.indexWhere((p) => p.isLiveAt(DateTime.now()));
+    final baseIdx = liveIdx >= 0 ? liveIdx : 0;
+
+    if (delta < 0 && curIdx <= baseIdx) {
+      setFocusZone(GuideFocusZone.channels);
+      return false;
+    }
+
+    final nextIdx = (curIdx + delta).clamp(0, allProgs.length - 1);
+    if (delta > 0 && nextIdx == curIdx) {
+      shiftTimelineHours(1);
+      return false;
+    }
+    final nextProg = allProgs[nextIdx];
+
+    var nextStart = state.timelineStartLocal;
+    final winStartMs = nextStart.toUtc().millisecondsSinceEpoch;
+    final winEndMs = nextStart
+        .add(Duration(hours: state.timelineVisibleHours))
+        .toUtc()
+        .millisecondsSinceEpoch;
+
+    if (nextProg.startUtcMs >= winEndMs || nextProg.endUtcMs <= winStartMs) {
+      final pLocal = nextProg.startLocal;
+      nextStart = DateTime(pLocal.year, pLocal.month, pLocal.day, pLocal.hour);
+    }
+
+    state = state.copyWith(
+      selectedProgram: nextProg,
+      timelineStartLocal: nextStart,
+    );
+    return false;
+  }
+
+  Future<void> confirmGuideSelection() async {
+    if (state.focusZone == GuideFocusZone.categories) {
+      if (state.visibleChannels.isNotEmpty) {
+        setFocusZone(GuideFocusZone.channels);
+      }
+      return;
+    }
+
+    final ch = _ensureHighlightedChannelInVisibleList();
+    if (ch == null) return;
+    await activateChannelTwoStep(ch, program: state.selectedProgram);
+  }
+
+  EpgProgram? _bestProgramForChannelInView(Channel ch) {
+    final live = AppDatabase.lookupLiveProgram(ch, state.nowPlayingEpg);
+    if (live != null) return live;
+    final list = AppDatabase.lookupChannelPrograms(ch, state.epgWindowMap);
+    return list.isNotEmpty ? list.first : null;
+  }
+
+  void setSortMode(ChannelSortMode mode) {
+    final sorted = _applySort(state.visibleChannels, mode);
+    state = state.copyWith(sortMode: mode, visibleChannels: sorted);
+  }
+
+  void toggleSidebar() {
+    final nextCollapsed = !state.isSidebarCollapsed;
+    state = state.copyWith(
+      isSidebarCollapsed: nextCollapsed,
+      focusZone: nextCollapsed ? GuideFocusZone.channels : state.focusZone,
+    );
+  }
+
+  void setTimelineWindowHours(int hours) {
+    state = state.copyWith(timelineVisibleHours: hours);
+  }
+
+  void shiftTimelineHours(int deltaHours) {
+    final next = state.timelineStartLocal.add(Duration(hours: deltaHours));
+    final minBound = DateTime.now().subtract(const Duration(hours: 2));
+    final maxBound = DateTime.now().add(const Duration(hours: 24));
+    if (next.isBefore(minBound) || next.isAfter(maxBound)) return;
+    state = state.copyWith(timelineStartLocal: next);
+  }
+
+  void jumpTimelineToNow() {
+    final now = DateTime.now();
+    state = state.copyWith(
+      timelineStartLocal: DateTime(now.year, now.month, now.day, now.hour),
+    );
+  }
+
+  void inspectChannelAndProgram(
+    Channel channel, [
+    EpgProgram? program,
+    bool fromHover = false,
+  ]) {
+    if (fromHover &&
+        _lastKeyboardNavAt != null &&
+        DateTime.now().difference(_lastKeyboardNavAt!) <
+            const Duration(milliseconds: 500)) {
+      return;
+    }
+    final resolvedProg =
+        program ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
+    state = state.copyWith(
+      highlightedChannel: channel,
+      selectedProgram: resolvedProg,
+      clearSelectedProgram: resolvedProg == null,
+      focusZone: GuideFocusZone.channels,
+    );
+  }
+
+  Future<void> activateChannelTwoStep(
+    Channel channel, {
+    EpgProgram? program,
+  }) async {
+    if (state.playingChannel?.id == channel.id && state.isGuideOpen) {
+      state = state.copyWith(isGuideOpen: false, isSearchOpen: false);
+      return;
+    }
+    await playChannel(channel, keepGuideOpen: true, selectedProgram: program);
+  }
+
+  Future<void> playChannel(
+    Channel channel, {
+    bool keepGuideOpen = false,
+    EpgProgram? selectedProgram,
+  }) async {
+    await _persistActiveVodResume();
+    _reconnectTimer?.cancel();
+    _reconnectAttempts = 0;
+    _lastAutoSignature = '';
+    _streamLoadEpoch++;
+    _pendingResumeVodId = null;
+    _pendingResumeSec = 0;
+
+    final prog =
+        selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
+
+    state = state.copyWith(
+      activeSection: AppSection.live,
+      clearPlayingVod: true,
+      playingSeriesEpisodes: const [],
+      playingChannel: channel,
+      highlightedChannel: channel,
+      selectedProgram: prog,
+      clearSelectedProgram: prog == null,
+      isGuideOpen: keepGuideOpen ? state.isGuideOpen : false,
+      isSearchOpen: false,
+      isBuffering: true,
+      clearError: true,
+      streamMetrics: const StreamMetrics(),
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
+
+    await _repo.markWatched(channel);
+
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      final ua = (channel.userAgent != null && channel.userAgent!.isNotEmpty)
+          ? channel.userAgent!
+          : AppConstants.defaultUserAgent;
+      try {
+        await platform.setProperty('user-agent', ua);
+        await platform.setProperty('referrer', channel.referrer ?? '');
+        await platform.setProperty('start', 'none');
+        await platform.setProperty('sid', 'no');
+      } catch (_) {}
+    }
+
+    await _applySilentAutoQuality();
+
+    final httpHeaders = <String, String>{
+      'User-Agent': (channel.userAgent != null && channel.userAgent!.isNotEmpty)
+          ? channel.userAgent!
+          : AppConstants.defaultUserAgent,
+      if (channel.referrer != null && channel.referrer!.isNotEmpty)
+        'Referer': channel.referrer!,
+    };
+
+    await player.open(
+      Media(channel.streamUrl, httpHeaders: httpHeaders),
+      play: true,
+    );
+
+    final groups = await _repo.getGroupSummaries(
+      includeHidden: state.showHiddenGroups,
+      playlistId: state.activePlaylistId,
+    );
+    state = state.copyWith(groups: groups);
+  }
+
+  Future<void> zapRelative(int delta) async {
+    final list = state.visibleChannels;
+    if (list.isEmpty) return;
+    final current = state.playingChannel;
+    if (current == null) {
+      await playChannel(list.first, keepGuideOpen: state.isGuideOpen);
+      return;
+    }
+    final idx = list.indexWhere((c) => c.id == current.id);
+    final nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
+    await playChannel(list[nextIdx], keepGuideOpen: state.isGuideOpen);
+  }
+
+  Future<void> toggleFavorite(Channel channel) async {
+    await _repo.toggleFavorite(channel);
+    final nextFav = !channel.isFavorite;
+    final updated = state.visibleChannels.map((c) {
+      if (c.id == channel.id) return c.copyWith(isFavorite: nextFav);
+      return c;
+    }).toList();
+
+    final groups = await _repo.getGroupSummaries(
+      includeHidden: state.showHiddenGroups,
+      playlistId: state.activePlaylistId,
+    );
+
+    Channel? hi = state.highlightedChannel;
+    if (hi?.id == channel.id) hi = hi!.copyWith(isFavorite: nextFav);
+    Channel? pl = state.playingChannel;
+    if (pl?.id == channel.id) pl = pl!.copyWith(isFavorite: nextFav);
+
+    state = state.copyWith(
+      visibleChannels: state.selectedGroupKey == AppConstants.groupFavorites
+          ? updated.where((c) => c.isFavorite).toList()
+          : _applySort(updated, state.sortMode),
+      groups: groups,
+      highlightedChannel: hi,
+      playingChannel: pl,
+    );
+    showToast(
+      nextFav
+          ? 'Añadido a favoritos: ${channel.name}'
+          : 'Quitado de favoritos: ${channel.name}',
+    );
+  }
+
+  Future<void> toggleFavoriteActive() async {
+    if (state.playingVod != null && !state.isGuideOpen) {
+      await toggleVodFavorite(state.playingVod!);
+      return;
+    }
+    final target = state.isGuideOpen
+        ? (state.highlightedChannel ?? state.playingChannel)
+        : state.playingChannel;
+    if (target != null) {
+      await toggleFavorite(target);
+    }
+  }
+
+  Future<void> clearRecents() async {
+    await _repo.clearRecents();
+    await reloadLibrary();
+    showToast('Historial reciente borrado');
+  }
+
+  Future<void> toggleGroupHidden(String groupName) async {
+    await _repo.toggleGroupHidden(groupName);
+    await reloadLibrary();
+  }
+
+  void toggleShowHiddenGroups() {
+    state = state.copyWith(showHiddenGroups: !state.showHiddenGroups);
+    reloadLibrary();
+  }
+
+  Future<void> toggleGuide([bool? open]) async {
+    final next = open ?? !state.isGuideOpen;
+    if (!next && !state.hasActivePlayback) return;
+    if (next && state.playingVod != null) {
+      await exitVodToCatalog();
+      return;
+    }
+    state = state.copyWith(
+      isGuideOpen: next,
+      isSearchOpen: next ? false : state.isSearchOpen,
+      focusZone: next ? GuideFocusZone.channels : state.focusZone,
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
+  }
+
+  void toggleSearch([bool? open]) {
+    state = state.copyWith(isSearchOpen: open ?? !state.isSearchOpen);
+  }
+
+  Future<void> refreshAllEpg() async {
+    if (state.isSyncingEpg) return;
+    final epgUrls = state.playlists
+        .map((p) => p.epgUrl)
+        .whereType<String>()
+        .where((u) => u.isNotEmpty)
+        .toSet();
+    if (epgUrls.isEmpty) {
+      showToast('No hay ninguna URL XMLTV configurada en tus listas');
+      return;
+    }
+
+    state = state.copyWith(isSyncingEpg: true);
+    showToast('Actualizando guía EPG en segundo plano...');
+    try {
+      var total = 0;
+      for (final u in epgUrls) {
+        total += await _repo.syncEpgUrl(u);
+      }
+      await _refreshEpgMapsFromDb();
+      showToast('Guía EPG actualizada ($total programas)');
+    } catch (_) {
+      showToast('Error al actualizar la EPG');
+    } finally {
+      state = state.copyWith(isSyncingEpg: false);
+    }
+  }
+
+  Future<void> setBackgroundQualityMode(VideoQualityPreset preset) async {
+    _lastAutoSignature = '';
+    state = state.copyWith(
+      activeQualityProfile: VideoQualityProfile.fromPreset(preset),
+    );
+    await _applySilentAutoQuality();
+    showToast('Mejora de imagen: ${preset.label}');
+  }
+
+  Future<void> setAndroidDirectSurfaceMode(bool enabled) async {
+    PlatformCapabilities.androidDirectSurfaceMode = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(
+      PlatformCapabilities.androidDirectSurfacePrefKey,
+      enabled,
+    );
+    showToast(
+      enabled
+          ? 'Modo Ultra Fluido (MediaCodec Directo) guardado — reinicia la app para aplicar'
+          : 'Modo Hardware Compatible guardado — reinicia la app para aplicar',
+    );
+  }
+
+  Future<void> togglePlayPause() async {
+    if (!state.hasActivePlayback) return;
+    await player.playOrPause();
+    showToast(state.isPlaying ? 'Pausado' : 'Reproduciendo');
+  }
+
+  Future<void> toggleMute() async {
+    final next = !state.isMuted;
+    await player.setVolume(next ? 0 : state.volume);
+    state = state.copyWith(isMuted: next);
+    showToast(next ? 'Silenciado' : 'Volumen ${state.volume.round()}%');
+  }
+
+  Future<void> adjustVolume(double delta) async {
+    final base = state.isMuted ? 0.0 : state.volume;
+    final next = (base + delta).clamp(0.0, 100.0);
+    await player.setVolume(next);
+    state = state.copyWith(volume: next, isMuted: next <= 0.1);
+    showToast(next <= 0.1 ? 'Silenciado' : 'Volumen ${next.round()}%');
+  }
+
+  Future<void> _applySilentAutoQuality() async {
+    final report = await _qualityEngine.applyProfile(
+      player,
+      state.activeQualityProfile,
+      state.streamMetrics,
+    );
+    _activeShaders = report.activeShaderNames;
+    _autoDecisionSummary = report.autoDecisionSummary;
+    state = state.copyWith(
+      streamMetrics: state.streamMetrics.copyWith(
+        activeShaderNames: _activeShaders,
+        autoDecisionSummary: _autoDecisionSummary,
+      ),
+    );
+  }
+
+  Future<void> _pollMetricsAndAutoAdapt() async {
+    if (!state.hasActivePlayback) return;
+    final metrics = await _qualityEngine.pollStreamMetrics(
+      player,
+      activeShaderNames: _activeShaders,
+      autoDecisionSummary: _autoDecisionSummary,
+    );
+    state = state.copyWith(streamMetrics: metrics);
+
+    if (PlatformCapabilities.isDesktop &&
+        state.activeQualityProfile.preset == VideoQualityPreset.auto &&
+        metrics.hasVideo) {
+      final signature =
+          '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}_${metrics.isLowBitrate}_${metrics.fps >= 48}';
+      if (signature != _lastAutoSignature) {
+        _lastAutoSignature = signature;
+        await _applySilentAutoQuality();
+      }
+    }
+  }
+
+  void _scheduleAutoReconnect() {
+    final channel = state.playingChannel;
+    if (channel == null || _reconnectAttempts >= 4) return;
+    _reconnectTimer?.cancel();
+    _reconnectAttempts++;
+    final delaySec = _reconnectAttempts * 2;
+    showToast('Reconectando señal en ${delaySec}s...');
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () {
+      if (state.playingChannel?.id == channel.id) {
+        playChannel(channel, keepGuideOpen: state.isGuideOpen);
+      }
+    });
+  }
+
+  void showToast(String message) {
+    _toastTimer?.cancel();
+    state = state.copyWith(statusToast: message);
+    _toastTimer = Timer(const Duration(seconds: 2, milliseconds: 500), () {
+      state = state.copyWith(clearToast: true);
+    });
+  }
+
+  static String _formatDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  void _disposeResources() {
+    _metricsTimer?.cancel();
+    _epgRefreshTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _resumeSaveTimer?.cancel();
+    _toastTimer?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    player.dispose();
+  }
+}

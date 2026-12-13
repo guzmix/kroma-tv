@@ -1,0 +1,339 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kroma_tv/core/theme/app_theme.dart';
+import 'package:kroma_tv/core/widgets/tv_focusable.dart';
+import 'package:material_ui/material_ui.dart';
+
+void main() {
+  testWidgets('TvTextField lets arrows pass freely without trapping focus', (
+    tester,
+  ) async {
+    final c1 = TextEditingController(text: 'Mi Lista IPTV');
+    final c2 = TextEditingController();
+    var submitted = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TvTextField(
+                  controller: c1,
+                  labelText: 'Nombre',
+                  autofocus: true,
+                ),
+                const SizedBox(height: 12),
+                TvTextField(
+                  controller: c2,
+                  labelText: 'URL',
+                ),
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () => submitted = true,
+                  child: const Text('Importar'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Initially focused on 'Nombre' in navigation mode (NOT editing -> EditableText not mounted)
+    expect(find.byType(EditableText), findsNothing);
+
+    // Arrow down moves straight to 'URL' without getting trapped!
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+
+    // Press Enter on 'URL' -> enters edit mode, EditableText appears!
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.byType(EditableText), findsOneWidget);
+
+    // Type URL while editing
+    await tester.enterText(find.byType(EditableText), 'https://tv.test/a.m3u');
+    expect(c2.text, 'https://tv.test/a.m3u');
+
+    // Arrow down exits edit mode and lands on 'Importar' button!
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(find.byType(EditableText), findsNothing);
+
+    // Press Enter activates 'Importar'
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(submitted, isTrue);
+
+    c1.dispose();
+    c2.dispose();
+  });
+
+  testWidgets(
+    'Header bar without FocusScope lets arrowDown enter shelves and arrowRight move across cards',
+    (tester) async {
+      final headerNode = FocusNode(debugLabel: 'Header');
+      final tab1 = FocusNode(debugLabel: 'LiveTab');
+      final tab2 = FocusNode(debugLabel: 'MoviesTab');
+      final card1 = FocusNode(debugLabel: 'Card1');
+      final card2 = FocusNode(debugLabel: 'Card2');
+      final cardRow2 = FocusNode(debugLabel: 'CardRow2');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                Focus(
+                  focusNode: headerNode,
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  child: FocusTraversalGroup(
+                    child: SizedBox(
+                      height: 54,
+                      child: Row(
+                        children: [
+                          TvFocusable(
+                            focusNode: tab1,
+                            autofocus: true,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 120,
+                              height: 36,
+                              child: Text('TV'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          TvFocusable(
+                            focusNode: tab2,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 120,
+                              height: 36,
+                              child: Text('Películas'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    children: [
+                      Row(
+                        children: [
+                          TvFocusable(
+                            focusNode: card1,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 150,
+                              height: 180,
+                              child: Text('Movie 1'),
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          TvFocusable(
+                            focusNode: card2,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 150,
+                              height: 180,
+                              child: Text('Movie 2'),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          TvFocusable(
+                            focusNode: cardRow2,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 150,
+                              height: 180,
+                              child: Text('Movie Row 2'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(headerNode.hasFocus, isTrue);
+      expect(tab1.hasFocus, isTrue);
+
+      // Right moves across header tabs
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(tab2.hasFocus, isTrue);
+
+      // Down escapes header into VOD cards!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(headerNode.hasFocus, isFalse);
+      expect(card1.hasFocus || card2.hasFocus, isTrue);
+
+      // Move right from card1 -> card2
+      card1.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(card2.hasFocus, isTrue);
+
+      // Move down to row 2
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(cardRow2.hasFocus, isTrue);
+
+      // Move up -> row 1 -> header!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(card1.hasFocus || card2.hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(headerNode.hasFocus, isTrue);
+
+      headerNode.dispose();
+      tab1.dispose();
+      tab2.dispose();
+      card1.dispose();
+      card2.dispose();
+      cardRow2.dispose();
+    },
+  );
+
+  testWidgets(
+    'Live TV Focus.onKeyEvent consumes arrowUp and NEVER lets focus jump to TopHeaderBar',
+    (tester) async {
+      final headerNode = FocusNode(debugLabel: 'Header');
+      final tvTab = FocusNode(debugLabel: 'TvTab');
+      final moviesTab = FocusNode(debugLabel: 'MoviesTab');
+      final seriesTab = FocusNode(debugLabel: 'SeriesTab');
+      final liveGuideNode = FocusNode(debugLabel: 'LiveGuide');
+      var selectedIdx = 6;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                Focus(
+                  focusNode: headerNode,
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  child: FocusTraversalGroup(
+                    child: SizedBox(
+                      height: 54,
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          TvFocusable(
+                            focusNode: tvTab,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 110,
+                              height: 36,
+                              child: Text('TV'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TvFocusable(
+                            focusNode: moviesTab,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 110,
+                              height: 36,
+                              child: Text('Películas'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          TvFocusable(
+                            focusNode: seriesTab,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 110,
+                              height: 36,
+                              child: Text('Series'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Focus(
+                    focusNode: liveGuideNode,
+                    autofocus: true,
+                    onKeyEvent: (_, event) {
+                      if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                        return KeyEventResult.ignored;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                        if (selectedIdx > 0) selectedIdx--;
+                        return KeyEventResult.handled;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                        selectedIdx++;
+                        return KeyEventResult.handled;
+                      }
+                      if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                        tvTab.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      return KeyEventResult.ignored;
+                    },
+                    child: const ColoredBox(color: AppColors.bgVoid),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(liveGuideNode.hasFocus, isTrue);
+      expect(headerNode.hasFocus, isFalse);
+
+      // Press arrowUp 10 times straight — must decrement to 0 and NEVER jump to Series/Películas/TV!
+      for (var i = 0; i < 10; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(liveGuideNode.hasFocus, isTrue);
+        expect(headerNode.hasFocus, isFalse);
+        expect(seriesTab.hasFocus, isFalse);
+      }
+      expect(selectedIdx, 0);
+
+      // Press arrowLeft -> intentionally moves focus up to TopHeaderBar
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pumpAndSettle();
+      expect(headerNode.hasFocus, isTrue);
+      expect(tvTab.hasFocus, isTrue);
+
+      headerNode.dispose();
+      tvTab.dispose();
+      moviesTab.dispose();
+      seriesTab.dispose();
+      liveGuideNode.dispose();
+    },
+  );
+}
