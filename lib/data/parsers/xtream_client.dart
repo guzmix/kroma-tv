@@ -37,6 +37,8 @@ class XtreamFetchResult {
 class XtreamVodDetail {
   final String? plot;
   final String? genres;
+  final String? castNames;
+  final String? director;
   final String? runtime;
   final String? backdropUrl;
   final String? posterUrl;
@@ -46,6 +48,8 @@ class XtreamVodDetail {
   const XtreamVodDetail({
     this.plot,
     this.genres,
+    this.castNames,
+    this.director,
     this.runtime,
     this.backdropUrl,
     this.posterUrl,
@@ -400,6 +404,8 @@ class XtreamClient {
             final cover = raw['cover']?.toString();
             final plot = raw['plot']?.toString();
             final genre = raw['genre']?.toString();
+            final rawCast = raw['cast']?.toString();
+            final rawDirector = raw['director']?.toString();
             final releaseDate = raw['releaseDate']?.toString();
             final year = (releaseDate != null && releaseDate.length >= 4)
                 ? int.tryParse(releaseDate.substring(0, 4))
@@ -454,6 +460,12 @@ class XtreamClient {
                 rankScore: rankScore,
                 plot: (plot != null && plot.trim().isNotEmpty) ? plot.trim() : null,
                 genres: (genre != null && genre.trim().isNotEmpty) ? genre.trim() : null,
+                castNames: (rawCast != null && rawCast.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawCast.trim())
+                    : null,
+                director: (rawDirector != null && rawDirector.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawDirector.trim())
+                    : null,
                 seriesName: clean,
                 xtreamSeriesId: seriesId,
                 seasonNumber: 1,
@@ -617,9 +629,19 @@ class XtreamClient {
           ? (RegExp(r'^\d+$').hasMatch(runRaw.trim()) ? '${runRaw.trim()} min' : runRaw.trim())
           : null;
 
+      final rawCast =
+          info['cast']?.toString() ?? info['actors']?.toString();
+      final rawDirector = info['director']?.toString();
+
       return XtreamVodDetail(
         plot: info['plot']?.toString() ?? info['description']?.toString(),
         genres: info['genre']?.toString(),
+        castNames: (rawCast != null && rawCast.trim().isNotEmpty)
+            ? VodTaxonomy.repairMojibake(rawCast.trim())
+            : null,
+        director: (rawDirector != null && rawDirector.trim().isNotEmpty)
+            ? VodTaxonomy.repairMojibake(rawDirector.trim())
+            : null,
         runtime: runtime,
         backdropUrl: backdrop,
         posterUrl: info['cover_big']?.toString() ?? info['movie_image']?.toString(),

@@ -116,11 +116,19 @@ class IptvRepository {
   }) =>
       _db.getVodHomeData(type, playlistId: playlistId);
 
+  Future<({List<PersonShelfCard> directors, List<PersonShelfCard> actors})>
+      queryPeopleShelves(
+    MediaContentType type, {
+    int? playlistId,
+  }) =>
+          _db.queryPeopleShelves(type, playlistId: playlistId);
+
   Future<List<VodItem>> queryUnifiedMovies({
     int? playlistId,
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
@@ -131,6 +139,7 @@ class IptvRepository {
         platform: platform,
         genre: genre,
         decadeId: decadeId,
+        person: person,
         onlyFavorites: onlyFavorites,
         searchQuery: searchQuery,
         sortMode: sortMode,
@@ -142,6 +151,7 @@ class IptvRepository {
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
@@ -152,6 +162,7 @@ class IptvRepository {
         platform: platform,
         genre: genre,
         decadeId: decadeId,
+        person: person,
         onlyFavorites: onlyFavorites,
         searchQuery: searchQuery,
         sortMode: sortMode,
@@ -266,8 +277,9 @@ class IptvRepository {
   /// computing a Bayesian popularity-weighted rank score and caching permanently in SQLite.
   Future<VodItem> enrichMovie(VodItem item, {bool fetchDetailPlot = false}) async {
     if (item.id == null) return item;
-    if (item.metadataFetched &&
-        (!fetchDetailPlot || (item.plot != null && item.plot!.isNotEmpty))) {
+    final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
+    final missingPlot = item.plot == null || item.plot!.trim().isEmpty;
+    if (item.metadataFetched && (!fetchDetailPlot || (!missingPlot && !missingCast))) {
       return item;
     }
 
@@ -313,6 +325,17 @@ class IptvRepository {
     final bestGenres = (xtDetail?.genres != null && xtDetail!.genres!.isNotEmpty)
         ? xtDetail.genres
         : (meta?.genres ?? item.genres);
+    final xtCast = xtDetail?.castNames;
+    final metaCast = meta?.castNames;
+    final bestCast = (xtCast != null &&
+            xtCast.trim().isNotEmpty &&
+            (metaCast == null || xtCast.length >= metaCast.length))
+        ? xtCast
+        : (metaCast ?? item.castNames);
+    final bestDirector = (xtDetail?.director != null &&
+            xtDetail!.director!.trim().isNotEmpty)
+        ? xtDetail.director
+        : (meta?.director ?? item.director);
     final bestRuntime = xtDetail?.runtime ?? meta?.runtime ?? item.runtime;
     final bestBackdrop =
         xtDetail?.backdropUrl ?? meta?.backdropUrl ?? item.backdropUrl;
@@ -353,6 +376,8 @@ class IptvRepository {
       plot: bestPlot,
       genres: bestGenres,
       canonicalGenre: canonicalGenre,
+      castNames: bestCast,
+      director: bestDirector,
       runtime: bestRuntime,
       imdbId: meta?.imdbId,
     );
@@ -371,15 +396,24 @@ class IptvRepository {
       plot: bestPlot,
       genres: bestGenres,
       canonicalGenre: canonicalGenre,
+      castNames: bestCast,
+      director: bestDirector,
       runtime: bestRuntime,
       imdbId: meta?.imdbId ?? item.imdbId,
       metadataFetched: true,
     );
   }
 
-  /// Lazily enriches a Series with multi-source IMDb + TMDB/TVMaze rating, backdrop & synopsis.
-  Future<SeriesSummary> enrichSeries(SeriesSummary series) async {
-    if (series.metadataFetched) return series;
+  /// Lazily enriches a Series with multi-source IMDb + TMDB/TVMaze rating, backdrop, synopsis & cast.
+  Future<SeriesSummary> enrichSeries(
+    SeriesSummary series, {
+    bool fetchCastIfMissing = false,
+  }) async {
+    final missingCast =
+        series.castNames == null || series.castNames!.trim().isEmpty;
+    if (series.metadataFetched && (!fetchCastIfMissing || !missingCast)) {
+      return series;
+    }
     final tmdbScore = series.tmdbRating ?? series.rating;
     final meta = await MediaMetadataService.instance.fetchMetadata(
       type: MediaContentType.series,
@@ -407,6 +441,14 @@ class IptvRepository {
     final bestGenres = (series.genres != null && series.genres!.isNotEmpty)
         ? series.genres
         : (meta?.genres ?? series.genres);
+    final bestCast = (series.castNames != null &&
+            series.castNames!.trim().isNotEmpty)
+        ? series.castNames
+        : meta?.castNames;
+    final bestDirector = (series.director != null &&
+            series.director!.trim().isNotEmpty)
+        ? series.director
+        : meta?.director;
     final bestYear = series.year ?? meta?.year;
     final canonicalGenre = series.canonicalGenre != 'Otros'
         ? series.canonicalGenre
@@ -437,6 +479,8 @@ class IptvRepository {
       plot: bestPlot,
       genres: bestGenres,
       canonicalGenre: canonicalGenre,
+      castNames: bestCast,
+      director: bestDirector,
       imdbId: meta?.imdbId,
     );
 
@@ -451,6 +495,8 @@ class IptvRepository {
       year: bestYear,
       plot: bestPlot,
       genres: bestGenres,
+      castNames: bestCast,
+      director: bestDirector,
       imdbId: meta?.imdbId ?? series.imdbId,
       metadataFetched: true,
     );

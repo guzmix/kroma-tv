@@ -39,223 +39,236 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
 
     return Container(
       height: widget.height,
-      padding: const EdgeInsets.fromLTRB(20, 14, 24, 14),
+      padding: const EdgeInsets.fromLTRB(20, 12, 24, 12),
       color: AppColors.canvas,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // LEFT: Borderless Live Video Preview (44%)
-          Expanded(
-            flex: 44,
-            child: MouseRegion(
-              onEnter: (_) => setState(() => _hoveringPlayer = true),
-              onExit: (_) => setState(() => _hoveringPlayer = false),
-              child: GestureDetector(
-                onDoubleTap: () {
-                  if (state.playingChannel != null) {
-                    widget.onEnterMonitorFullscreen();
-                  }
-                },
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    color: state.playingChannel != null
-                        ? Colors.black
-                        : AppColors.surface,
-                    child: state.playingChannel == null
-                        ? const Center(
-                            child: Padding(
-                              padding: EdgeInsets.all(20),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    'Sin reproducción activa',
-                                    style: TextStyle(
-                                      fontSize: 14.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: AppColors.ink,
-                                    ),
-                                  ),
-                                  SizedBox(height: 5),
-                                  Text(
-                                    'Elige un canal en la guía inferior para comenzar.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: AppColors.inkMuted,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          )
-                        : Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Video(
-                                controller: ctrl.videoController,
-                                controls: NoVideoControls,
-                                fill: Colors.black,
-                              ),
-                              if (state.isBuffering)
-                                const Center(
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                              AnimatedOpacity(
-                                opacity: _hoveringPlayer ? 1.0 : 0.0,
-                                duration: const Duration(milliseconds: 150),
-                                child: Align(
-                                  alignment: Alignment.bottomCenter,
-                                  child: Container(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      18,
-                                      8,
-                                      6,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          Colors.transparent,
-                                          Colors.black.withValues(alpha: 0.84),
-                                        ],
-                                      ),
-                                    ),
-                                    child: Row(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Exact 16:9 mini-player width from available height (no black pillarbox bars),
+          // capped at 55% of hero width so the synopsis always stays roomy.
+          final idealW = constraints.maxHeight * (16 / 9);
+          final maxW = constraints.maxWidth * 0.55;
+          final playerW = idealW > maxW ? maxW : idealW;
+          final playerH = playerW * 9 / 16;
+
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // LEFT: Exact 16:9 Borderless Live Video Preview
+              Align(
+                alignment: Alignment.centerLeft,
+                child: SizedBox(
+                  width: playerW,
+                  height: playerH,
+                  child: MouseRegion(
+                    onEnter: (_) => setState(() => _hoveringPlayer = true),
+                    onExit: (_) => setState(() => _hoveringPlayer = false),
+                    child: GestureDetector(
+                      onDoubleTap: () {
+                        if (state.playingChannel != null) {
+                          widget.onEnterMonitorFullscreen();
+                        }
+                      },
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Container(
+                          color: state.playingChannel != null
+                              ? Colors.black
+                              : AppColors.surface,
+                          child: state.playingChannel == null
+                              ? const Center(
+                                  child: Padding(
+                                    padding: EdgeInsets.all(20),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Expanded(
-                                          child: Row(
-                                            children: [
-                                              Flexible(
-                                                child: Text(
-                                                  state.playingChannel!.name,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: const TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: AppColors.ink,
-                                                  ),
-                                                ),
-                                              ),
-                                              if (state.streamMetrics
-                                                  .resolutionBadge
-                                                  .isNotEmpty) ...[
-                                                const SizedBox(width: 10),
-                                                Text(
-                                                  state.streamMetrics
-                                                      .resolutionBadge,
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    fontWeight: FontWeight.w600,
-                                                    color:
-                                                        AppColors.signalAmber,
-                                                  ),
-                                                ),
-                                              ],
-                                              if (state.streamMetrics.fpsBadge
-                                                  .isNotEmpty) ...[
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  state.streamMetrics.fpsBadge,
-                                                  style: const TextStyle(
-                                                    fontSize: 11,
-                                                    color:
-                                                        AppColors.inkSecondary,
-                                                  ),
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                        IconButton(
-                                          tooltip: state.isMuted
-                                              ? 'Activar sonido'
-                                              : 'Silenciar',
-                                          icon: Icon(
-                                            state.isMuted
-                                                ? Icons.volume_off_rounded
-                                                : Icons.volume_up_rounded,
-                                            size: 18,
+                                        Text(
+                                          'Sin reproducción activa',
+                                          style: TextStyle(
+                                            fontSize: 14.5,
+                                            fontWeight: FontWeight.w600,
                                             color: AppColors.ink,
                                           ),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: ctrl.toggleMute,
                                         ),
-                                        IconButton(
-                                          tooltip: 'Solo vídeo (G)',
-                                          icon: const Icon(
-                                            Icons.fit_screen_rounded,
-                                            size: 18,
-                                            color: AppColors.ink,
+                                        SizedBox(height: 5),
+                                        Text(
+                                          'Elige un canal en la guía inferior para comenzar.',
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            color: AppColors.inkMuted,
                                           ),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () =>
-                                              ctrl.toggleGuide(false),
-                                        ),
-                                        IconButton(
-                                          tooltip: 'Pantalla completa (F11)',
-                                          icon: const Icon(
-                                            Icons.fullscreen_rounded,
-                                            size: 20,
-                                            color: AppColors.ink,
-                                          ),
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed:
-                                              widget.onEnterMonitorFullscreen,
                                         ),
                                       ],
                                     ),
                                   ),
+                                )
+                              : Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    Video(
+                                      controller: ctrl.videoController,
+                                      controls: NoVideoControls,
+                                      fill: Colors.black,
+                                      fit: BoxFit.cover,
+                                    ),
+                                    if (state.isBuffering)
+                                      const Center(
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: AppColors.ink,
+                                        ),
+                                      ),
+                                    AnimatedOpacity(
+                                      opacity: _hoveringPlayer ? 1.0 : 0.0,
+                                      duration:
+                                          const Duration(milliseconds: 150),
+                                      child: Align(
+                                        alignment: Alignment.bottomCenter,
+                                        child: Container(
+                                          padding: const EdgeInsets.fromLTRB(
+                                            12,
+                                            18,
+                                            8,
+                                            6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              begin: Alignment.topCenter,
+                                              end: Alignment.bottomCenter,
+                                              colors: [
+                                                Colors.transparent,
+                                                Colors.black
+                                                    .withValues(alpha: 0.84),
+                                              ],
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Expanded(
+                                                child: Row(
+                                                  children: [
+                                                    Flexible(
+                                                      child: Text(
+                                                        state.playingChannel!
+                                                            .name,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: AppColors.ink,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    if (state
+                                                        .streamMetrics
+                                                        .resolutionBadge
+                                                        .isNotEmpty) ...[
+                                                      const SizedBox(width: 10),
+                                                      Text(
+                                                        state.streamMetrics
+                                                            .resolutionBadge,
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: AppColors
+                                                              .signalAmber,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                    if (state.streamMetrics
+                                                        .fpsBadge
+                                                        .isNotEmpty) ...[
+                                                      const SizedBox(width: 6),
+                                                      Text(
+                                                        state.streamMetrics
+                                                            .fpsBadge,
+                                                        style: const TextStyle(
+                                                          fontSize: 11,
+                                                          color: AppColors
+                                                              .inkSecondary,
+                                                        ),
+                                                      ),
+                                                    ],
+                                                  ],
+                                                ),
+                                              ),
+                                              IconButton(
+                                                tooltip: state.isMuted
+                                                    ? 'Activar sonido'
+                                                    : 'Silenciar',
+                                                icon: Icon(
+                                                  state.isMuted
+                                                      ? Icons.volume_off_rounded
+                                                      : Icons.volume_up_rounded,
+                                                  size: 18,
+                                                  color: AppColors.ink,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: ctrl.toggleMute,
+                                              ),
+                                              IconButton(
+                                                tooltip: 'Solo vídeo (G)',
+                                                icon: const Icon(
+                                                  Icons.fit_screen_rounded,
+                                                  size: 18,
+                                                  color: AppColors.ink,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: () =>
+                                                    ctrl.toggleGuide(false),
+                                              ),
+                                              IconButton(
+                                                tooltip:
+                                                    'Pantalla completa (F11)',
+                                                icon: const Icon(
+                                                  Icons.fullscreen_rounded,
+                                                  size: 20,
+                                                  color: AppColors.ink,
+                                                ),
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: widget
+                                                    .onEnterMonitorFullscreen,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ),
-                            ],
-                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ),
 
-          const SizedBox(width: 26),
+              const SizedBox(width: 26),
 
-          // RIGHT: Unboxed Program Synopsis directly on canvas (56%)
-          Expanded(
-            flex: 56,
-            child: _ProgramSynopsisPanel(
-              channel: channel,
-              program: program,
-              isPlayingThisChannel:
-                  channel != null && state.playingChannel?.id == channel.id,
-              liveResolutionBadge: state.streamMetrics.resolutionBadge,
-              liveFpsBadge: state.streamMetrics.fpsBadge,
-              onToggleFavorite:
-                  channel != null ? () => ctrl.toggleFavorite(channel) : null,
-              onPlayOrExpand: channel != null
-                  ? () => ctrl.activateChannelTwoStep(channel, program: program)
-                  : null,
-              onEnterMonitorFullscreen: channel != null
-                  ? () async {
-                      if (state.playingChannel?.id != channel.id) {
-                        await ctrl.playChannel(
-                          channel,
-                          keepGuideOpen: false,
-                          selectedProgram: program,
-                        );
-                      }
-                      widget.onEnterMonitorFullscreen();
-                    }
-                  : null,
-            ),
-          ),
-        ],
+              // RIGHT: Unboxed Program Synopsis directly on canvas (no redundant playback buttons)
+              Expanded(
+                child: _ProgramSynopsisPanel(
+                  channel: channel,
+                  program: program,
+                  isPlayingThisChannel:
+                      channel != null && state.playingChannel?.id == channel.id,
+                  liveResolutionBadge: state.streamMetrics.resolutionBadge,
+                  liveFpsBadge: state.streamMetrics.fpsBadge,
+                  onToggleFavorite: channel != null
+                      ? () => ctrl.toggleFavorite(channel)
+                      : null,
+                ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -268,8 +281,6 @@ class _ProgramSynopsisPanel extends StatelessWidget {
   final String liveResolutionBadge;
   final String liveFpsBadge;
   final VoidCallback? onToggleFavorite;
-  final VoidCallback? onPlayOrExpand;
-  final VoidCallback? onEnterMonitorFullscreen;
 
   const _ProgramSynopsisPanel({
     required this.channel,
@@ -278,8 +289,6 @@ class _ProgramSynopsisPanel extends StatelessWidget {
     required this.liveResolutionBadge,
     required this.liveFpsBadge,
     required this.onToggleFavorite,
-    required this.onPlayOrExpand,
-    required this.onEnterMonitorFullscreen,
   });
 
   @override
@@ -369,42 +378,6 @@ class _ProgramSynopsisPanel extends StatelessWidget {
                   ],
                 ),
               ),
-              if (onPlayOrExpand != null)
-                TextButton.icon(
-                  onPressed: onPlayOrExpand,
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.ink,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
-                  ),
-                  icon: Icon(
-                    isPlayingThisChannel
-                        ? Icons.fit_screen_rounded
-                        : Icons.play_arrow_rounded,
-                    size: 17,
-                    color: AppColors.ink,
-                  ),
-                  label: Text(
-                    isPlayingThisChannel ? 'Solo vídeo' : 'Ver ahora',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              if (isPlayingThisChannel && onEnterMonitorFullscreen != null)
-                IconButton(
-                  tooltip: 'Pantalla completa (F11)',
-                  icon: const Icon(
-                    Icons.fullscreen_rounded,
-                    size: 19,
-                    color: AppColors.inkSecondary,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: onEnterMonitorFullscreen,
-                ),
               IconButton(
                 tooltip: ch.isFavorite
                     ? 'Quitar de favoritos'

@@ -44,6 +44,7 @@ class KromaAppState {
   final List<ChannelGroupSummary> groups;
   final String selectedGroupKey;
   final List<Channel> visibleChannels;
+  final List<Channel> recentChannels;
   final Channel? highlightedChannel;
   final Channel? playingChannel;
   final EpgProgram? selectedProgram;
@@ -59,12 +60,14 @@ class KromaAppState {
   final String? moviePlatformFilter;
   final String? movieGenreFilter;
   final String? movieDecadeFilter;
+  final String? moviePersonFilter;
   final bool movieOnlyFavorites;
   final String movieSearchQuery;
   final bool seriesExplorerOpen;
   final String? seriesPlatformFilter;
   final String? seriesGenreFilter;
   final String? seriesDecadeFilter;
+  final String? seriesPersonFilter;
   final bool seriesOnlyFavorites;
   final String seriesSearchQuery;
   final List<ChannelGroupSummary> movieGroups;
@@ -111,6 +114,7 @@ class KromaAppState {
     this.groups = const [],
     this.selectedGroupKey = AppConstants.groupAll,
     this.visibleChannels = const [],
+    this.recentChannels = const [],
     this.highlightedChannel,
     this.playingChannel,
     this.selectedProgram,
@@ -124,12 +128,14 @@ class KromaAppState {
     this.moviePlatformFilter,
     this.movieGenreFilter,
     this.movieDecadeFilter,
+    this.moviePersonFilter,
     this.movieOnlyFavorites = false,
     this.movieSearchQuery = '',
     this.seriesExplorerOpen = false,
     this.seriesPlatformFilter,
     this.seriesGenreFilter,
     this.seriesDecadeFilter,
+    this.seriesPersonFilter,
     this.seriesOnlyFavorites = false,
     this.seriesSearchQuery = '',
     this.movieGroups = const [],
@@ -207,6 +213,7 @@ class KromaAppState {
     List<ChannelGroupSummary>? groups,
     String? selectedGroupKey,
     List<Channel>? visibleChannels,
+    List<Channel>? recentChannels,
     Channel? highlightedChannel,
     bool clearHighlightedChannel = false,
     Channel? playingChannel,
@@ -226,6 +233,8 @@ class KromaAppState {
     bool clearMovieGenreFilter = false,
     String? movieDecadeFilter,
     bool clearMovieDecadeFilter = false,
+    String? moviePersonFilter,
+    bool clearMoviePersonFilter = false,
     bool? movieOnlyFavorites,
     String? movieSearchQuery,
     bool? seriesExplorerOpen,
@@ -235,6 +244,8 @@ class KromaAppState {
     bool clearSeriesGenreFilter = false,
     String? seriesDecadeFilter,
     bool clearSeriesDecadeFilter = false,
+    String? seriesPersonFilter,
+    bool clearSeriesPersonFilter = false,
     bool? seriesOnlyFavorites,
     String? seriesSearchQuery,
     List<ChannelGroupSummary>? movieGroups,
@@ -284,6 +295,7 @@ class KromaAppState {
       groups: groups ?? this.groups,
       selectedGroupKey: selectedGroupKey ?? this.selectedGroupKey,
       visibleChannels: visibleChannels ?? this.visibleChannels,
+      recentChannels: recentChannels ?? this.recentChannels,
       highlightedChannel: clearHighlightedChannel
           ? null
           : (highlightedChannel ?? this.highlightedChannel),
@@ -309,6 +321,9 @@ class KromaAppState {
       movieDecadeFilter: clearMovieDecadeFilter
           ? null
           : (movieDecadeFilter ?? this.movieDecadeFilter),
+      moviePersonFilter: clearMoviePersonFilter
+          ? null
+          : (moviePersonFilter ?? this.moviePersonFilter),
       movieOnlyFavorites: movieOnlyFavorites ?? this.movieOnlyFavorites,
       movieSearchQuery: movieSearchQuery ?? this.movieSearchQuery,
       seriesExplorerOpen: seriesExplorerOpen ?? this.seriesExplorerOpen,
@@ -321,6 +336,9 @@ class KromaAppState {
       seriesDecadeFilter: clearSeriesDecadeFilter
           ? null
           : (seriesDecadeFilter ?? this.seriesDecadeFilter),
+      seriesPersonFilter: clearSeriesPersonFilter
+          ? null
+          : (seriesPersonFilter ?? this.seriesPersonFilter),
       seriesOnlyFavorites: seriesOnlyFavorites ?? this.seriesOnlyFavorites,
       seriesSearchQuery: seriesSearchQuery ?? this.seriesSearchQuery,
       movieGroups: movieGroups ?? this.movieGroups,
@@ -377,7 +395,9 @@ class KromaController extends Notifier<KromaAppState> {
 
   final List<StreamSubscription<dynamic>> _subs = [];
   final Set<int> _enrichingMovieIds = {};
+  final Set<int> _castAttemptedMovieIds = {};
   final Set<String> _enrichingSeriesNames = {};
+  final Set<String> _castAttemptedSeriesNames = {};
   Timer? _metricsTimer;
   Timer? _epgRefreshTimer;
   Timer? _reconnectTimer;
@@ -779,6 +799,7 @@ class KromaController extends Notifier<KromaAppState> {
       platform: autoSelectFirstGroup ? null : state.moviePlatformFilter,
       genre: autoSelectFirstGroup ? null : state.movieGenreFilter,
       decadeId: autoSelectFirstGroup ? null : state.movieDecadeFilter,
+      person: autoSelectFirstGroup ? null : state.moviePersonFilter,
       onlyFavorites: autoSelectFirstGroup ? false : state.movieOnlyFavorites,
       searchQuery: autoSelectFirstGroup ? '' : state.movieSearchQuery,
       sortMode: state.movieSortMode,
@@ -788,10 +809,18 @@ class KromaController extends Notifier<KromaAppState> {
       platform: autoSelectFirstGroup ? null : state.seriesPlatformFilter,
       genre: autoSelectFirstGroup ? null : state.seriesGenreFilter,
       decadeId: autoSelectFirstGroup ? null : state.seriesDecadeFilter,
+      person: autoSelectFirstGroup ? null : state.seriesPersonFilter,
       onlyFavorites: autoSelectFirstGroup ? false : state.seriesOnlyFavorites,
       searchQuery: autoSelectFirstGroup ? '' : state.seriesSearchQuery,
       sortMode: state.seriesSortMode,
     );
+
+    final recentChannels = (await _repo.getChannelsForGroup(
+      AppConstants.groupRecents,
+      playlistId: resolvedPlId,
+    ))
+        .take(12)
+        .toList();
 
     state = state.copyWith(
       playlists: playlists,
@@ -800,6 +829,7 @@ class KromaController extends Notifier<KromaAppState> {
       groups: groups,
       selectedGroupKey: selectedGroup,
       visibleChannels: channels,
+      recentChannels: recentChannels,
       highlightedChannel: highlighted,
       clearHighlightedChannel: highlighted == null,
       selectedProgram: liveProg,
@@ -814,12 +844,14 @@ class KromaController extends Notifier<KromaAppState> {
       clearMoviePlatformFilter: autoSelectFirstGroup,
       clearMovieGenreFilter: autoSelectFirstGroup,
       clearMovieDecadeFilter: autoSelectFirstGroup,
+      clearMoviePersonFilter: autoSelectFirstGroup,
       movieOnlyFavorites: autoSelectFirstGroup ? false : state.movieOnlyFavorites,
       movieSearchQuery: autoSelectFirstGroup ? '' : state.movieSearchQuery,
       seriesExplorerOpen: autoSelectFirstGroup ? false : state.seriesExplorerOpen,
       clearSeriesPlatformFilter: autoSelectFirstGroup,
       clearSeriesGenreFilter: autoSelectFirstGroup,
       clearSeriesDecadeFilter: autoSelectFirstGroup,
+      clearSeriesPersonFilter: autoSelectFirstGroup,
       seriesOnlyFavorites: autoSelectFirstGroup ? false : state.seriesOnlyFavorites,
       seriesSearchQuery: autoSelectFirstGroup ? '' : state.seriesSearchQuery,
       movieGroups: movieGroups,
@@ -918,6 +950,7 @@ class KromaController extends Notifier<KromaAppState> {
       platform: state.moviePlatformFilter,
       genre: state.movieGenreFilter,
       decadeId: state.movieDecadeFilter,
+      person: state.moviePersonFilter,
       onlyFavorites: state.movieOnlyFavorites,
       searchQuery: state.movieSearchQuery,
       sortMode: state.movieSortMode,
@@ -936,6 +969,7 @@ class KromaController extends Notifier<KromaAppState> {
       platform: state.seriesPlatformFilter,
       genre: state.seriesGenreFilter,
       decadeId: state.seriesDecadeFilter,
+      person: state.seriesPersonFilter,
       onlyFavorites: state.seriesOnlyFavorites,
       searchQuery: state.seriesSearchQuery,
       sortMode: state.seriesSortMode,
@@ -947,6 +981,7 @@ class KromaController extends Notifier<KromaAppState> {
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String searchQuery = '',
     VodSortMode? sortMode,
@@ -957,11 +992,13 @@ class KromaController extends Notifier<KromaAppState> {
       platform: platform,
       genre: genre,
       decadeId: decadeId,
+      person: person,
       onlyFavorites: onlyFavorites,
       searchQuery: searchQuery,
       sortMode: mode,
     );
     state = state.copyWith(
+      activeSection: AppSection.movies,
       movieExplorerOpen: true,
       moviePlatformFilter: platform,
       clearMoviePlatformFilter: platform == null,
@@ -969,6 +1006,8 @@ class KromaController extends Notifier<KromaAppState> {
       clearMovieGenreFilter: genre == null,
       movieDecadeFilter: decadeId,
       clearMovieDecadeFilter: decadeId == null,
+      moviePersonFilter: person,
+      clearMoviePersonFilter: person == null,
       movieOnlyFavorites: onlyFavorites,
       movieSearchQuery: searchQuery,
       movieSortMode: mode,
@@ -983,6 +1022,8 @@ class KromaController extends Notifier<KromaAppState> {
     bool clearGenre = false,
     String? decadeId,
     bool clearDecade = false,
+    String? person,
+    bool clearPerson = false,
     bool? onlyFavorites,
     String? searchQuery,
     VodSortMode? sortMode,
@@ -990,6 +1031,7 @@ class KromaController extends Notifier<KromaAppState> {
     final nextPlatform = clearPlatform ? null : (platform ?? state.moviePlatformFilter);
     final nextGenre = clearGenre ? null : (genre ?? state.movieGenreFilter);
     final nextDecade = clearDecade ? null : (decadeId ?? state.movieDecadeFilter);
+    final nextPerson = clearPerson ? null : (person ?? state.moviePersonFilter);
     final nextFav = onlyFavorites ?? state.movieOnlyFavorites;
     final nextQuery = searchQuery ?? state.movieSearchQuery;
     final nextSort = sortMode ?? state.movieSortMode;
@@ -999,6 +1041,7 @@ class KromaController extends Notifier<KromaAppState> {
       platform: nextPlatform,
       genre: nextGenre,
       decadeId: nextDecade,
+      person: nextPerson,
       onlyFavorites: nextFav,
       searchQuery: nextQuery,
       sortMode: nextSort,
@@ -1011,6 +1054,8 @@ class KromaController extends Notifier<KromaAppState> {
       clearMovieGenreFilter: nextGenre == null,
       movieDecadeFilter: nextDecade,
       clearMovieDecadeFilter: nextDecade == null,
+      moviePersonFilter: nextPerson,
+      clearMoviePersonFilter: nextPerson == null,
       movieOnlyFavorites: nextFav,
       movieSearchQuery: nextQuery,
       movieSortMode: nextSort,
@@ -1026,6 +1071,7 @@ class KromaController extends Notifier<KromaAppState> {
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String searchQuery = '',
     VodSortMode? sortMode,
@@ -1036,11 +1082,13 @@ class KromaController extends Notifier<KromaAppState> {
       platform: platform,
       genre: genre,
       decadeId: decadeId,
+      person: person,
       onlyFavorites: onlyFavorites,
       searchQuery: searchQuery,
       sortMode: mode,
     );
     state = state.copyWith(
+      activeSection: AppSection.series,
       seriesExplorerOpen: true,
       seriesPlatformFilter: platform,
       clearSeriesPlatformFilter: platform == null,
@@ -1048,6 +1096,8 @@ class KromaController extends Notifier<KromaAppState> {
       clearSeriesGenreFilter: genre == null,
       seriesDecadeFilter: decadeId,
       clearSeriesDecadeFilter: decadeId == null,
+      seriesPersonFilter: person,
+      clearSeriesPersonFilter: person == null,
       seriesOnlyFavorites: onlyFavorites,
       seriesSearchQuery: searchQuery,
       seriesSortMode: mode,
@@ -1062,6 +1112,8 @@ class KromaController extends Notifier<KromaAppState> {
     bool clearGenre = false,
     String? decadeId,
     bool clearDecade = false,
+    String? person,
+    bool clearPerson = false,
     bool? onlyFavorites,
     String? searchQuery,
     VodSortMode? sortMode,
@@ -1069,6 +1121,7 @@ class KromaController extends Notifier<KromaAppState> {
     final nextPlatform = clearPlatform ? null : (platform ?? state.seriesPlatformFilter);
     final nextGenre = clearGenre ? null : (genre ?? state.seriesGenreFilter);
     final nextDecade = clearDecade ? null : (decadeId ?? state.seriesDecadeFilter);
+    final nextPerson = clearPerson ? null : (person ?? state.seriesPersonFilter);
     final nextFav = onlyFavorites ?? state.seriesOnlyFavorites;
     final nextQuery = searchQuery ?? state.seriesSearchQuery;
     final nextSort = sortMode ?? state.seriesSortMode;
@@ -1078,6 +1131,7 @@ class KromaController extends Notifier<KromaAppState> {
       platform: nextPlatform,
       genre: nextGenre,
       decadeId: nextDecade,
+      person: nextPerson,
       onlyFavorites: nextFav,
       searchQuery: nextQuery,
       sortMode: nextSort,
@@ -1090,6 +1144,8 @@ class KromaController extends Notifier<KromaAppState> {
       clearSeriesGenreFilter: nextGenre == null,
       seriesDecadeFilter: nextDecade,
       clearSeriesDecadeFilter: nextDecade == null,
+      seriesPersonFilter: nextPerson,
+      clearSeriesPersonFilter: nextPerson == null,
       seriesOnlyFavorites: nextFav,
       seriesSearchQuery: nextQuery,
       seriesSortMode: nextSort,
@@ -1173,31 +1229,48 @@ class KromaController extends Notifier<KromaAppState> {
     );
   }
 
-  /// Lazily fetches multi-source ratings (IMDb + Letterboxd + TMDB) + backdrop + plot.
+  /// Lazily fetches multi-source ratings (IMDb + Letterboxd + TMDB) + backdrop + plot + cast/director.
   Future<VodItem> enrichMovieIfNeeded(
     VodItem item, {
     bool fetchDetailPlot = false,
   }) async {
     if (item.id == null) return item;
+    final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
+    final missingPlot = item.plot == null || item.plot!.trim().isEmpty;
+    final needsCastBackfill = missingCast && !_castAttemptedMovieIds.contains(item.id);
     if (item.metadataFetched &&
-        (!fetchDetailPlot || (item.plot != null && item.plot!.isNotEmpty))) {
+        !needsCastBackfill &&
+        (!fetchDetailPlot || !missingPlot)) {
       return item;
     }
     if (!fetchDetailPlot && _enrichingMovieIds.contains(item.id)) return item;
     _enrichingMovieIds.add(item.id!);
+    _castAttemptedMovieIds.add(item.id!);
     try {
       final enriched = await _repo.enrichMovie(
         item,
-        fetchDetailPlot: fetchDetailPlot,
+        fetchDetailPlot: fetchDetailPlot || needsCastBackfill,
       );
       final nextVisible = state.visibleMovies.any((m) => m.id == enriched.id)
           ? state.visibleMovies
               .map((m) => m.id == enriched.id ? enriched : m)
               .toList()
           : state.visibleMovies;
+      var nextHome = state.movieHomeData.replaceMovie(enriched);
+      if (enriched.castNames != item.castNames ||
+          enriched.director != item.director) {
+        final people = await _repo.queryPeopleShelves(
+          MediaContentType.movie,
+          playlistId: state.activePlaylistId,
+        );
+        nextHome = nextHome.withPeople(
+          directorCards: people.directors,
+          actorCards: people.actors,
+        );
+      }
       state = state.copyWith(
         visibleMovies: nextVisible,
-        movieHomeData: state.movieHomeData.replaceMovie(enriched),
+        movieHomeData: nextHome,
       );
       return enriched;
     } finally {
@@ -1205,22 +1278,49 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
-  /// Lazily fetches multi-source IMDb + TMDB/TVMaze rating + poster + backdrop + synopsis.
-  Future<SeriesSummary> enrichSeriesIfNeeded(SeriesSummary series) async {
-    if (series.metadataFetched) return series;
-    if (_enrichingSeriesNames.contains(series.seriesName)) return series;
+  /// Lazily fetches multi-source IMDb + TMDB/TVMaze rating + poster + backdrop + synopsis + cast.
+  Future<SeriesSummary> enrichSeriesIfNeeded(
+    SeriesSummary series, {
+    bool fetchCastIfMissing = false,
+  }) async {
+    final missingCast =
+        series.castNames == null || series.castNames!.trim().isEmpty;
+    final needsCastBackfill =
+        missingCast && !_castAttemptedSeriesNames.contains(series.seriesName);
+    if (series.metadataFetched && !needsCastBackfill && !fetchCastIfMissing) {
+      return series;
+    }
+    if (!fetchCastIfMissing && _enrichingSeriesNames.contains(series.seriesName)) {
+      return series;
+    }
     _enrichingSeriesNames.add(series.seriesName);
+    _castAttemptedSeriesNames.add(series.seriesName);
     try {
-      final enriched = await _repo.enrichSeries(series);
+      final enriched = await _repo.enrichSeries(
+        series,
+        fetchCastIfMissing: fetchCastIfMissing || needsCastBackfill,
+      );
       final nextVisible =
           state.visibleSeries.any((s) => s.seriesName == enriched.seriesName)
               ? state.visibleSeries
                   .map((s) => s.seriesName == enriched.seriesName ? enriched : s)
                   .toList()
               : state.visibleSeries;
+      var nextHome = state.seriesHomeData.replaceSeries(enriched);
+      if (enriched.castNames != series.castNames ||
+          enriched.director != series.director) {
+        final people = await _repo.queryPeopleShelves(
+          MediaContentType.series,
+          playlistId: state.activePlaylistId,
+        );
+        nextHome = nextHome.withPeople(
+          directorCards: people.directors,
+          actorCards: people.actors,
+        );
+      }
       state = state.copyWith(
         visibleSeries: nextVisible,
-        seriesHomeData: state.seriesHomeData.replaceSeries(enriched),
+        seriesHomeData: nextHome,
       );
       return enriched;
     } finally {
@@ -1436,6 +1536,8 @@ class KromaController extends Notifier<KromaAppState> {
         platformCounts: state.seriesHomeData.platformCounts,
         genreCards: state.seriesHomeData.genreCards,
         decadeCounts: state.seriesHomeData.decadeCounts,
+        directorCards: state.seriesHomeData.directorCards,
+        actorCards: state.seriesHomeData.actorCards,
         movieGenreRows: state.seriesHomeData.movieGenreRows,
         seriesGenreRows: state.seriesHomeData.seriesGenreRows,
       );
@@ -1890,11 +1992,17 @@ class KromaController extends Notifier<KromaAppState> {
     final prog =
         selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
 
+    final nextRecents = <Channel>[
+      channel,
+      ...state.recentChannels.where((c) => c.id != channel.id),
+    ].take(12).toList();
+
     state = state.copyWith(
       activeSection: AppSection.live,
       clearPlayingVod: true,
       playingSeriesEpisodes: const [],
       playingChannel: channel,
+      recentChannels: nextRecents,
       highlightedChannel: channel,
       selectedProgram: prog,
       clearSelectedProgram: prog == null,

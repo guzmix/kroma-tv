@@ -42,6 +42,8 @@ class VodItem {
   final double rankScore; // Bayesian acclaim score for Top 25 & Hero
   final String? plot;
   final String? genres;
+  final String? castNames;
+  final String? director;
   final String? runtime;
   final String? imdbId;
   final String? xtreamVodId;
@@ -80,6 +82,8 @@ class VodItem {
     this.rankScore = 5.5,
     this.plot,
     this.genres,
+    this.castNames,
+    this.director,
     this.runtime,
     this.imdbId,
     this.xtreamVodId,
@@ -95,6 +99,23 @@ class VodItem {
     this.lastWatchedMs,
     this.metadataFetched = false,
   });
+
+  List<String> get castList => _splitPeople(castNames);
+  List<String> get directorList => _splitPeople(director);
+
+  static List<String> _splitPeople(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return const [];
+    final seen = <String>{};
+    final out = <String>[];
+    for (final part in raw.split(RegExp(r'[,;|]'))) {
+      final name = part.trim();
+      if (name.length < 2) continue;
+      if (seen.add(name.toLowerCase())) {
+        out.add(name);
+      }
+    }
+    return out;
+  }
 
   double get watchProgress {
     if (durationSec <= 0 || resumePositionSec <= 0) return 0.0;
@@ -148,6 +169,8 @@ class VodItem {
     double? rankScore,
     String? plot,
     String? genres,
+    String? castNames,
+    String? director,
     String? runtime,
     String? imdbId,
     String? xtreamVodId,
@@ -186,6 +209,8 @@ class VodItem {
       rankScore: rankScore ?? this.rankScore,
       plot: plot ?? this.plot,
       genres: genres ?? this.genres,
+      castNames: castNames ?? this.castNames,
+      director: director ?? this.director,
       runtime: runtime ?? this.runtime,
       imdbId: imdbId ?? this.imdbId,
       xtreamVodId: xtreamVodId ?? this.xtreamVodId,
@@ -226,6 +251,8 @@ class VodItem {
         'rank_score': rankScore,
         'plot': plot,
         'genres': genres,
+        'cast_names': castNames,
+        'director': director,
         'runtime': runtime,
         'imdb_id': imdbId,
         'xtream_vod_id': xtreamVodId,
@@ -270,6 +297,8 @@ class VodItem {
       rankScore: (map['rank_score'] as num?)?.toDouble() ?? 5.5,
       plot: map['plot'] as String?,
       genres: map['genres'] as String?,
+      castNames: map['cast_names'] as String?,
+      director: map['director'] as String?,
       runtime: map['runtime'] as String?,
       imdbId: map['imdb_id'] as String?,
       xtreamVodId: map['xtream_vod_id'] as String?,
@@ -307,6 +336,8 @@ class SeriesSummary {
   final double rankScore;
   final String? plot;
   final String? genres;
+  final String? castNames;
+  final String? director;
   final String? imdbId;
   final String? xtreamSeriesId;
   final int seasonCount;
@@ -334,6 +365,8 @@ class SeriesSummary {
     this.rankScore = 5.5,
     this.plot,
     this.genres,
+    this.castNames,
+    this.director,
     this.imdbId,
     this.xtreamSeriesId,
     required this.seasonCount,
@@ -344,6 +377,9 @@ class SeriesSummary {
   });
 
   bool get isXtreamBacked => xtreamSeriesId != null && xtreamSeriesId!.isNotEmpty;
+
+  List<String> get castList => VodItem._splitPeople(castNames);
+  List<String> get directorList => VodItem._splitPeople(director);
 
   SeriesSummary copyWith({
     String? posterUrl,
@@ -358,6 +394,8 @@ class SeriesSummary {
     double? rankScore,
     String? plot,
     String? genres,
+    String? castNames,
+    String? director,
     String? imdbId,
     bool? isFavorite,
     bool? metadataFetched,
@@ -381,6 +419,8 @@ class SeriesSummary {
       rankScore: rankScore ?? this.rankScore,
       plot: plot ?? this.plot,
       genres: genres ?? this.genres,
+      castNames: castNames ?? this.castNames,
+      director: director ?? this.director,
       imdbId: imdbId ?? this.imdbId,
       xtreamSeriesId: xtreamSeriesId,
       seasonCount: seasonCount,
@@ -404,6 +444,20 @@ class GenreShelfCard {
   });
 }
 
+class PersonShelfCard {
+  final String name;
+  final bool isDirector;
+  final int count;
+  final String? previewImageUrl;
+
+  const PersonShelfCard({
+    required this.name,
+    required this.isDirector,
+    required this.count,
+    this.previewImageUrl,
+  });
+}
+
 class VodHomeData {
   final List<VodItem> heroMovies;
   final List<SeriesSummary> heroSeries;
@@ -413,6 +467,8 @@ class VodHomeData {
   final Map<String, int> platformCounts;
   final List<GenreShelfCard> genreCards;
   final Map<String, int> decadeCounts;
+  final List<PersonShelfCard> directorCards;
+  final List<PersonShelfCard> actorCards;
   final Map<String, List<VodItem>> movieGenreRows;
   final Map<String, List<SeriesSummary>> seriesGenreRows;
 
@@ -425,9 +481,31 @@ class VodHomeData {
     this.platformCounts = const {},
     this.genreCards = const [],
     this.decadeCounts = const {},
+    this.directorCards = const [],
+    this.actorCards = const [],
     this.movieGenreRows = const {},
     this.seriesGenreRows = const {},
   });
+
+  VodHomeData withPeople({
+    List<PersonShelfCard>? directorCards,
+    List<PersonShelfCard>? actorCards,
+  }) {
+    return VodHomeData(
+      heroMovies: heroMovies,
+      heroSeries: heroSeries,
+      continueWatching: continueWatching,
+      topMovies: topMovies,
+      topSeries: topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      directorCards: directorCards ?? this.directorCards,
+      actorCards: actorCards ?? this.actorCards,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
 
   VodHomeData replaceMovie(VodItem updated) {
     if (updated.id == null) return this;
@@ -457,6 +535,8 @@ class VodHomeData {
       platformCounts: platformCounts,
       genreCards: genreCards,
       decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
       movieGenreRows: nextRows,
       seriesGenreRows: seriesGenreRows,
     );
@@ -479,6 +559,8 @@ class VodHomeData {
       platformCounts: platformCounts,
       genreCards: genreCards,
       decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
       movieGenreRows: movieGenreRows,
       seriesGenreRows: seriesGenreRows,
     );
@@ -511,6 +593,8 @@ class VodHomeData {
       platformCounts: platformCounts,
       genreCards: genreCards,
       decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
       movieGenreRows: movieGenreRows,
       seriesGenreRows: nextRows,
     );

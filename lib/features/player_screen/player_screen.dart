@@ -198,7 +198,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (_osdPlayButtonNode.canRequestFocus) {
         _osdPlayButtonNode.requestFocus();
       } else {
-        final first = _osdBarNode.traversalDescendants
+        final first = _osdBarNode.descendants
             .where((n) => n.canRequestFocus && !n.skipTraversal)
             .firstOrNull;
         first?.requestFocus();
@@ -243,7 +243,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   bool _focusFirstVodChild() {
-    final descendants = _vodBodyNode.traversalDescendants
+    final descendants = _vodBodyNode.descendants
         .where((n) => n.canRequestFocus && !n.skipTraversal)
         .toList();
     if (descendants.isEmpty) return false;
@@ -415,6 +415,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           _ShortcutLine('1 / 2 / 3', 'TV, Películas y Series'),
                           _ShortcutLine('S', 'Añadir o quitar favorito'),
                           _ShortcutLine('F', 'Búsqueda global'),
+                          _ShortcutLine('Esc', 'Subir a barra TV / Pelis / Series'),
                           _ShortcutLine('Mantener Esc', 'Volver al canal en reproducción'),
                         ],
                       ),
@@ -475,14 +476,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       FocusManager.instance.primaryFocus?.unfocus();
       return true;
     }
-    if (_headerBarNode.hasFocus) {
-      if (state.activeSection == AppSection.live) {
-        _focusLiveGuide();
-      } else {
-        _focusFirstVodChild();
-      }
-      return true;
-    }
     if (!state.isGuideOpen && _osdBarNode.hasFocus) {
       _dismissOsdControls();
       return true;
@@ -509,19 +502,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ctrl.closeSeriesExplorer();
       return true;
     }
-    if (fromSystemBack && state.activeSection != AppSection.live) {
-      ctrl.setActiveSection(AppSection.live);
+    // From anywhere inside Live TV Guide, Movies, or Series: jump up to the
+    // TV / Películas / Series top selector bar for intuitive section switching.
+    if (!_headerBarNode.hasFocus) {
+      _focusHeaderBar();
       return true;
     }
-    if (state.activeSection == AppSection.live &&
-        state.focusZone == GuideFocusZone.epg) {
-      ctrl.setFocusZone(GuideFocusZone.channels);
-      return true;
-    }
-    if (state.activeSection == AppSection.live &&
-        state.focusZone == GuideFocusZone.channels &&
-        !state.isSidebarCollapsed) {
-      ctrl.setFocusZone(GuideFocusZone.categories);
+    // Already on top bar: on Desktop return focus to body; on Fire TV double-Back exits.
+    if (!fromSystemBack) {
+      if (state.activeSection == AppSection.live) {
+        _focusLiveGuide();
+      } else {
+        _focusFirstVodChild();
+      }
       return true;
     }
     if (fromSystemBack) {
@@ -1006,8 +999,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               Expanded(
                                 child: LayoutBuilder(
                                   builder: (context, constraints) {
-                                    final heroH = (constraints.maxHeight * 0.35)
-                                        .clamp(168.0, 330.0);
+                                    final heroH = (constraints.maxHeight * 0.42)
+                                        .clamp(196.0, 405.0);
                                     return Column(
                                       children: [
                                         HeroPreviewSection(

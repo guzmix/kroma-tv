@@ -428,4 +428,130 @@ void main() {
     await tester.pumpAndSettle();
     expect(wentBack, isTrue);
   });
+
+  testWidgets(
+    'NuvioHorizontalShelf vertical navigation always focuses leftmost card',
+    (tester) async {
+      final shelf1Handle = NuvioShelfFocusHandle();
+      final shelf2Handle = NuvioShelfFocusHandle();
+      final s1Nodes = List.generate(4, (i) => FocusNode(debugLabel: 'S1_$i'));
+      final s2Nodes = List.generate(4, (i) => FocusNode(debugLabel: 'S2_$i'));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: ListView(
+              children: [
+                NuvioHorizontalShelf(
+                  title: 'Fila 1',
+                  height: 120,
+                  itemCount: 4,
+                  focusHandle: shelf1Handle,
+                  onMoveDown: shelf2Handle.focusLeftmost,
+                  itemBuilder: (_, i) => TvFocusable(
+                    focusNode: s1Nodes[i],
+                    autofocus: i == 2,
+                    onTap: () {},
+                    builder: (_, _, _) => SizedBox(
+                      width: 140,
+                      height: 100,
+                      child: Text('F1-$i'),
+                    ),
+                  ),
+                ),
+                NuvioHorizontalShelf(
+                  title: 'Fila 2',
+                  height: 120,
+                  itemCount: 4,
+                  focusHandle: shelf2Handle,
+                  onMoveUp: shelf1Handle.focusLeftmost,
+                  itemBuilder: (_, i) => TvFocusable(
+                    focusNode: s2Nodes[i],
+                    onTap: () {},
+                    builder: (_, _, _) => SizedBox(
+                      width: 140,
+                      height: 100,
+                      child: Text('F2-$i'),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Starts focused on card index 2 (middle of Row 1)
+      expect(s1Nodes[2].hasFocus, isTrue);
+
+      // Arrow down must land on Row 2 leftmost card (index 0), NOT index 2!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      expect(s2Nodes[0].hasFocus, isTrue);
+
+      // Move right in Row 2, then Arrow up must land on Row 1 leftmost card (index 0)!
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(s2Nodes[1].hasFocus, isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await tester.pumpAndSettle();
+      expect(s1Nodes[0].hasFocus, isTrue);
+
+      for (final n in [...s1Nodes, ...s2Nodes]) {
+        n.dispose();
+      }
+    },
+  );
+
+  testWidgets('VodItem credits parsing and PersonShelfCardTile interaction', (
+    tester,
+  ) async {
+    const item = VodItem(
+      id: 7,
+      playlistId: 1,
+      contentType: MediaContentType.movie,
+      title: 'Dune',
+      cleanTitle: 'Dune',
+      normalizedTitle: 'dune',
+      groupName: 'Sci-Fi',
+      streamUrl: 'https://example.com/dune.mp4',
+      director: 'Denis Villeneuve, Denis Villeneuve',
+      castNames: 'Timothée Chalamet, Rebecca Ferguson, Oscar Isaac, timothée chalamet',
+    );
+    expect(item.directorList, ['Denis Villeneuve']);
+    expect(item.castList, ['Timothée Chalamet', 'Rebecca Ferguson', 'Oscar Isaac']);
+
+    var tapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              height: 104,
+              child: PersonShelfCardTile(
+                person: const PersonShelfCard(
+                  name: 'Denis Villeneuve',
+                  isDirector: true,
+                  count: 4,
+                ),
+                onTap: () => tapped = true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Denis Villeneuve'), findsOneWidget);
+    expect(find.text('Dirección'), findsOneWidget);
+    expect(find.text('4 títulos'), findsOneWidget);
+    await tester.tap(find.byType(PersonShelfCardTile));
+    await tester.pumpAndSettle();
+    expect(tapped, isTrue);
+  });
 }

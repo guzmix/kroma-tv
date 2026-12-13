@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme.dart';
@@ -6,8 +7,17 @@ import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../data/services/vod_taxonomy.dart';
 
+/// Handle allowing parent vertical navigation to jump straight to the leftmost
+/// card (index 0) of a [NuvioHorizontalShelf].
+class NuvioShelfFocusHandle {
+  VoidCallback? _focusLeftmost;
+
+  void focusLeftmost() => _focusLeftmost?.call();
+}
+
 /// Clean editorial horizontal shelf: unboxed header, quiet optional subtitle text,
-/// borderless "Ver todo" action, and hover-revealed scroll arrows.
+/// borderless "Ver todo" action, extra vertical scale headroom, and deterministic
+/// leftmost-card vertical focus navigation.
 class NuvioHorizontalShelf extends StatefulWidget {
   final String title;
   final String? badgeText;
@@ -16,6 +26,9 @@ class NuvioHorizontalShelf extends StatefulWidget {
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final double itemScrollStep;
+  final NuvioShelfFocusHandle? focusHandle;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
 
   const NuvioHorizontalShelf({
     super.key,
@@ -26,6 +39,9 @@ class NuvioHorizontalShelf extends StatefulWidget {
     required this.itemCount,
     required this.itemBuilder,
     this.itemScrollStep = 560,
+    this.focusHandle,
+    this.onMoveUp,
+    this.onMoveDown,
   });
 
   @override
@@ -34,6 +50,11 @@ class NuvioHorizontalShelf extends StatefulWidget {
 
 class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
   final ScrollController _scrollCtrl = ScrollController();
+  final FocusNode _listFocusNode = FocusNode(
+    debugLabel: 'ShelfListGroup',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
   bool _hovered = false;
   bool _canScrollLeft = false;
   bool _canScrollRight = true;
@@ -41,6 +62,7 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
   @override
   void initState() {
     super.initState();
+    widget.focusHandle?._focusLeftmost = _focusLeftmostItem;
     _scrollCtrl.addListener(_syncArrowVisibility);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
   }
@@ -48,8 +70,42 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
   @override
   void didUpdateWidget(covariant NuvioHorizontalShelf oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusHandle != widget.focusHandle) {
+      if (oldWidget.focusHandle?._focusLeftmost == _focusLeftmostItem) {
+        oldWidget.focusHandle?._focusLeftmost = null;
+      }
+      widget.focusHandle?._focusLeftmost = _focusLeftmostItem;
+    }
     if (oldWidget.itemCount != widget.itemCount) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
+    }
+  }
+
+  void _focusLeftmostItem() {
+    if (!mounted || widget.itemCount == 0) return;
+
+    void focusNow() {
+      if (!mounted) return;
+      final candidates = _listFocusNode.descendants
+          .where((n) => n.canRequestFocus && !n.skipTraversal)
+          .toList();
+      if (candidates.isEmpty) return;
+      candidates.sort((a, b) => a.rect.left.compareTo(b.rect.left));
+      candidates.first.requestFocus();
+      Scrollable.ensureVisible(
+        context,
+        alignment: 0.32,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 2.0) {
+      _scrollCtrl.jumpTo(0.0);
+      WidgetsBinding.instance.addPostFrameCallback((_) => focusNow());
+      WidgetsBinding.instance.scheduleFrame();
+    } else {
+      focusNow();
     }
   }
 
@@ -81,6 +137,10 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
 
   @override
   void dispose() {
+    if (widget.focusHandle?._focusLeftmost == _focusLeftmostItem) {
+      widget.focusHandle?._focusLeftmost = null;
+    }
+    _listFocusNode.dispose();
     _scrollCtrl.removeListener(_syncArrowVisibility);
     _scrollCtrl.dispose();
     super.dispose();
@@ -97,7 +157,7 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(32, 26, 32, 12),
+            padding: const EdgeInsets.fromLTRB(32, 20, 32, 4),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.baseline,
               textBaseline: TextBaseline.alphabetic,
@@ -124,95 +184,127 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                 ],
                 const Spacer(),
                 if (widget.onSeeAll != null)
-                  TvFocusable(
-                    onTap: widget.onSeeAll,
-                    builder: (context, highlighted, focused) =>
-                        AnimatedContainer(
-                      duration: const Duration(milliseconds: 110),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: focused
-                            ? AppColors.surfaceLift
-                            : (highlighted
-                                ? AppColors.ink.withValues(alpha: 0.06)
-                                : Colors.transparent),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: focused
-                              ? AppColors.focusRing
-                              : Colors.transparent,
-                          width: 1.5,
+                  ExcludeFocus(
+                    child: TvFocusable(
+                      onTap: widget.onSeeAll,
+                      builder: (context, highlighted, focused) =>
+                          AnimatedContainer(
+                        duration: const Duration(milliseconds: 110),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
                         ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Ver todo',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
+                        decoration: BoxDecoration(
+                          color: focused
+                              ? AppColors.surfaceLift
+                              : (highlighted
+                                  ? AppColors.ink.withValues(alpha: 0.06)
+                                  : Colors.transparent),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: focused
+                                ? AppColors.focusRing
+                                : Colors.transparent,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Ver todo',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w500,
+                                color: (focused || highlighted)
+                                    ? AppColors.ink
+                                    : AppColors.inkSecondary,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
                               color: (focused || highlighted)
                                   ? AppColors.ink
-                                  : AppColors.inkSecondary,
+                                  : AppColors.inkMuted,
                             ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: (focused || highlighted)
-                                ? AppColors.ink
-                                : AppColors.inkMuted,
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
               ],
             ),
           ),
+          // Extra +24px height & 12px top/bottom padding ensures 1.035x hover/focus
+          // scale animations and shadows never clip the top or bottom of posters.
           SizedBox(
-            height: widget.height,
-            child: Stack(
-              children: [
-                ListView.separated(
-                  controller: _scrollCtrl,
-                  scrollDirection: Axis.horizontal,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(600),
-                  padding: const EdgeInsets.symmetric(horizontal: 32),
-                  itemCount: widget.itemCount,
-                  separatorBuilder: (_, _) => const SizedBox(width: 14),
-                  itemBuilder: widget.itemBuilder,
+            height: widget.height + 24,
+            child: Focus(
+              focusNode: _listFocusNode,
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: (_, event) {
+                if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                  return KeyEventResult.ignored;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                    widget.onMoveDown != null) {
+                  widget.onMoveDown!();
+                  return KeyEventResult.handled;
+                }
+                if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                    widget.onMoveUp != null) {
+                  widget.onMoveUp!();
+                  return KeyEventResult.handled;
+                }
+                return KeyEventResult.ignored;
+              },
+              child: FocusTraversalGroup(
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    ListView.separated(
+                      controller: _scrollCtrl,
+                      scrollDirection: Axis.horizontal,
+                      clipBehavior: Clip.none,
+                      scrollCacheExtent: const ScrollCacheExtent.pixels(600),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 32,
+                        vertical: 12,
+                      ),
+                      itemCount: widget.itemCount,
+                      separatorBuilder: (_, _) => const SizedBox(width: 14),
+                      itemBuilder: widget.itemBuilder,
+                    ),
+                    if (_hovered && _canScrollLeft)
+                      Positioned(
+                        left: 8,
+                        top: 0,
+                        bottom: 24,
+                        child: Center(
+                          child: _ScrollArrowButton(
+                            icon: Icons.chevron_left_rounded,
+                            onTap: () => _scrollBy(-widget.itemScrollStep),
+                          ),
+                        ),
+                      ),
+                    if (_hovered && _canScrollRight)
+                      Positioned(
+                        right: 8,
+                        top: 0,
+                        bottom: 24,
+                        child: Center(
+                          child: _ScrollArrowButton(
+                            icon: Icons.chevron_right_rounded,
+                            onTap: () => _scrollBy(widget.itemScrollStep),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-                if (_hovered && _canScrollLeft)
-                  Positioned(
-                    left: 8,
-                    top: 0,
-                    bottom: 24,
-                    child: Center(
-                      child: _ScrollArrowButton(
-                        icon: Icons.chevron_left_rounded,
-                        onTap: () => _scrollBy(-widget.itemScrollStep),
-                      ),
-                    ),
-                  ),
-                if (_hovered && _canScrollRight)
-                  Positioned(
-                    right: 8,
-                    top: 0,
-                    bottom: 24,
-                    child: Center(
-                      child: _ScrollArrowButton(
-                        icon: Icons.chevron_right_rounded,
-                        onTap: () => _scrollBy(widget.itemScrollStep),
-                      ),
-                    ),
-                  ),
-              ],
+              ),
             ),
           ),
         ],
@@ -1015,6 +1107,154 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                           fontFeatures: [FontFeature.tabularFigures()],
                           color: AppColors.inkMuted,
                         ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Restrained editorial Director / Actor card matching Genres & Decades shelves.
+/// Darkened still from their top film/series or subtle condensed monogram, zero boxes.
+class PersonShelfCardTile extends StatelessWidget {
+  final PersonShelfCard person;
+  final VoidCallback onTap;
+
+  const PersonShelfCardTile({
+    super.key,
+    required this.person,
+    required this.onTap,
+  });
+
+  String _monogram(String fullName) {
+    final parts = fullName.trim().split(RegExp(r'\s+'));
+    if (parts.length >= 2) {
+      return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+    }
+    return fullName.length >= 2
+        ? fullName.substring(0, 2).toUpperCase()
+        : fullName.toUpperCase();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final img = person.previewImageUrl;
+    final countLabel = person.count == 1 ? '1 título' : '${person.count} títulos';
+
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) => AnimatedScale(
+        scale: highlighted ? 1.03 : 1.0,
+        duration: const Duration(milliseconds: 150),
+        child: Container(
+          width: 224,
+          decoration: BoxDecoration(
+            color: highlighted ? AppColors.surfaceElevated : AppColors.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: focused
+                  ? AppColors.focusRing
+                  : (highlighted
+                      ? AppColors.ink.withValues(alpha: 0.42)
+                      : Colors.transparent),
+              width: focused ? 2.0 : 1.2,
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (img != null && img.startsWith('http'))
+                  Opacity(
+                    opacity: highlighted ? 0.48 : 0.34,
+                    child: CachedNetworkImage(
+                      imageUrl: img,
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(0, -0.25),
+                      memCacheWidth: 380,
+                      errorWidget: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  )
+                else
+                  Positioned(
+                    right: 12,
+                    top: -6,
+                    child: Text(
+                      _monogram(person.name),
+                      style: TextStyle(
+                        fontFamily: AppFonts.display,
+                        fontSize: 66,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.ink.withValues(alpha: 0.08),
+                      ),
+                    ),
+                  ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        AppColors.canvas.withValues(alpha: 0.25),
+                        AppColors.canvas.withValues(alpha: 0.90),
+                      ],
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 14,
+                  right: 14,
+                  bottom: 12,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        person.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              person.isDirector ? 'Dirección' : 'Reparto',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                                color: person.isDirector
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkSecondary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            countLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              color: AppColors.inkMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),

@@ -16,6 +16,8 @@ class EnrichedMediaMetadata {
   final int? year;
   final String? plot;
   final String? genres;
+  final String? castNames;
+  final String? director;
   final String? runtime;
   final String? imdbId;
 
@@ -30,6 +32,8 @@ class EnrichedMediaMetadata {
     this.year,
     this.plot,
     this.genres,
+    this.castNames,
+    this.director,
     this.runtime,
     this.imdbId,
   });
@@ -121,9 +125,12 @@ class MediaMetadataService {
         }
       }
 
-      // Fallback for Series via TVMaze if Cinemeta had no rating
+      // Fallback for Series via TVMaze if Cinemeta lacked rating or cast
       EnrichedMediaMetadata? tvMaze;
-      if (isSeries && imdbRating == null) {
+      if (isSeries &&
+          (imdbRating == null ||
+              cinemeta?.castNames == null ||
+              cinemeta!.castNames!.isEmpty)) {
         tvMaze = await _fetchFromTvMaze(query);
       }
 
@@ -156,6 +163,11 @@ class MediaMetadataService {
         year: cinemeta?.year ?? tvMaze?.year,
         plot: cinemeta?.plot ?? tvMaze?.plot,
         genres: cinemeta?.genres ?? tvMaze?.genres,
+        castNames: (cinemeta?.castNames != null &&
+                cinemeta!.castNames!.isNotEmpty)
+            ? cinemeta.castNames
+            : tvMaze?.castNames,
+        director: cinemeta?.director,
         runtime: cinemeta?.runtime,
         imdbId: imdbId,
       );
@@ -254,6 +266,8 @@ class MediaMetadataService {
     final genresStr = genresList is List
         ? genresList.map((e) => e.toString()).take(4).join(' · ')
         : null;
+    final castStr = _joinPeopleField(meta['cast'], limit: 10);
+    final directorStr = _joinPeopleField(meta['director'], limit: 4);
 
     return EnrichedMediaMetadata(
       imdbRating: (rating != null && rating > 0 && rating <= 10)
@@ -267,6 +281,8 @@ class MediaMetadataService {
       ),
       plot: meta['description']?.toString(),
       genres: (genresStr != null && genresStr.isNotEmpty) ? genresStr : null,
+      castNames: castStr,
+      director: directorStr,
       runtime: meta['runtime']?.toString(),
       imdbId: imdbId,
     );
@@ -274,7 +290,7 @@ class MediaMetadataService {
 
   Future<EnrichedMediaMetadata?> _fetchFromTvMaze(String query) async {
     final uri = Uri.parse(
-      'https://api.tvmaze.com/singlesearch/shows?q=${Uri.encodeQueryComponent(query)}',
+      'https://api.tvmaze.com/singlesearch/shows?q=${Uri.encodeQueryComponent(query)}&embed=cast',
     );
     final resp = await http.get(uri).timeout(const Duration(seconds: 7));
     if (resp.statusCode != 200) return null;
@@ -295,13 +311,54 @@ class MediaMetadataService {
         ? genresList.map((e) => e.toString()).take(4).join(' · ')
         : null;
 
+    String? tvMazeCast;
+    final embedded = data['_embedded'];
+    if (embedded is Map && embedded['cast'] is List) {
+      final names = <String>[];
+      final seen = <String>{};
+      for (final entry in (embedded['cast'] as List).take(12)) {
+        if (entry is Map && entry['person'] is Map) {
+          final n = (entry['person']['name']?.toString() ?? '').trim();
+          if (n.length >= 2 && seen.add(n.toLowerCase())) {
+            names.add(n);
+            if (names.length >= 8) break;
+          }
+        }
+      }
+      if (names.isNotEmpty) tvMazeCast = names.join(', ');
+    }
+
     return EnrichedMediaMetadata(
       imdbRating: avg != null ? double.parse(avg.toStringAsFixed(1)) : null,
       posterUrl: poster,
       year: _parseYearPrefix(data['premiered']?.toString()),
       plot: cleanPlot,
       genres: (genresStr != null && genresStr.isNotEmpty) ? genresStr : null,
+      castNames: tvMazeCast,
     );
+  }
+
+  String? _joinPeopleField(dynamic raw, {int limit = 8}) {
+    final names = <String>[];
+    final seen = <String>{};
+    if (raw is List) {
+      for (final item in raw) {
+        final s = item?.toString().trim() ?? '';
+        if (s.length >= 2 && seen.add(s.toLowerCase())) {
+          names.add(s);
+          if (names.length >= limit) break;
+        }
+      }
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      for (final part in raw.split(',')) {
+        final s = part.trim();
+        if (s.length >= 2 && seen.add(s.toLowerCase())) {
+          names.add(s);
+          if (names.length >= limit) break;
+        }
+      }
+    }
+    return names.isEmpty ? null : names.join(', ');
   }
 
   int? _parseYearPrefix(String? raw) {

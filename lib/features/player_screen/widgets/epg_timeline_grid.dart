@@ -819,9 +819,8 @@ class _SynchronizedGuideRow extends StatelessWidget {
                             border: Border(
                               left: i == 0
                                   ? BorderSide.none
-                                  : BorderSide(
-                                      color: AppColors.hairline
-                                          .withValues(alpha: 0.55),
+                                  : const BorderSide(
+                                      color: Color(0x0AFFFFFF),
                                     ),
                             ),
                           ),
@@ -929,9 +928,9 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
             : (_hovered
                 ? AppColors.surface
                 : (widget.isLive && widget.isPlayingRow
-                    ? AppColors.signalAmber.withValues(alpha: 0.06)
+                    ? const Color(0xFF191815)
                     : (widget.isLive
-                        ? AppColors.ink.withValues(alpha: 0.025)
+                        ? const Color(0xFF131419)
                         : AppColors.canvas))));
 
     return MouseRegion(

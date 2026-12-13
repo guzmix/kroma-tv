@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -36,7 +37,12 @@ class VodCatalogView extends ConsumerStatefulWidget {
 
 class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   final TextEditingController _explorerSearchCtrl = TextEditingController();
+  final FocusNode _heroPrimaryFocusNode = FocusNode(debugLabel: 'VodHeroCta');
+  final Map<String, NuvioShelfFocusHandle> _shelfHandles = {};
   Timer? _searchDebounce;
+
+  NuvioShelfFocusHandle _handleFor(String key) =>
+      _shelfHandles.putIfAbsent(key, NuvioShelfFocusHandle.new);
 
   @override
   void didUpdateWidget(covariant VodCatalogView oldWidget) {
@@ -51,6 +57,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _heroPrimaryFocusNode.dispose();
     _explorerSearchCtrl.dispose();
     super.dispose();
   }
@@ -122,6 +129,46 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   Widget _buildCinematicHome(KromaAppState state, KromaController ctrl) {
     final home = widget.isSeries ? state.seriesHomeData : state.movieHomeData;
     final platforms = orderedPlatformEntries(home.platformCounts);
+    final activeDecades = home.decadeCounts.isEmpty
+        ? <(String, String, int, int)>[]
+        : VodTaxonomy.decades
+            .where((d) => (home.decadeCounts[d.$1] ?? 0) > 0)
+            .toList();
+    final genreRowKeys = widget.isSeries
+        ? home.seriesGenreRows.keys.toList()
+        : home.movieGenreRows.keys.toList();
+
+    // Deterministic vertical shelf order so every ↓ / ↑ lands on index 0 (leftmost item)
+    final shelfOrder = <String>[
+      if (home.continueWatching.isNotEmpty) 'continue',
+      if ((widget.isSeries ? home.topSeries.length : home.topMovies.length) > 0)
+        'top25',
+      if (platforms.isNotEmpty) 'platforms',
+      if (home.genreCards.isNotEmpty) 'genres',
+      if (activeDecades.isNotEmpty) 'decades',
+      if (home.directorCards.isNotEmpty) 'directors',
+      if (home.actorCards.isNotEmpty) 'actors',
+      for (final g in genreRowKeys) 'genre_$g',
+    ];
+
+    VoidCallback? moveUpFor(String id) {
+      final idx = shelfOrder.indexOf(id);
+      if (idx < 0) return null;
+      if (idx == 0) {
+        return () {
+          if (_heroPrimaryFocusNode.canRequestFocus) {
+            _heroPrimaryFocusNode.requestFocus();
+          }
+        };
+      }
+      return () => _handleFor(shelfOrder[idx - 1]).focusLeftmost();
+    }
+
+    VoidCallback? moveDownFor(String id) {
+      final idx = shelfOrder.indexOf(id);
+      if (idx < 0 || idx + 1 >= shelfOrder.length) return null;
+      return () => _handleFor(shelfOrder[idx + 1]).focusLeftmost();
+    }
 
     return CustomScrollView(
       key: PageStorageKey('vod_home_${widget.isSeries ? "series" : "movies"}'),
@@ -131,6 +178,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         SliverToBoxAdapter(
           child: _VodHeroBanner(
             isSeries: widget.isSeries,
+            primaryCtaFocusNode: _heroPrimaryFocusNode,
+            onMoveDown: shelfOrder.isNotEmpty
+                ? () => _handleFor(shelfOrder.first).focusLeftmost()
+                : null,
             heroMovies: home.heroMovies,
             heroSeries: home.heroSeries,
             onOpenMovieDetail: _openMovieDetail,
@@ -140,7 +191,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             onToggleSeriesFav: (s) => ctrl.toggleSeriesFavorite(s),
             onEnrichMovie: (m) =>
                 ctrl.enrichMovieIfNeeded(m, fetchDetailPlot: true),
-            onEnrichSeries: (s) => ctrl.enrichSeriesIfNeeded(s),
+            onEnrichSeries: (s) =>
+                ctrl.enrichSeriesIfNeeded(s, fetchCastIfMissing: true),
             onOpenExplorerAll: () => widget.isSeries
                 ? ctrl.openSeriesExplorer()
                 : ctrl.openMovieExplorer(),
@@ -155,8 +207,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Continuar viendo',
-              height: 162,
+              height: 164,
               itemScrollStep: 600,
+              focusHandle: _handleFor('continue'),
+              onMoveUp: moveUpFor('continue'),
+              onMoveDown: moveDownFor('continue'),
               itemCount: home.continueWatching.length,
               itemBuilder: (_, idx) {
                 final item = home.continueWatching[idx];
@@ -184,7 +239,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           child: widget.isSeries
               ? NuvioHorizontalShelf(
                   title: 'Top 25 Series',
-                  height: 286,
+                  height: 292,
+                  focusHandle: _handleFor('top25'),
+                  onMoveUp: moveUpFor('top25'),
+                  onMoveDown: moveDownFor('top25'),
                   onSeeAll: () => ctrl.openSeriesExplorer(
                     sortMode: VodSortMode.acclaimed,
                   ),
@@ -198,21 +256,28 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                         posterUrl: s.posterUrl,
                         year: s.year,
                         rating: s.rating,
-                        metadataFetched: s.metadataFetched,
+                        metadataFetched: s.metadataFetched &&
+                            (s.castNames != null && s.castNames!.isNotEmpty),
                         rankNumber: idx + 1,
                         subtitleExtra:
                             s.platform != 'Otros' ? s.platform : null,
                         isFavorite: s.isFavorite,
                         onTap: () => _openSeriesDetail(s),
                         onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
-                        onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
+                        onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(
+                          s,
+                          fetchCastIfMissing: true,
+                        ),
                       ),
                     );
                   },
                 )
               : NuvioHorizontalShelf(
                   title: 'Top 25 Películas',
-                  height: 286,
+                  height: 292,
+                  focusHandle: _handleFor('top25'),
+                  onMoveUp: moveUpFor('top25'),
+                  onMoveDown: moveDownFor('top25'),
                   onSeeAll: () => ctrl.openMovieExplorer(
                     sortMode: VodSortMode.acclaimed,
                   ),
@@ -226,7 +291,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                         posterUrl: m.posterUrl,
                         year: m.year,
                         rating: m.rating,
-                        metadataFetched: m.metadataFetched,
+                        metadataFetched: m.metadataFetched &&
+                            (m.castNames != null && m.castNames!.isNotEmpty),
                         rankNumber: idx + 1,
                         subtitleExtra:
                             m.platform != 'Otros' ? m.platform : null,
@@ -248,6 +314,9 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
               title: 'Plataformas',
               height: 108,
               itemScrollStep: 520,
+              focusHandle: _handleFor('platforms'),
+              onMoveUp: moveUpFor('platforms'),
+              onMoveDown: moveDownFor('platforms'),
               itemCount: platforms.length,
               itemBuilder: (_, idx) {
                 final entry = platforms[idx];
@@ -269,6 +338,9 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
               title: 'Géneros',
               height: 118,
               itemScrollStep: 520,
+              focusHandle: _handleFor('genres'),
+              onMoveUp: moveUpFor('genres'),
+              onMoveDown: moveDownFor('genres'),
               itemCount: home.genreCards.length,
               itemBuilder: (_, idx) {
                 final card = home.genreCards[idx];
@@ -283,29 +355,71 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           ),
 
         // 6. Decades
-        if (home.decadeCounts.isNotEmpty)
+        if (activeDecades.isNotEmpty)
           SliverToBoxAdapter(
-            child: Builder(
-              builder: (_) {
-                final activeDecades = VodTaxonomy.decades
-                    .where((d) => (home.decadeCounts[d.$1] ?? 0) > 0)
-                    .toList();
-                return NuvioHorizontalShelf(
-                  title: 'Décadas',
-                  height: 108,
-                  itemScrollStep: 480,
-                  itemCount: activeDecades.length,
-                  itemBuilder: (_, idx) {
-                    final d = activeDecades[idx];
-                    return DecadeShelfCard(
-                      decadeId: d.$1,
-                      label: d.$2,
-                      count: home.decadeCounts[d.$1] ?? 0,
-                      onTap: () => widget.isSeries
-                          ? ctrl.openSeriesExplorer(decadeId: d.$1)
-                          : ctrl.openMovieExplorer(decadeId: d.$1),
-                    );
-                  },
+            child: NuvioHorizontalShelf(
+              title: 'Décadas',
+              height: 108,
+              itemScrollStep: 480,
+              focusHandle: _handleFor('decades'),
+              onMoveUp: moveUpFor('decades'),
+              onMoveDown: moveDownFor('decades'),
+              itemCount: activeDecades.length,
+              itemBuilder: (_, idx) {
+                final d = activeDecades[idx];
+                return DecadeShelfCard(
+                  decadeId: d.$1,
+                  label: d.$2,
+                  count: home.decadeCounts[d.$1] ?? 0,
+                  onTap: () => widget.isSeries
+                      ? ctrl.openSeriesExplorer(decadeId: d.$1)
+                      : ctrl.openMovieExplorer(decadeId: d.$1),
+                );
+              },
+            ),
+          ),
+
+        // 6b. Directors shelf (populated automatically from catalog metadata)
+        if (home.directorCards.isNotEmpty)
+          SliverToBoxAdapter(
+            child: NuvioHorizontalShelf(
+              title: 'Directores',
+              height: 108,
+              itemScrollStep: 480,
+              focusHandle: _handleFor('directors'),
+              onMoveUp: moveUpFor('directors'),
+              onMoveDown: moveDownFor('directors'),
+              itemCount: home.directorCards.length,
+              itemBuilder: (_, idx) {
+                final p = home.directorCards[idx];
+                return PersonShelfCardTile(
+                  person: p,
+                  onTap: () => widget.isSeries
+                      ? ctrl.openSeriesExplorer(person: p.name)
+                      : ctrl.openMovieExplorer(person: p.name),
+                );
+              },
+            ),
+          ),
+
+        // 6c. Actors / Cast shelf (populated automatically from catalog metadata)
+        if (home.actorCards.isNotEmpty)
+          SliverToBoxAdapter(
+            child: NuvioHorizontalShelf(
+              title: 'Actores',
+              height: 108,
+              itemScrollStep: 480,
+              focusHandle: _handleFor('actors'),
+              onMoveUp: moveUpFor('actors'),
+              onMoveDown: moveDownFor('actors'),
+              itemCount: home.actorCards.length,
+              itemBuilder: (_, idx) {
+                final p = home.actorCards[idx];
+                return PersonShelfCardTile(
+                  person: p,
+                  onTap: () => widget.isSeries
+                      ? ctrl.openSeriesExplorer(person: p.name)
+                      : ctrl.openMovieExplorer(person: p.name),
                 );
               },
             ),
@@ -317,7 +431,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 282,
+                height: 288,
+                focusHandle: _handleFor('genre_${entry.key}'),
+                onMoveUp: moveUpFor('genre_${entry.key}'),
+                onMoveDown: moveDownFor('genre_${entry.key}'),
                 onSeeAll: () => ctrl.openMovieExplorer(genre: entry.key),
                 itemCount: entry.value.length,
                 itemBuilder: (_, idx) {
@@ -351,7 +468,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 282,
+                height: 288,
+                focusHandle: _handleFor('genre_${entry.key}'),
+                onMoveUp: moveUpFor('genre_${entry.key}'),
+                onMoveDown: moveDownFor('genre_${entry.key}'),
                 onSeeAll: () => ctrl.openSeriesExplorer(genre: entry.key),
                 itemCount: entry.value.length,
                 itemBuilder: (_, idx) {
@@ -397,6 +517,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         widget.isSeries ? state.seriesGenreFilter : state.movieGenreFilter;
     final selectedDecade =
         widget.isSeries ? state.seriesDecadeFilter : state.movieDecadeFilter;
+    final selectedPerson =
+        widget.isSeries ? state.seriesPersonFilter : state.moviePersonFilter;
     final onlyFav =
         widget.isSeries ? state.seriesOnlyFavorites : state.movieOnlyFavorites;
     final sortMode =
@@ -410,10 +532,15 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     final availableDecades = VodTaxonomy.decades
         .where((d) => (home.decadeCounts[d.$1] ?? 0) > 0)
         .toList();
+    final availablePeople = <PersonShelfCard>[
+      ...home.directorCards,
+      ...home.actorCards,
+    ];
 
     final hasAnyFilter = selectedPlatform != null ||
         selectedGenre != null ||
         selectedDecade != null ||
+        selectedPerson != null ||
         onlyFav ||
         searchQuery.isNotEmpty;
 
@@ -431,6 +558,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 .firstOrNull
                 ?.$2 ??
             selectedDecade,
+      ?selectedPerson,
       if (onlyFav) 'Favoritos',
     ];
 
@@ -503,7 +631,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       labelText: widget.isSeries
                           ? 'Buscar series'
                           : 'Buscar películas',
-                      hintText: 'Escribe un título',
+                      hintText: 'Título, actor o director',
                       onChanged: _onSearchChanged,
                       prefixIcon: const Icon(
                         Icons.search_rounded,
@@ -621,6 +749,39 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                       }
                     },
                   ),
+                  if (availablePeople.isNotEmpty || selectedPerson != null)
+                    _FilterDropdownControl<String>(
+                      label: selectedPerson ?? 'Reparto / Dirección',
+                      active: selectedPerson != null,
+                      items: [
+                        const PopupMenuItem<String>(
+                          value: _kAllFilterSentinel,
+                          child: Text('Todos los actores y directores'),
+                        ),
+                        ...availablePeople.take(35).map(
+                          (p) => PopupMenuItem<String>(
+                            value: p.name,
+                            child: Text(
+                              '${p.name} (${p.isDirector ? "Dir." : "Reparto"})',
+                            ),
+                          ),
+                        ),
+                      ],
+                      onSelected: (val) {
+                        final clear = val == _kAllFilterSentinel;
+                        if (widget.isSeries) {
+                          ctrl.updateSeriesExplorerFilters(
+                            person: clear ? null : val,
+                            clearPerson: clear,
+                          );
+                        } else {
+                          ctrl.updateMovieExplorerFilters(
+                            person: clear ? null : val,
+                            clearPerson: clear,
+                          );
+                        }
+                      },
+                    ),
                   TvFocusable(
                     onTap: () {
                       if (widget.isSeries) {
@@ -756,12 +917,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 )
               : GridView.builder(
                   scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-                  padding: const EdgeInsets.fromLTRB(28, 22, 28, 36),
+                  padding: const EdgeInsets.fromLTRB(28, 24, 28, 42),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                     maxCrossAxisExtent: 184,
-                    childAspectRatio: 0.58,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 22,
+                    childAspectRatio: 0.57,
+                    crossAxisSpacing: 18,
+                    mainAxisSpacing: 26,
                   ),
                   itemCount: count,
                   itemBuilder: (_, idx) {
@@ -815,6 +976,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 /// Full-bleed auto-rotating Cinema Hero Banner (zero eyebrow pills, zero boxed ratings).
 class _VodHeroBanner extends StatefulWidget {
   final bool isSeries;
+  final FocusNode primaryCtaFocusNode;
+  final VoidCallback? onMoveDown;
   final List<VodItem> heroMovies;
   final List<SeriesSummary> heroSeries;
   final void Function(VodItem) onOpenMovieDetail;
@@ -829,6 +992,8 @@ class _VodHeroBanner extends StatefulWidget {
 
   const _VodHeroBanner({
     required this.isSeries,
+    required this.primaryCtaFocusNode,
+    this.onMoveDown,
     required this.heroMovies,
     required this.heroSeries,
     required this.onOpenMovieDetail,
@@ -890,10 +1055,16 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
     final i = _index.clamp(0, _count - 1);
     if (widget.isSeries) {
       final s = widget.heroSeries[i];
-      if (!s.metadataFetched) widget.onEnrichSeries(s);
+      if (!s.metadataFetched || s.castNames == null || s.castNames!.isEmpty) {
+        widget.onEnrichSeries(s);
+      }
     } else {
       final m = widget.heroMovies[i];
-      if (!m.metadataFetched || m.plot == null || m.plot!.isEmpty) {
+      if (!m.metadataFetched ||
+          m.plot == null ||
+          m.plot!.isEmpty ||
+          m.castNames == null ||
+          m.castNames!.isEmpty) {
         widget.onEnrichMovie(m);
       }
     }
@@ -1004,6 +1175,163 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
               ),
             ),
 
+            // Left Editorial Content Block (placed before top-right actions in focus order
+            // so ↓ from TopHeaderBar lands cleanly on the leftmost CTA, and ↓ jumps to leftmost card)
+            Positioned(
+              left: 34,
+              bottom: 30,
+              right: 220,
+              child: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) {
+                  if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                      event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                      widget.onMoveDown != null) {
+                    widget.onMoveDown!();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 580),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: AppFonts.display,
+                          fontSize: 46,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.2,
+                          height: 1.02,
+                          color: AppColors.ink,
+                          shadows: [
+                            Shadow(color: Colors.black87, blurRadius: 20),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      if (metaPieces.isNotEmpty)
+                        Wrap(
+                          spacing: 16,
+                          runSpacing: 4,
+                          children: metaPieces
+                              .map(
+                                (piece) => Text(
+                                  piece,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                    color: AppColors.inkSecondary,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      const SizedBox(height: 10),
+
+                      MultiSourceRatingBreakdown(
+                        compositeRating: rating,
+                        imdbRating: imdb,
+                        letterboxdRating5: lb5,
+                        tmdbRating: tmdb,
+                        voteCount: votes,
+                        loading: !fetched,
+                        compact: true,
+                      ),
+
+                      const SizedBox(height: 12),
+
+                      if (plot != null && plot.trim().isNotEmpty)
+                        Text(
+                          plot.trim(),
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13.5,
+                            height: 1.48,
+                            color: Color(0xFFB5B9C4),
+                          ),
+                        ),
+                      const SizedBox(height: 18),
+
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          FilledButton(
+                            focusNode: widget.primaryCtaFocusNode,
+                            onPressed: () {
+                              if (movie != null) {
+                                widget.onOpenMovieDetail(movie);
+                              } else if (series != null) {
+                                widget.onOpenSeriesDetail(series);
+                              }
+                            },
+                            style: FilledButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 22,
+                                vertical: 13,
+                              ),
+                            ),
+                            child: const Text('Ver detalles'),
+                          ),
+                          if (movie != null)
+                            OutlinedButton.icon(
+                              onPressed: () => widget.onPlayMovie(movie),
+                              style: OutlinedButton.styleFrom(
+                                backgroundColor:
+                                    AppColors.ink.withValues(alpha: 0.11),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 18,
+                                  vertical: 12,
+                                ),
+                              ),
+                              icon:
+                                  const Icon(Icons.play_arrow_rounded, size: 19),
+                              label: Text(
+                                movie.hasResume ? 'Continuar' : 'Reproducir',
+                              ),
+                            ),
+                          IconButton(
+                            tooltip: isFav
+                                ? 'Quitar de favoritos'
+                                : 'Añadir a favoritos',
+                            onPressed: () {
+                              if (movie != null) {
+                                widget.onToggleMovieFav(movie);
+                              } else if (series != null) {
+                                widget.onToggleSeriesFav(series);
+                              }
+                            },
+                            icon: Icon(
+                              isFav
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              size: 20,
+                              color: isFav
+                                  ? AppColors.onAirRed
+                                  : AppColors.inkSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
             // Top-right borderless ghost links (Favoritos, Explorar)
             Positioned(
               top: 16,
@@ -1023,145 +1351,6 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                     onTap: widget.onOpenExplorerAll,
                   ),
                 ],
-              ),
-            ),
-
-            // Left Editorial Content Block
-            Positioned(
-              left: 34,
-              bottom: 30,
-              right: 220,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 580),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: AppFonts.display,
-                        fontSize: 46,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.2,
-                        height: 1.02,
-                        color: AppColors.ink,
-                        shadows: [
-                          Shadow(color: Colors.black87, blurRadius: 20),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-
-                    if (metaPieces.isNotEmpty)
-                      Wrap(
-                        spacing: 16,
-                        runSpacing: 4,
-                        children: metaPieces
-                            .map(
-                              (piece) => Text(
-                                piece,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                  color: AppColors.inkSecondary,
-                                ),
-                              ),
-                            )
-                            .toList(),
-                      ),
-                    const SizedBox(height: 10),
-
-                    MultiSourceRatingBreakdown(
-                      compositeRating: rating,
-                      imdbRating: imdb,
-                      letterboxdRating5: lb5,
-                      tmdbRating: tmdb,
-                      voteCount: votes,
-                      loading: !fetched,
-                      compact: true,
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    if (plot != null && plot.trim().isNotEmpty)
-                      Text(
-                        plot.trim(),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          height: 1.48,
-                          color: Color(0xFFB5B9C4),
-                        ),
-                      ),
-                    const SizedBox(height: 18),
-
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        FilledButton(
-                          onPressed: () {
-                            if (movie != null) {
-                              widget.onOpenMovieDetail(movie);
-                            } else if (series != null) {
-                              widget.onOpenSeriesDetail(series);
-                            }
-                          },
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 22,
-                              vertical: 13,
-                            ),
-                          ),
-                          child: const Text('Ver detalles'),
-                        ),
-                        if (movie != null)
-                          OutlinedButton.icon(
-                            onPressed: () => widget.onPlayMovie(movie),
-                            style: OutlinedButton.styleFrom(
-                              backgroundColor:
-                                  AppColors.ink.withValues(alpha: 0.11),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 12,
-                              ),
-                            ),
-                            icon: const Icon(Icons.play_arrow_rounded, size: 19),
-                            label: Text(
-                              movie.hasResume ? 'Continuar' : 'Reproducir',
-                            ),
-                          ),
-                        IconButton(
-                          tooltip: isFav
-                              ? 'Quitar de favoritos'
-                              : 'Añadir a favoritos',
-                          onPressed: () {
-                            if (movie != null) {
-                              widget.onToggleMovieFav(movie);
-                            } else if (series != null) {
-                              widget.onToggleSeriesFav(series);
-                            }
-                          },
-                          icon: Icon(
-                            isFav
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
-                            size: 20,
-                            color: isFav
-                                ? AppColors.onAirRed
-                                : AppColors.inkSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
               ),
             ),
 

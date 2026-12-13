@@ -26,9 +26,12 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
   void initState() {
     super.initState();
     _movie = widget.movie;
-    if (!_movie.metadataFetched ||
+    final needsData = !_movie.metadataFetched ||
         _movie.plot == null ||
-        _movie.plot!.isEmpty) {
+        _movie.plot!.isEmpty ||
+        _movie.castNames == null ||
+        _movie.castNames!.isEmpty;
+    if (needsData) {
       Future.microtask(() async {
         final enriched = await ref
             .read(kromaControllerProvider.notifier)
@@ -43,8 +46,8 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final badge = ChannelNameNormalizer.extractBadgeFromName(_movie.title);
     final screen = MediaQuery.sizeOf(context);
-    final modalW = (screen.width - 40).clamp(320.0, 760.0);
-    final modalMaxH = (screen.height - 32).clamp(320.0, 560.0);
+    final modalW = (screen.width - 40).clamp(320.0, 780.0);
+    final modalMaxH = (screen.height - 32).clamp(340.0, 610.0);
 
     final metaItems = <String>[
       if (_movie.year != null) '${_movie.year}',
@@ -198,22 +201,39 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                           const SizedBox(height: 16),
 
                           ConstrainedBox(
-                            constraints: const BoxConstraints(maxHeight: 160),
+                            constraints: const BoxConstraints(maxHeight: 205),
                             child: SingleChildScrollView(
-                              child: Text(
-                                (_movie.plot != null &&
-                                        _movie.plot!.trim().isNotEmpty)
-                                    ? _movie.plot!.trim()
-                                    : 'Sin sinopsis disponible.',
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  height: 1.52,
-                                  color: AppColors.inkSecondary,
-                                ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    (_movie.plot != null &&
+                                            _movie.plot!.trim().isNotEmpty)
+                                        ? _movie.plot!.trim()
+                                        : 'Sin sinopsis disponible.',
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.5,
+                                      color: AppColors.inkSecondary,
+                                    ),
+                                  ),
+                                  if (_movie.directorList.isNotEmpty ||
+                                      _movie.castList.isNotEmpty) ...[
+                                    const SizedBox(height: 14),
+                                    _CreditsSection(
+                                      directors: _movie.directorList,
+                                      cast: _movie.castList,
+                                      onSelectPerson: (name) {
+                                        Navigator.of(context).pop();
+                                        ctrl.openMovieExplorer(person: name);
+                                      },
+                                    ),
+                                  ],
+                                ],
                               ),
                             ),
                           ),
-                          const SizedBox(height: 22),
+                          const SizedBox(height: 20),
 
                           Wrap(
                             spacing: 10,
@@ -366,10 +386,14 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
         }
       });
     }
-    if (!_series.metadataFetched) {
+    final needsCast =
+        !_series.metadataFetched ||
+        _series.castNames == null ||
+        _series.castNames!.isEmpty;
+    if (needsCast) {
       final enriched = await ref
           .read(kromaControllerProvider.notifier)
-          .enrichSeriesIfNeeded(_series);
+          .enrichSeriesIfNeeded(_series, fetchCastIfMissing: true);
       if (mounted) setState(() => _series = enriched);
     }
   }
@@ -541,6 +565,19 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                               color: AppColors.inkSecondary,
                             ),
                           ),
+                          if (_series.directorList.isNotEmpty ||
+                              _series.castList.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            _CreditsSection(
+                              directors: _series.directorList,
+                              cast: _series.castList,
+                              compact: true,
+                              onSelectPerson: (name) {
+                                Navigator.of(context).pop();
+                                ctrl.openSeriesExplorer(person: name);
+                              },
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -767,4 +804,128 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
           color: AppColors.inkMuted,
         ),
       );
+}
+
+/// Unboxed clickable credits block (Dirección & Reparto) — zero pill boxes.
+class _CreditsSection extends StatelessWidget {
+  final List<String> directors;
+  final List<String> cast;
+  final bool compact;
+  final ValueChanged<String> onSelectPerson;
+
+  const _CreditsSection({
+    required this.directors,
+    required this.cast,
+    this.compact = false,
+    required this.onSelectPerson,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final visibleCast = cast.take(compact ? 5 : 8).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (directors.isNotEmpty) ...[
+          _CreditRow(
+            label: 'Dirección',
+            names: directors.take(3).toList(),
+            onSelect: onSelectPerson,
+          ),
+          if (visibleCast.isNotEmpty) SizedBox(height: compact ? 5 : 7),
+        ],
+        if (visibleCast.isNotEmpty)
+          _CreditRow(
+            label: 'Reparto',
+            names: visibleCast,
+            onSelect: onSelectPerson,
+          ),
+      ],
+    );
+  }
+}
+
+class _CreditRow extends StatelessWidget {
+  final String label;
+  final List<String> names;
+  final ValueChanged<String> onSelect;
+
+  const _CreditRow({
+    required this.label,
+    required this.names,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            color: AppColors.inkMuted,
+          ),
+        ),
+        for (var i = 0; i < names.length; i++)
+          _PersonTextLink(
+            name: names[i],
+            showComma: i < names.length - 1,
+            onTap: () => onSelect(names[i]),
+          ),
+      ],
+    );
+  }
+}
+
+class _PersonTextLink extends StatelessWidget {
+  final String name;
+  final bool showComma;
+  final VoidCallback onTap;
+
+  const _PersonTextLink({
+    required this.name,
+    required this.showComma,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) => Container(
+        padding: focused
+            ? const EdgeInsets.symmetric(horizontal: 5, vertical: 1)
+            : EdgeInsets.zero,
+        decoration: focused
+            ? BoxDecoration(
+                color: AppColors.surfaceLift,
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: AppColors.focusRing, width: 1.2),
+              )
+            : null,
+        child: Text(
+          showComma ? '$name,' : name,
+          style: TextStyle(
+            fontSize: 12.2,
+            fontWeight: (highlighted || focused)
+                ? FontWeight.w600
+                : FontWeight.w500,
+            color: (highlighted || focused)
+                ? AppColors.ink
+                : AppColors.ink.withValues(alpha: 0.84),
+            decoration: (highlighted && !focused)
+                ? TextDecoration.underline
+                : TextDecoration.none,
+            decorationColor: AppColors.inkSecondary,
+          ),
+        ),
+      ),
+    );
+  }
 }

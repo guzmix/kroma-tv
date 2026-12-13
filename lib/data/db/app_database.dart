@@ -45,7 +45,7 @@ class AppDatabase {
 
     return openDatabase(
       dbPath,
-      version: 4,
+      version: 5,
       onConfigure: (db) async {
         await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA synchronous = NORMAL');
@@ -152,6 +152,10 @@ class AppDatabase {
           await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_year ON vod_items(content_type, year)');
           await _backfillVodTaxonomy(db);
         }
+        if (oldVersion < 5) {
+          await _safeAddColumn(db, 'vod_items', 'cast_names TEXT');
+          await _safeAddColumn(db, 'vod_items', 'director TEXT');
+        }
       },
     );
   }
@@ -255,6 +259,8 @@ class AppDatabase {
         rank_score REAL NOT NULL DEFAULT 5.5,
         plot TEXT,
         genres TEXT,
+        cast_names TEXT,
+        director TEXT,
         runtime TEXT,
         imdb_id TEXT,
         xtream_vod_id TEXT,
@@ -956,6 +962,8 @@ class AppDatabase {
           'rank_score',
           'plot',
           'genres',
+          'cast_names',
+          'director',
           'runtime',
           'imdb_id',
           'backdrop_url',
@@ -1001,6 +1009,8 @@ class AppDatabase {
               map['rank_score'] = old['rank_score'] ?? map['rank_score'];
               map['plot'] = old['plot'] ?? map['plot'];
               map['genres'] = old['genres'] ?? map['genres'];
+              map['cast_names'] = old['cast_names'] ?? map['cast_names'];
+              map['director'] = old['director'] ?? map['director'];
               map['runtime'] = old['runtime'] ?? map['runtime'];
               map['imdb_id'] = old['imdb_id'] ?? map['imdb_id'];
               map['backdrop_url'] = old['backdrop_url'] ?? map['backdrop_url'];
@@ -1232,6 +1242,8 @@ class AppDatabase {
         MAX(rank_score) AS max_rank,
         MAX(plot) AS plot_txt,
         MAX(genres) AS genres_txt,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
         MAX(imdb_id) AS imdb,
         MAX(xtream_series_id) AS xt_sid,
         COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
@@ -1271,6 +1283,8 @@ class AppDatabase {
       rankScore: (r['max_rank'] as num?)?.toDouble() ?? 5.5,
       plot: r['plot_txt'] as String?,
       genres: r['genres_txt'] as String?,
+      castNames: r['cast_txt'] as String?,
+      director: r['dir_txt'] as String?,
       imdbId: r['imdb'] as String?,
       xtreamSeriesId: r['xt_sid'] as String?,
       seasonCount: (r['seasons_cnt'] as int?) ?? 1,
@@ -1356,6 +1370,8 @@ class AppDatabase {
       if (cnt > 0) decadeCounts[d.$1] = cnt;
     }
 
+    final people = await queryPeopleShelves(type, playlistId: playlistId);
+
     if (type == MediaContentType.movie) {
       final top25 = await queryUnifiedMovies(
         playlistId: playlistId,
@@ -1407,6 +1423,8 @@ class AppDatabase {
         platformCounts: platformCounts,
         genreCards: polishedGenreCards,
         decadeCounts: decadeCounts,
+        directorCards: people.directors,
+        actorCards: people.actors,
         movieGenreRows: movieGenreRows,
       );
     } else {
@@ -1463,9 +1481,146 @@ class AppDatabase {
         platformCounts: platformCounts,
         genreCards: polishedGenreCards,
         decadeCounts: decadeCounts,
+        directorCards: people.directors,
+        actorCards: people.actors,
         seriesGenreRows: seriesGenreRows,
       );
     }
+  }
+
+  /// Aggregates the most frequent directors and actors across enriched movies or series.
+  Future<({List<PersonShelfCard> directors, List<PersonShelfCard> actors})>
+      queryPeopleShelves(
+    MediaContentType type, {
+    int? playlistId,
+  }) async {
+    final db = await database;
+    final t = type.name;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final args = playlistId != null ? <Object?>[t, playlistId] : <Object?>[t];
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        COALESCE(series_name, clean_title) AS title_key,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
+        MAX(rank_score) AS top_rank,
+        MAX(CASE WHEN backdrop_url IS NOT NULL THEN backdrop_url ELSE poster_url END) AS preview_img
+      FROM vod_items
+      WHERE content_type = ?
+        AND ((cast_names IS NOT NULL AND cast_names != '')
+          OR (director IS NOT NULL AND director != ''))$plClause
+      GROUP BY normalized_title
+      ORDER BY top_rank DESC
+      LIMIT 600
+      ''',
+      args,
+    );
+
+    final dirCounts = <String, int>{};
+    final dirLabels = <String, String>{};
+    final dirImages = <String, String?>{};
+    final dirScore = <String, double>{};
+
+    final actCounts = <String, int>{};
+    final actLabels = <String, String>{};
+    final actImages = <String, String?>{};
+    final actScore = <String, double>{};
+
+    void accumulate(
+      String? raw,
+      Map<String, int> counts,
+      Map<String, String> labels,
+      Map<String, String?> images,
+      Map<String, double> scores,
+      double rank,
+      String? img,
+    ) {
+      if (raw == null || raw.trim().isEmpty) return;
+      final seenInTitle = <String>{};
+      for (final part in raw.split(RegExp(r'[,;|]'))) {
+        final name = part.trim();
+        if (name.length < 2) continue;
+        final key = name.toLowerCase();
+        if (!seenInTitle.add(key)) continue;
+        counts[key] = (counts[key] ?? 0) + 1;
+        labels.putIfAbsent(key, () => name);
+        if (img != null && img.startsWith('http') && images[key] == null) {
+          images[key] = img;
+        }
+        scores[key] = (scores[key] ?? 0) + rank;
+      }
+    }
+
+    for (final r in rows) {
+      final rank = (r['top_rank'] as num?)?.toDouble() ?? 5.0;
+      final img = r['preview_img'] as String?;
+      accumulate(
+        r['dir_txt'] as String?,
+        dirCounts,
+        dirLabels,
+        dirImages,
+        dirScore,
+        rank,
+        img,
+      );
+      accumulate(
+        r['cast_txt'] as String?,
+        actCounts,
+        actLabels,
+        actImages,
+        actScore,
+        rank,
+        img,
+      );
+    }
+
+    List<PersonShelfCard> buildSorted(
+      Map<String, int> counts,
+      Map<String, String> labels,
+      Map<String, String?> images,
+      Map<String, double> scores,
+      bool isDirector,
+      int limit,
+    ) {
+      final keys = counts.keys.toList()
+        ..sort((a, b) {
+          final cmp = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+          if (cmp != 0) return cmp;
+          return (scores[b] ?? 0).compareTo(scores[a] ?? 0);
+        });
+      return keys
+          .take(limit)
+          .map(
+            (k) => PersonShelfCard(
+              name: labels[k]!,
+              isDirector: isDirector,
+              count: counts[k] ?? 1,
+              previewImageUrl: images[k],
+            ),
+          )
+          .toList();
+    }
+
+    return (
+      directors: buildSorted(
+        dirCounts,
+        dirLabels,
+        dirImages,
+        dirScore,
+        true,
+        18,
+      ),
+      actors: buildSorted(
+        actCounts,
+        actLabels,
+        actImages,
+        actScore,
+        false,
+        24,
+      ),
+    );
   }
 
   /// Unified cross-platform Movie explorer combining Platform × Genre × Decade × Favorites × Search.
@@ -1474,6 +1629,7 @@ class AppDatabase {
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
@@ -1503,12 +1659,22 @@ class AppDatabase {
         args.add(d.$4);
       }
     }
+    if (person != null && person.trim().isNotEmpty) {
+      final like = '%${person.trim()}%';
+      whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
+      args.add(like);
+      args.add(like);
+    }
     if (onlyFavorites) {
       whereParts.add('is_favorite = 1');
     }
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
       final like = '%${searchQuery.trim()}%';
-      whereParts.add('(clean_title LIKE ? OR title LIKE ?)');
+      whereParts.add(
+        '(clean_title LIKE ? OR title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+      );
+      args.add(like);
+      args.add(like);
       args.add(like);
       args.add(like);
     }
@@ -1552,6 +1718,7 @@ class AppDatabase {
     String? platform,
     String? genre,
     String? decadeId,
+    String? person,
     bool onlyFavorites = false,
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
@@ -1581,12 +1748,22 @@ class AppDatabase {
         args.add(d.$4);
       }
     }
+    if (person != null && person.trim().isNotEmpty) {
+      final like = '%${person.trim()}%';
+      whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
+      args.add(like);
+      args.add(like);
+    }
     if (onlyFavorites) {
       whereParts.add('is_favorite = 1');
     }
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
       final like = '%${searchQuery.trim()}%';
-      whereParts.add('(series_name LIKE ? OR clean_title LIKE ?)');
+      whereParts.add(
+        '(series_name LIKE ? OR clean_title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+      );
+      args.add(like);
+      args.add(like);
       args.add(like);
       args.add(like);
     }
@@ -1622,6 +1799,8 @@ class AppDatabase {
         MAX(rank_score) AS max_rank,
         MAX(plot) AS plot_txt,
         MAX(genres) AS genres_txt,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
         MAX(imdb_id) AS imdb,
         MAX(xtream_series_id) AS xt_sid,
         COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
@@ -1718,6 +1897,8 @@ class AppDatabase {
     String? plot,
     String? genres,
     String? canonicalGenre,
+    String? castNames,
+    String? director,
     String? runtime,
     String? imdbId,
   }) async {
@@ -1742,6 +1923,12 @@ class AppDatabase {
     if (canonicalGenre != null && canonicalGenre != 'Otros') {
       values['canonical_genre'] = canonicalGenre;
     }
+    if (castNames != null && castNames.isNotEmpty) {
+      values['cast_names'] = castNames;
+    }
+    if (director != null && director.isNotEmpty) {
+      values['director'] = director;
+    }
     if (runtime != null && runtime.isNotEmpty) values['runtime'] = runtime;
     if (imdbId != null && imdbId.isNotEmpty) values['imdb_id'] = imdbId;
 
@@ -1763,6 +1950,8 @@ class AppDatabase {
     String? plot,
     String? genres,
     String? canonicalGenre,
+    String? castNames,
+    String? director,
     String? imdbId,
   }) async {
     final db = await database;
@@ -1785,6 +1974,12 @@ class AppDatabase {
     if (genres != null && genres.isNotEmpty) values['genres'] = genres;
     if (canonicalGenre != null && canonicalGenre != 'Otros') {
       values['canonical_genre'] = canonicalGenre;
+    }
+    if (castNames != null && castNames.isNotEmpty) {
+      values['cast_names'] = castNames;
+    }
+    if (director != null && director.isNotEmpty) {
+      values['director'] = director;
     }
     if (imdbId != null && imdbId.isNotEmpty) values['imdb_id'] = imdbId;
 

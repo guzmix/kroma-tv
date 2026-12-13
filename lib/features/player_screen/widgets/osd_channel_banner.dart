@@ -6,6 +6,7 @@ import 'package:media_kit/media_kit.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/platform_capabilities.dart';
 import '../../../data/db/app_database.dart';
+import '../../../data/models/channel.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../vod/widgets/vod_poster_card.dart';
@@ -370,6 +371,138 @@ class OsdChannelBanner extends ConsumerWidget {
                                 color: AppColors.inkSecondary,
                                 onPressed: () => ctrl.zapRelative(1),
                               ),
+                              if (state.recentChannels.isNotEmpty)
+                                _OsdPopupFocusRing(
+                                  borderRadius: 8,
+                                  child: PopupMenuButton<Channel>(
+                                    tooltip: 'Canales recientes',
+                                    constraints: const BoxConstraints(
+                                      minWidth: 260,
+                                      maxWidth: 340,
+                                      maxHeight: 380,
+                                    ),
+                                    onSelected: (ch) => ctrl.playChannel(
+                                      ch,
+                                      keepGuideOpen: false,
+                                    ),
+                                    itemBuilder: (_) => state.recentChannels
+                                        .take(10)
+                                        .map((ch) {
+                                      final isCur =
+                                          state.playingChannel?.id == ch.id;
+                                      final prog = AppDatabase.lookupLiveProgram(
+                                        ch,
+                                        state.nowPlayingEpg,
+                                      );
+                                      return PopupMenuItem<Channel>(
+                                        value: ch,
+                                        height: 46,
+                                        child: Row(
+                                          children: [
+                                            SizedBox(
+                                              width: 28,
+                                              height: 20,
+                                              child: (ch.logoUrl != null &&
+                                                      ch.logoUrl!
+                                                          .startsWith('http'))
+                                                  ? CachedNetworkImage(
+                                                      imageUrl: ch.logoUrl!,
+                                                      fit: BoxFit.contain,
+                                                      memCacheWidth: 64,
+                                                      errorWidget: (_, _, _) =>
+                                                          const Icon(
+                                                        Icons.tv_rounded,
+                                                        size: 16,
+                                                        color:
+                                                            AppColors.inkMuted,
+                                                      ),
+                                                    )
+                                                  : const Icon(
+                                                      Icons.tv_rounded,
+                                                      size: 16,
+                                                      color: AppColors.inkMuted,
+                                                    ),
+                                            ),
+                                            const SizedBox(width: 10),
+                                            Expanded(
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    ch.name,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 12.8,
+                                                      fontWeight: isCur
+                                                          ? FontWeight.w600
+                                                          : FontWeight.w500,
+                                                      color: AppColors.ink,
+                                                    ),
+                                                  ),
+                                                  if (prog != null)
+                                                    Text(
+                                                      prog.title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 11,
+                                                        color:
+                                                            AppColors.inkMuted,
+                                                      ),
+                                                    ),
+                                                ],
+                                              ),
+                                            ),
+                                            if (isCur) ...[
+                                              const SizedBox(width: 8),
+                                              const Icon(
+                                                Icons.graphic_eq_rounded,
+                                                size: 14,
+                                                color: AppColors.playingGreen,
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    }).toList(),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                        vertical: 8,
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            Icons.history_rounded,
+                                            size: 18,
+                                            color: AppColors.inkSecondary,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            'Recientes',
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w500,
+                                              color: AppColors.inkSecondary,
+                                            ),
+                                          ),
+                                          SizedBox(width: 2),
+                                          Icon(
+                                            Icons.keyboard_arrow_down_rounded,
+                                            size: 15,
+                                            color: AppColors.inkMuted,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
                             ],
                             if (audioTracks.length > 1)
                               _OsdPopupFocusRing(
@@ -525,7 +658,8 @@ class OsdChannelBanner extends ConsumerWidget {
 
 class _OsdPopupFocusRing extends StatefulWidget {
   final Widget child;
-  const _OsdPopupFocusRing({required this.child});
+  final double? borderRadius;
+  const _OsdPopupFocusRing({required this.child, this.borderRadius});
 
   @override
   State<_OsdPopupFocusRing> createState() => _OsdPopupFocusRingState();
@@ -533,25 +667,37 @@ class _OsdPopupFocusRing extends StatefulWidget {
 
 class _OsdPopupFocusRingState extends State<_OsdPopupFocusRing> {
   bool _focused = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
+    final isPill = widget.borderRadius != null;
     return Focus(
       canRequestFocus: false,
       onFocusChange: (f) {
         if (_focused != f) setState(() => _focused = f);
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 110),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: _focused ? AppColors.surfaceLift : Colors.transparent,
-          border: Border.all(
-            color: _focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.5,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          decoration: BoxDecoration(
+            shape: isPill ? BoxShape.rectangle : BoxShape.circle,
+            borderRadius:
+                isPill ? BorderRadius.circular(widget.borderRadius!) : null,
+            color: _focused
+                ? AppColors.surfaceLift
+                : (_hovered
+                    ? AppColors.ink.withValues(alpha: 0.08)
+                    : Colors.transparent),
+            border: Border.all(
+              color: _focused ? AppColors.focusRing : Colors.transparent,
+              width: 1.5,
+            ),
           ),
+          child: widget.child,
         ),
-        child: widget.child,
       ),
     );
   }
