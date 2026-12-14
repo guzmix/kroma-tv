@@ -979,6 +979,64 @@ class AppDatabase {
     return scoredHits.take(40).map((e) => e.$2).toList();
   }
 
+  /// Returns all alternate versions/streams of the same logical channel
+  /// (e.g., La 1 4K, La 1 Full HD, La 1 HD, La 1 SD) within the same playlist,
+  /// sorted from highest to lowest quality.
+  Future<List<Channel>> getChannelVariants(Channel channel) async {
+    final norm = channel.normalizedName.isNotEmpty
+        ? channel.normalizedName
+        : ChannelNameNormalizer.normalize(channel.name);
+    if (norm.isEmpty) return [channel];
+
+    final db = await database;
+    final rows = await db.query(
+      'channels',
+      where: 'is_hidden = 0 AND playlist_id = ? AND normalized_name = ?',
+      whereArgs: [channel.playlistId, norm],
+      orderBy: 'channel_number ASC',
+      limit: 40,
+    );
+    final variants = rows.map(Channel.fromMap).toList();
+    if (variants.isEmpty) return [channel];
+    if (channel.id != null && !variants.any((c) => c.id == channel.id)) {
+      variants.insert(0, channel);
+    }
+    return sortChannelVariants(variants);
+  }
+
+  /// Sorts channel variants by resolution quality (4K -> FHD -> HD -> other -> SD),
+  /// then by channel number, deduplicating identical stream URLs.
+  static List<Channel> sortChannelVariants(List<Channel> channels) {
+    int rankFor(Channel c) {
+      final badge = ChannelNameNormalizer.extractBadgeFromName(c.name);
+      return switch (badge) {
+        '4K' => 0,
+        'FHD' => 1,
+        'HD' => 2,
+        null => 3,
+        'SD' => 4,
+        _ => 3,
+      };
+    }
+
+    final seenUrls = <String>{};
+    final deduped = <Channel>[];
+    for (final c in channels) {
+      final key = c.streamUrl.trim();
+      if (key.isEmpty || seenUrls.add(key)) {
+        deduped.add(c);
+      }
+    }
+    deduped.sort((a, b) {
+      final r = rankFor(a).compareTo(rankFor(b));
+      if (r != 0) return r;
+      final n = a.channelNumber.compareTo(b.channelNumber);
+      if (n != 0) return n;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return deduped;
+  }
+
   static EpgProgram? lookupLiveProgram(
     Channel channel,
     Map<String, EpgProgram> nowMap,

@@ -63,7 +63,8 @@ class QuickSearchOverlay extends ConsumerStatefulWidget {
 
 class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   final _ctrl = TextEditingController();
-  final _focusNode = FocusNode();
+  final _focusNode = FocusNode(debugLabel: 'QuickSearchInput');
+  final _resultsFocusNode = FocusNode(debugLabel: 'QuickSearchResults');
   final _scrollCtrl = ScrollController();
   Timer? _debounce;
   UnifiedSearchResults _results = const UnifiedSearchResults();
@@ -71,20 +72,33 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   int _selectedIdx = 0;
   int _searchToken = 0;
   bool _searching = false;
+  bool _resultsFocused = false;
+  bool _pendingFocusResults = false;
 
   @override
   void initState() {
     super.initState();
+    _resultsFocusNode.addListener(_onResultsFocusChange);
     Future.microtask(() {
       if (mounted) _focusNode.requestFocus();
     });
   }
 
+  void _onResultsFocusChange() {
+    if (!mounted) return;
+    final has = _resultsFocusNode.hasFocus;
+    if (has != _resultsFocused) {
+      setState(() => _resultsFocused = has);
+    }
+  }
+
   @override
   void dispose() {
     _debounce?.cancel();
+    _resultsFocusNode.removeListener(_onResultsFocusChange);
     _ctrl.dispose();
     _focusNode.dispose();
+    _resultsFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -117,8 +131,33 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     }
   }
 
+  Future<void> _executeSearch(String q, int token) async {
+    final UnifiedSearchResults res;
+    if (widget.searchOverride != null) {
+      res = await widget.searchOverride!(q);
+    } else {
+      final repo = ref.read(iptvRepositoryProvider);
+      final plId = ref.read(kromaControllerProvider).activePlaylistId;
+      res = await repo.searchUnified(q, playlistId: plId);
+    }
+    if (!mounted || token != _searchToken) return;
+    final shouldFocusResults = _pendingFocusResults;
+    _pendingFocusResults = false;
+    setState(() {
+      _results = res;
+      _selectedIdx = 0;
+      _searching = false;
+    });
+    if (shouldFocusResults && _filteredItems.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _resultsFocusNode.requestFocus();
+      });
+    }
+  }
+
   void _onChanged(String value) {
     _debounce?.cancel();
+    _pendingFocusResults = false;
     final q = value.trim();
     if (q.isEmpty) {
       _searchToken++;
@@ -131,21 +170,47 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     }
     setState(() => _searching = true);
     final token = ++_searchToken;
-    _debounce = Timer(const Duration(milliseconds: 140), () async {
-      final UnifiedSearchResults res;
-      if (widget.searchOverride != null) {
-        res = await widget.searchOverride!(q);
-      } else {
-        final repo = ref.read(iptvRepositoryProvider);
-        final plId = ref.read(kromaControllerProvider).activePlaylistId;
-        res = await repo.searchUnified(q, playlistId: plId);
-      }
-      if (!mounted || token != _searchToken) return;
-      setState(() {
-        _results = res;
-        _selectedIdx = 0;
-        _searching = false;
-      });
+    _debounce = Timer(const Duration(milliseconds: 140), () {
+      _executeSearch(q, token);
+    });
+  }
+
+  /// Called when the user presses Enter / "Siguiente" / "Buscar" in the text field.
+  /// Never auto-opens the first result: closes the on-screen keyboard and moves
+  /// focus to the results list so the user can browse and choose freely.
+  void _handleInputSubmitted(String value) {
+    final q = value.trim();
+    if (q.isEmpty) return;
+
+    if (_debounce?.isActive ?? false) {
+      _debounce?.cancel();
+      final token = ++_searchToken;
+      _pendingFocusResults = true;
+      setState(() => _searching = true);
+      _focusNode.unfocus();
+      _executeSearch(q, token);
+      return;
+    }
+
+    if (_searching) {
+      _pendingFocusResults = true;
+      _focusNode.unfocus();
+      return;
+    }
+
+    if (_filteredItems.isNotEmpty) {
+      _focusResultsList();
+    }
+  }
+
+  void _focusResultsList() {
+    _focusNode.unfocus();
+    setState(() => _selectedIdx = 0);
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _resultsFocusNode.requestFocus();
     });
   }
 
@@ -315,11 +380,9 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         return KeyEventResult.ignored;
                       }
                       if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                        _moveSelection(1);
-                        return KeyEventResult.handled;
-                      }
-                      if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
-                        _moveSelection(-1);
+                        if (items.isNotEmpty) {
+                          _focusResultsList();
+                        }
                         return KeyEventResult.handled;
                       }
                       if (event.logicalKey == LogicalKeyboardKey.tab &&
@@ -334,19 +397,14 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         _closeOverlay();
                         return KeyEventResult.handled;
                       }
-                      if ((event.logicalKey == LogicalKeyboardKey.select ||
-                              event.logicalKey == LogicalKeyboardKey.gameButtonA) &&
-                          items.isNotEmpty) {
-                        _activateSelected();
-                        return KeyEventResult.handled;
-                      }
                       return KeyEventResult.ignored;
                     },
                     child: TextField(
                       controller: _ctrl,
                       focusNode: _focusNode,
+                      textInputAction: TextInputAction.search,
                       onChanged: _onChanged,
-                      onSubmitted: (_) => _activateSelected(),
+                      onSubmitted: _handleInputSubmitted,
                       style: const TextStyle(
                         fontSize: 15,
                         color: AppColors.ink,
@@ -476,29 +534,86 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                   )
                 else
                   Flexible(
-                    child: ListView.separated(
-                      controller: _scrollCtrl,
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.all(8),
-                      itemCount: items.length,
-                      separatorBuilder: (_, _) => const Divider(
-                        height: 1,
-                        indent: 12,
-                        endIndent: 12,
-                        color: AppColors.hairline,
-                      ),
-                      itemBuilder: (context, idx) {
-                        final item = items[idx];
-                        final selected = idx == _selectedIdx;
-                        return MouseRegion(
-                          onEnter: (_) {
-                            if (_selectedIdx != idx) {
-                              setState(() => _selectedIdx = idx);
-                            }
-                          },
-                          child: _buildResultTile(item, selected, queryText),
-                        );
+                    child: Focus(
+                      focusNode: _resultsFocusNode,
+                      onKeyEvent: (_, event) {
+                        if (event is! KeyDownEvent &&
+                            event is! KeyRepeatEvent) {
+                          return KeyEventResult.ignored;
+                        }
+                        final key = event.logicalKey;
+                        if (key == LogicalKeyboardKey.arrowDown) {
+                          _moveSelection(1);
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.arrowUp) {
+                          if (_selectedIdx <= 0) {
+                            _focusNode.requestFocus();
+                          } else {
+                            _moveSelection(-1);
+                          }
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.arrowRight) {
+                          _cycleTab(1);
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.arrowLeft) {
+                          _cycleTab(-1);
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.tab &&
+                            event is KeyDownEvent) {
+                          _cycleTab(
+                            HardwareKeyboard.instance.isShiftPressed ? -1 : 1,
+                          );
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.escape ||
+                            key == LogicalKeyboardKey.goBack) {
+                          _closeOverlay();
+                          return KeyEventResult.handled;
+                        }
+                        if (event is KeyDownEvent &&
+                            (key == LogicalKeyboardKey.enter ||
+                                key == LogicalKeyboardKey.numpadEnter ||
+                                key == LogicalKeyboardKey.select ||
+                                key == LogicalKeyboardKey.gameButtonA) &&
+                            items.isNotEmpty) {
+                          _activateSelected();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
                       },
+                      child: ListView.separated(
+                        controller: _scrollCtrl,
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.all(8),
+                        itemCount: items.length,
+                        separatorBuilder: (_, _) => const Divider(
+                          height: 1,
+                          indent: 12,
+                          endIndent: 12,
+                          color: AppColors.hairline,
+                        ),
+                        itemBuilder: (context, idx) {
+                          final item = items[idx];
+                          final selected = idx == _selectedIdx;
+                          return MouseRegion(
+                            onEnter: (_) {
+                              if (_selectedIdx != idx) {
+                                setState(() => _selectedIdx = idx);
+                              }
+                            },
+                            child: _buildResultTile(
+                              item,
+                              selected,
+                              queryText,
+                              showFocusRing: selected && _resultsFocused,
+                            ),
+                          );
+                        },
+                      ),
                     ),
                   ),
               ],
@@ -512,15 +627,20 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   Widget _buildResultTile(
     _UnifiedSearchItem item,
     bool selected,
-    String queryText,
-  ) {
+    String queryText, {
+    required bool showFocusRing,
+  }) {
     Widget wrapRow(Widget tile) => Material(
-          color: selected ? AppColors.surfaceLift : Colors.transparent,
+          color: showFocusRing
+              ? AppColors.surfaceLift
+              : (selected
+                  ? AppColors.surfaceLift.withValues(alpha: 0.45)
+                  : Colors.transparent),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(8),
             side: BorderSide(
-              color: selected ? AppColors.focusRing : Colors.transparent,
-              width: 1.4,
+              color: showFocusRing ? AppColors.focusRing : Colors.transparent,
+              width: 1.5,
             ),
           ),
           clipBehavior: Clip.antiAlias,

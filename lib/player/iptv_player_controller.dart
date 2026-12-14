@@ -48,6 +48,7 @@ class KromaAppState {
   final List<Channel> recentChannels;
   final Channel? highlightedChannel;
   final Channel? playingChannel;
+  final List<Channel> playingChannelVariants;
   final EpgProgram? selectedProgram;
   final Map<String, EpgProgram> nowPlayingEpg;
   final Map<String, List<EpgProgram>> epgWindowMap;
@@ -118,6 +119,7 @@ class KromaAppState {
     this.recentChannels = const [],
     this.highlightedChannel,
     this.playingChannel,
+    this.playingChannelVariants = const [],
     this.selectedProgram,
     this.nowPlayingEpg = const {},
     this.epgWindowMap = const {},
@@ -219,6 +221,7 @@ class KromaAppState {
     bool clearHighlightedChannel = false,
     Channel? playingChannel,
     bool clearPlayingChannel = false,
+    List<Channel>? playingChannelVariants,
     EpgProgram? selectedProgram,
     bool clearSelectedProgram = false,
     Map<String, EpgProgram>? nowPlayingEpg,
@@ -303,6 +306,9 @@ class KromaAppState {
       playingChannel: clearPlayingChannel
           ? null
           : (playingChannel ?? this.playingChannel),
+      playingChannelVariants: clearPlayingChannel
+          ? const []
+          : (playingChannelVariants ?? this.playingChannelVariants),
       selectedProgram: clearSelectedProgram
           ? null
           : (selectedProgram ?? this.selectedProgram),
@@ -2309,11 +2315,19 @@ class KromaController extends Notifier<KromaAppState> {
       ...state.recentChannels.where((c) => c.id != channel.id),
     ].take(12).toList();
 
+    final sameFamily = state.playingChannel != null &&
+        state.playingChannel!.playlistId == channel.playlistId &&
+        state.playingChannel!.normalizedName.isNotEmpty &&
+        state.playingChannel!.normalizedName == channel.normalizedName &&
+        state.playingChannelVariants.isNotEmpty;
+
     state = state.copyWith(
       activeSection: AppSection.live,
       clearPlayingVod: true,
       playingSeriesEpisodes: const [],
       playingChannel: channel,
+      playingChannelVariants:
+          sameFamily ? state.playingChannelVariants : [channel],
       recentChannels: nextRecents,
       highlightedChannel: channel,
       selectedProgram: prog,
@@ -2325,6 +2339,17 @@ class KromaController extends Notifier<KromaAppState> {
       streamMetrics: const StreamMetrics(),
       keyboardScrollNonce: state.keyboardScrollNonce + 1,
     );
+
+    if (!sameFamily) {
+      unawaited(
+        _repo.getChannelVariants(channel).then((variants) {
+          if (_streamLoadEpoch != epoch || state.playingChannel?.id != channel.id) {
+            return;
+          }
+          state = state.copyWith(playingChannelVariants: variants);
+        }).catchError((_) {}),
+      );
+    }
 
     await _repo.markWatched(channel);
     if (_streamLoadEpoch != epoch) return;

@@ -16,6 +16,7 @@ import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
 import '../vpn/vpn_control_dialog.dart';
+import 'widgets/channel_epg_guide_dialog.dart';
 import 'widgets/epg_timeline_grid.dart';
 import 'widgets/groups_sidebar.dart';
 import 'widgets/hero_preview_section.dart';
@@ -363,6 +364,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       barrierColor: Colors.black.withValues(alpha: 0.78),
       builder: (_) => SeriesDetailDialog(series: series),
     );
+  }
+
+  Future<void> _handleOsdTitleTap() async {
+    final state = ref.read(kromaControllerProvider);
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    if (state.playingVod != null) {
+      final vod = state.playingVod!;
+      if (vod.contentType == MediaContentType.series) {
+        final summary = await ctrl.resolveSeriesForVodItem(vod);
+        if (!mounted) return;
+        _openSeriesDetail(summary);
+      } else {
+        _openMovieDetail(vod);
+      }
+      return;
+    }
+
+    final channel = state.playingChannel;
+    if (channel != null) {
+      await showDialog<void>(
+        context: context,
+        barrierColor: Colors.black.withValues(alpha: 0.72),
+        builder: (_) => ChannelEpgGuideDialog(
+          channel: channel,
+          onOpenFullGuide: _exitVideoPlayer,
+        ),
+      );
+    }
   }
 
   void _openShortcutsDialog() {
@@ -1203,6 +1233,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       visible: _osdVisible,
                       isOsFullscreen: _isOsFullscreen,
                       onToggleOsFullscreen: _toggleOsFullscreen,
+                      onTitleTap: _handleOsdTitleTap,
                       osdBarFocusNode: _osdBarNode,
                       playButtonFocusNode: _osdPlayButtonNode,
                       onOsdKeyEvent: _handleOsdKeyEvent,
