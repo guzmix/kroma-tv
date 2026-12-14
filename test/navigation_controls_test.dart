@@ -26,7 +26,8 @@ void main() {
     final refreshFocusNode = FocusNode();
     final deleteFocusNode = FocusNode();
     var parentActivated = false;
-    var childActivated = false;
+    var refreshActivated = false;
+    var deleteActivated = false;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -46,12 +47,12 @@ void main() {
               ),
               IconButton(
                 focusNode: refreshFocusNode,
-                onPressed: () => childActivated = true,
+                onPressed: () => refreshActivated = true,
                 icon: const Icon(Icons.refresh),
               ),
               IconButton(
                 focusNode: deleteFocusNode,
-                onPressed: () {},
+                onPressed: () => deleteActivated = true,
                 icon: const Icon(Icons.delete),
               ),
             ],
@@ -65,6 +66,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(refreshFocusNode.hasFocus, isTrue);
 
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(refreshActivated, isTrue);
+
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
     await tester.pumpAndSettle();
     expect(deleteFocusNode.hasFocus, isTrue);
@@ -72,7 +77,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
 
-    expect(childActivated, isTrue);
+    expect(deleteActivated, isTrue);
     expect(parentActivated, isFalse);
     titleFocusNode.dispose();
     refreshFocusNode.dispose();
