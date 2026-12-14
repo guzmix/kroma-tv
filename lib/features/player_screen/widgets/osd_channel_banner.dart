@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/channel_name_normalizer.dart';
 import '../../../core/utils/platform_capabilities.dart';
+import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/db/app_database.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/vod_item.dart';
@@ -16,6 +18,7 @@ class OsdChannelBanner extends ConsumerWidget {
   final bool visible;
   final bool isOsFullscreen;
   final VoidCallback onToggleOsFullscreen;
+  final VoidCallback? onTitleTap;
   final FocusNode? osdBarFocusNode;
   final FocusNode? playButtonFocusNode;
   final FocusOnKeyEventCallback? onOsdKeyEvent;
@@ -25,6 +28,7 @@ class OsdChannelBanner extends ConsumerWidget {
     required this.visible,
     required this.isOsFullscreen,
     required this.onToggleOsFullscreen,
+    this.onTitleTap,
     this.osdBarFocusNode,
     this.playButtonFocusNode,
     this.onOsdKeyEvent,
@@ -127,172 +131,264 @@ class OsdChannelBanner extends ConsumerWidget {
                       ],
                     ),
                   ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    // Unboxed channel logo or clean borderless VOD poster
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(isVod ? 6 : 0),
-                      child: SizedBox(
-                        width: isVod ? 40 : 52,
-                        height: isVod ? 56 : 36,
-                        child: _thumb(
-                          isVod ? vod?.posterUrl : channel?.logoUrl,
-                          isVod,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.baseline,
-                            textBaseline: TextBaseline.alphabetic,
-                            children: [
-                              if (isVod &&
-                                  vod!.contentType ==
-                                      MediaContentType.series) ...[
-                                Text(
-                                  vod.episodeCode,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                    color: AppColors.signalAmber,
+                Focus(
+                  focusNode: osdBarFocusNode,
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: onOsdKeyEvent,
+                  child: FocusTraversalGroup(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: [
+                        Expanded(
+                          child: Tooltip(
+                            message: isVod
+                                ? (vod!.contentType == MediaContentType.series
+                                    ? 'Ver información de la serie'
+                                    : 'Ver información de la película')
+                                : 'Ver guía de televisión de este canal',
+                            child: TvFocusable(
+                              onTap: onTitleTap,
+                              ensureVisibleOnFocus: false,
+                              builder: (_, highlighted, focused) =>
+                                  AnimatedContainer(
+                                duration: const Duration(milliseconds: 110),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: focused
+                                      ? AppColors.surfaceLift
+                                      : (highlighted && onTitleTap != null
+                                          ? AppColors.ink.withValues(alpha: 0.08)
+                                          : Colors.transparent),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: focused
+                                        ? AppColors.focusRing
+                                        : Colors.transparent,
+                                    width: 1.5,
                                   ),
                                 ),
-                                const SizedBox(width: 10),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  isVod
-                                      ? (vod!.seriesName ?? vod.cleanTitle)
-                                      : channel!.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 19,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.25,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                              ),
-                              if (isVod && vod!.rating != null) ...[
-                                const SizedBox(width: 12),
-                                RatingBadge(rating: vod.rating),
-                              ],
-                              if (metrics.resolutionBadge.isNotEmpty) ...[
-                                const SizedBox(width: 12),
-                                Text(
-                                  [
-                                    metrics.resolutionBadge,
-                                    if (metrics.fpsBadge.isNotEmpty)
-                                      metrics.fpsBadge,
-                                    if (metrics.isHdr) 'HDR',
-                                  ].join('  '),
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                    color: AppColors.signalAmber,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          if (isVod)
-                            Text(
-                              [
-                                if (vod!.contentType == MediaContentType.series)
-                                  vod.title,
-                                if (vod.year != null) '${vod.year}',
-                                if (vod.genres != null &&
-                                    vod.genres!.isNotEmpty)
-                                  vod.genres!,
-                                if (vod.genres == null) vod.groupName,
-                              ].join('   '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                color: AppColors.inkSecondary,
-                              ),
-                            )
-                          else if (liveProg != null) ...[
-                            Row(
-                              children: [
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  margin: const EdgeInsets.only(right: 7),
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.onAirRed,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                Flexible(
-                                  child: Text(
-                                    liveProg.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: AppColors.inkSecondary,
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    // Unboxed channel logo or clean borderless VOD poster
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(
+                                        isVod ? 6 : 0,
+                                      ),
+                                      child: SizedBox(
+                                        width: isVod ? 40 : 52,
+                                        height: isVod ? 56 : 36,
+                                        child: _thumb(
+                                          isVod
+                                              ? vod?.posterUrl
+                                              : channel?.logoUrl,
+                                          isVod,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  liveProg.timeRangeLabel,
-                                  style: const TextStyle(
-                                    fontSize: 12,
-                                    fontFeatures: [FontFeature.tabularFigures()],
-                                    color: AppColors.inkMuted,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            SizedBox(
-                              width: 320,
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(2),
-                                child: LinearProgressIndicator(
-                                  value: liveProg.progressAt(now),
-                                  minHeight: 2.5,
-                                  backgroundColor: AppColors.hairline,
-                                  valueColor:
-                                      const AlwaysStoppedAnimation<Color>(
-                                    AppColors.signalAmber,
-                                  ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.baseline,
+                                            textBaseline:
+                                                TextBaseline.alphabetic,
+                                            children: [
+                                              if (isVod &&
+                                                  vod!.contentType ==
+                                                      MediaContentType
+                                                          .series) ...[
+                                                Text(
+                                                  vod.episodeCode,
+                                                  style: const TextStyle(
+                                                    fontSize: 13,
+                                                    fontWeight: FontWeight.w700,
+                                                    fontFeatures: [
+                                                      FontFeature
+                                                          .tabularFigures(),
+                                                    ],
+                                                    color:
+                                                        AppColors.signalAmber,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 10),
+                                              ],
+                                              Flexible(
+                                                child: Text(
+                                                  isVod
+                                                      ? (vod!.seriesName ??
+                                                          vod.cleanTitle)
+                                                      : channel!.name,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    fontSize: 19,
+                                                    fontWeight: FontWeight.w700,
+                                                    letterSpacing: -0.25,
+                                                    color: AppColors.ink,
+                                                  ),
+                                                ),
+                                              ),
+                                              if (onTitleTap != null) ...[
+                                                const SizedBox(width: 6),
+                                                Icon(
+                                                  isVod
+                                                      ? Icons
+                                                          .info_outline_rounded
+                                                      : Icons
+                                                          .view_agenda_outlined,
+                                                  size: 16,
+                                                  color: (focused || highlighted)
+                                                      ? AppColors.ink
+                                                      : AppColors.inkMuted,
+                                                ),
+                                              ],
+                                              if (isVod &&
+                                                  vod!.rating != null) ...[
+                                                const SizedBox(width: 12),
+                                                RatingBadge(rating: vod.rating),
+                                              ],
+                                              if (metrics
+                                                  .resolutionBadge
+                                                  .isNotEmpty) ...[
+                                                const SizedBox(width: 12),
+                                                Text(
+                                                  [
+                                                    metrics.resolutionBadge,
+                                                    if (metrics
+                                                        .fpsBadge.isNotEmpty)
+                                                      metrics.fpsBadge,
+                                                    if (metrics.isHdr) 'HDR',
+                                                  ].join('  '),
+                                                  style: const TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    fontFeatures: [
+                                                      FontFeature
+                                                          .tabularFigures(),
+                                                    ],
+                                                    color:
+                                                        AppColors.signalAmber,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                          const SizedBox(height: 4),
+                                          if (isVod)
+                                            Text(
+                                              [
+                                                if (vod!.contentType ==
+                                                    MediaContentType.series)
+                                                  vod.title,
+                                                if (vod.year != null)
+                                                  '${vod.year}',
+                                                if (vod.genres != null &&
+                                                    vod.genres!.isNotEmpty)
+                                                  vod.genres!,
+                                                if (vod.genres == null)
+                                                  vod.groupName,
+                                              ].join('   '),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                color: AppColors.inkSecondary,
+                                              ),
+                                            )
+                                          else if (liveProg != null) ...[
+                                            Row(
+                                              children: [
+                                                Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  margin: const EdgeInsets.only(
+                                                    right: 7,
+                                                  ),
+                                                  decoration:
+                                                      const BoxDecoration(
+                                                    color: AppColors.onAirRed,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                                Flexible(
+                                                  child: Text(
+                                                    liveProg.title,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: const TextStyle(
+                                                      fontSize: 13.5,
+                                                      fontWeight:
+                                                          FontWeight.w500,
+                                                      color: AppColors
+                                                          .inkSecondary,
+                                                    ),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 12),
+                                                Text(
+                                                  liveProg.timeRangeLabel,
+                                                  style: const TextStyle(
+                                                    fontSize: 12,
+                                                    fontFeatures: [
+                                                      FontFeature
+                                                          .tabularFigures(),
+                                                    ],
+                                                    color: AppColors.inkMuted,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 6),
+                                            SizedBox(
+                                              width: 320,
+                                              child: ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(2),
+                                                child: LinearProgressIndicator(
+                                                  value:
+                                                      liveProg.progressAt(now),
+                                                  minHeight: 2.5,
+                                                  backgroundColor:
+                                                      AppColors.hairline,
+                                                  valueColor:
+                                                      const AlwaysStoppedAnimation<
+                                                          Color>(
+                                                    AppColors.signalAmber,
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          ] else
+                                            Text(
+                                              channel!.groupName,
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                color: AppColors.inkMuted,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
-                          ] else
-                            Text(
-                              channel!.groupName,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                color: AppColors.inkMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Focus(
-                      focusNode: osdBarFocusNode,
-                      canRequestFocus: false,
-                      skipTraversal: true,
-                      onKeyEvent: onOsdKeyEvent,
-                      child: FocusTraversalGroup(
-                        child: Row(
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             if (isVod) ...[
@@ -503,6 +599,15 @@ class OsdChannelBanner extends ConsumerWidget {
                                     ),
                                   ),
                                 ),
+                              if (channel != null)
+                                _buildChannelVariantsButton(
+                                  currentChannel: channel,
+                                  variants: state.playingChannelVariants,
+                                  onSelect: (ch) => ctrl.playChannel(
+                                    ch,
+                                    keepGuideOpen: false,
+                                  ),
+                                ),
                             ],
                             if (audioTracks.length > 1)
                               _OsdPopupFocusRing(
@@ -528,7 +633,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                       .toList(),
                                 ),
                               ),
-                            if (subTracks.isNotEmpty)
+                            if (isVod && subTracks.isNotEmpty)
                               _OsdPopupFocusRing(
                                 child: PopupMenuButton<SubtitleTrack>(
                                   tooltip: 'Subtítulos',
@@ -619,12 +724,192 @@ class OsdChannelBanner extends ConsumerWidget {
                             ],
                           ],
                         ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChannelVariantsButton({
+    required Channel currentChannel,
+    required List<Channel> variants,
+    required ValueChanged<Channel> onSelect,
+  }) {
+    final list = variants.isNotEmpty ? variants : [currentChannel];
+    final count = list.length;
+    return _OsdPopupFocusRing(
+      borderRadius: 8,
+      child: PopupMenuButton<Channel>(
+        tooltip: 'Más versiones de este canal',
+        constraints: const BoxConstraints(
+          minWidth: 270,
+          maxWidth: 360,
+          maxHeight: 400,
+        ),
+        onSelected: (ch) {
+          if (ch.id != currentChannel.id || ch.streamUrl != currentChannel.streamUrl) {
+            onSelect(ch);
+          }
+        },
+        itemBuilder: (_) {
+          if (count <= 1) {
+            return [
+              PopupMenuItem<Channel>(
+                enabled: false,
+                height: 44,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      currentChannel.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.8,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    const Text(
+                      'No hay otras versiones de este canal en tu lista',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.inkMuted,
                       ),
                     ),
                   ],
                 ),
-              ],
-            ),
+              ),
+            ];
+          }
+          return list.map((ch) {
+            final isCur = (currentChannel.id != null &&
+                    ch.id == currentChannel.id) ||
+                ch.streamUrl == currentChannel.streamUrl;
+            final badge = ChannelNameNormalizer.extractBadgeFromName(ch.name);
+            return PopupMenuItem<Channel>(
+              value: ch,
+              height: 48,
+              child: Row(
+                children: [
+                  if (badge != null)
+                    Container(
+                      width: 38,
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isCur
+                            ? AppColors.signalAmber.withValues(alpha: 0.22)
+                            : AppColors.surfaceElevated,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(
+                          color: isCur
+                              ? AppColors.signalAmber.withValues(alpha: 0.6)
+                              : AppColors.hairline,
+                        ),
+                      ),
+                      child: Text(
+                        badge,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w700,
+                          color: isCur
+                              ? AppColors.signalAmber
+                              : AppColors.inkSecondary,
+                        ),
+                      ),
+                    )
+                  else
+                    const SizedBox(
+                      width: 38,
+                      child: Icon(
+                        Icons.live_tv_rounded,
+                        size: 16,
+                        color: AppColors.inkMuted,
+                      ),
+                    ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          ch.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.8,
+                            fontWeight:
+                                isCur ? FontWeight.w600 : FontWeight.w500,
+                            color: AppColors.ink,
+                          ),
+                        ),
+                        if (ch.groupName.isNotEmpty)
+                          Text(
+                            ch.groupName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.inkMuted,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (isCur) ...[
+                    const SizedBox(width: 8),
+                    const Icon(
+                      Icons.graphic_eq_rounded,
+                      size: 14,
+                      color: AppColors.playingGreen,
+                    ),
+                  ],
+                ],
+              ),
+            );
+          }).toList();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 10,
+            vertical: 8,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.layers_rounded,
+                size: 18,
+                color: AppColors.inkSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                count > 1 ? 'Versiones ($count)' : 'Versiones',
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.inkSecondary,
+                ),
+              ),
+              const SizedBox(width: 2),
+              const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 15,
+                color: AppColors.inkMuted,
+              ),
+            ],
           ),
         ),
       ),

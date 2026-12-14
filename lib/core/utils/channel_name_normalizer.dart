@@ -53,7 +53,11 @@ class ChannelNameNormalizer {
     if (upper.contains('4K') || upper.contains('2160') || upper.contains('UHD')) {
       return '4K';
     }
-    if (upper.contains('1080') || upper.contains('FHD')) return 'FHD';
+    if (upper.contains('1080') ||
+        upper.contains('FHD') ||
+        RegExp(r'\bFULL\s*HD\b').hasMatch(upper)) {
+      return 'FHD';
+    }
     if (upper.contains('720') || RegExp(r'\bHD\b').hasMatch(upper)) return 'HD';
     if (upper.contains('576') || upper.contains('480') || RegExp(r'\bSD\b').hasMatch(upper)) {
       return 'SD';

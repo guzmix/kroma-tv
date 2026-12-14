@@ -375,7 +375,18 @@ class ContinueWatchingCard extends StatefulWidget {
 }
 
 class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
+  bool _menuOpen = false;
+  DateTime? _suppressTapUntil;
+
+  void _handleCardTap() {
+    if (_menuOpen) return;
+    final until = _suppressTapUntil;
+    if (until != null && DateTime.now().isBefore(until)) return;
+    widget.onTap();
+  }
+
   Future<void> _openContextMenu([Offset? globalPos]) async {
+    if (_menuOpen) return;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
 
@@ -393,49 +404,30 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
       }
     }
 
-    final selected = await showMenu<String>(
-      context: context,
-      color: AppColors.surfaceElevated,
-      constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
-      position: RelativeRect.fromLTRB(
-        anchor.dx,
-        anchor.dy,
-        overlay.size.width - anchor.dx,
-        overlay.size.height - anchor.dy,
-      ),
-      items: [
-        const PopupMenuItem<String>(
-          value: 'resume',
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.play_arrow_rounded, size: 17, color: AppColors.ink),
-              SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  'Reanudar',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
+    _menuOpen = true;
+    String? selected;
+    try {
+      selected = await showMenu<String>(
+        context: context,
+        color: AppColors.surfaceElevated,
+        constraints: const BoxConstraints(minWidth: 220, maxWidth: 320),
+        position: RelativeRect.fromLTRB(
+          anchor.dx,
+          anchor.dy,
+          overlay.size.width - anchor.dx,
+          overlay.size.height - anchor.dy,
         ),
-        if (widget.onPlayFromStart != null)
+        items: [
           const PopupMenuItem<String>(
-            value: 'restart',
+            value: 'resume',
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  Icons.replay_rounded,
-                  size: 16,
-                  color: AppColors.inkSecondary,
-                ),
+                Icon(Icons.play_arrow_rounded, size: 17, color: AppColors.ink),
                 SizedBox(width: 10),
                 Flexible(
                   child: Text(
-                    'Ver desde el inicio',
+                    'Reanudar',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -443,55 +435,81 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
               ],
             ),
           ),
-        if (widget.onMoreInfo != null)
-          const PopupMenuItem<String>(
-            value: 'info',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.info_outline_rounded,
-                  size: 16,
-                  color: AppColors.inkSecondary,
-                ),
-                SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    'Más información',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+          if (widget.onPlayFromStart != null)
+            const PopupMenuItem<String>(
+              value: 'restart',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.replay_rounded,
+                    size: 16,
+                    color: AppColors.inkSecondary,
                   ),
-                ),
-              ],
-            ),
-          ),
-        if (widget.onRemove != null) ...[
-          const PopupMenuDivider(),
-          const PopupMenuItem<String>(
-            value: 'remove',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.delete_outline_rounded,
-                  size: 16,
-                  color: AppColors.onAirRed,
-                ),
-                SizedBox(width: 10),
-                Flexible(
-                  child: Text(
-                    'Eliminar de continuar viendo',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: AppColors.onAirRed),
+                  SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      'Ver desde el inicio',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
+          if (widget.onMoreInfo != null)
+            const PopupMenuItem<String>(
+              value: 'info',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.info_outline_rounded,
+                    size: 16,
+                    color: AppColors.inkSecondary,
+                  ),
+                  SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      'Más información',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (widget.onRemove != null) ...[
+            const PopupMenuDivider(),
+            const PopupMenuItem<String>(
+              value: 'remove',
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.delete_outline_rounded,
+                    size: 16,
+                    color: AppColors.onAirRed,
+                  ),
+                  SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      'Eliminar de continuar viendo',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: AppColors.onAirRed),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
-      ],
-    );
+      );
+    } finally {
+      _menuOpen = false;
+      _suppressTapUntil = DateTime.now().add(const Duration(milliseconds: 350));
+    }
 
     if (!mounted || selected == null) return;
     switch (selected) {
@@ -522,7 +540,7 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
 
     return RepaintBoundary(
       child: TvFocusable(
-        onTap: widget.onTap,
+        onTap: _handleCardTap,
         onLongPress: hasOptions ? () => _openContextMenu() : null,
         onSecondaryTapPosition:
             hasOptions ? (pos) => _openContextMenu(pos) : null,
@@ -580,8 +598,10 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
                       child: Tooltip(
                         message: 'Opciones (clic derecho)',
                         child: GestureDetector(
-                          onTapDown: (details) =>
+                          behavior: HitTestBehavior.opaque,
+                          onTapUp: (details) =>
                               _openContextMenu(details.globalPosition),
+                          onTap: () {},
                           child: Container(
                             padding: const EdgeInsets.all(5),
                             decoration: BoxDecoration(

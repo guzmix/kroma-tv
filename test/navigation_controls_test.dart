@@ -3,10 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
+import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/core/widgets/tv_focusable.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/channel.dart';
+import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/features/player_screen/widgets/channel_epg_guide_dialog.dart';
 import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
 import 'package:kroma_tv/features/player_screen/widgets/quick_search_overlay.dart';
@@ -969,4 +972,269 @@ void main() {
       ctaNode.dispose();
     },
   );
+
+  testWidgets(
+    'ContinueWatchingCard removing via TV menu + orphan Select KeyUp does not replay video',
+    (tester) async {
+      var resumed = false;
+      var removed = false;
+
+      const sampleMovie = VodItem(
+        id: 77,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Gladiator (2000)',
+        cleanTitle: 'Gladiator',
+        normalizedTitle: 'gladiator',
+        groupName: 'Cine',
+        streamUrl: 'https://example.com/gladiator.mkv',
+        resumePositionSec: 900,
+        durationSec: 7000,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                height: 162,
+                child: ContinueWatchingCard(
+                  item: sampleMovie,
+                  onTap: () => resumed = true,
+                  onPlayFromStart: () {},
+                  onMoreInfo: () {},
+                  onRemove: () => removed = true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Focus the card and open options via Context Menu key (Fire TV remote)
+      final tvFocusEl = tester.element(find.byType(TvFocusable));
+      FocusScope.of(tvFocusEl).nextFocus();
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.contextMenu);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.contextMenu);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Eliminar de continuar viendo'), findsOneWidget);
+
+      // Select "Eliminar de continuar viendo" and simulate an orphan Select KeyUp
+      // arriving on TvFocusable immediately after the menu closes
+      await tester.tap(find.text('Eliminar de continuar viendo'));
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(removed, isTrue);
+      expect(resumed, isFalse);
+    },
+  );
+
+  testWidgets(
+    'QuickSearchOverlay Enter/submit moves focus to results list without auto-opening first item',
+    (tester) async {
+      VodItem? openedMovie;
+      SeriesSummary? openedSeries;
+
+      const movie = VodItem(
+        id: 1,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Juego de Tronos: La última guardia (2019)',
+        cleanTitle: 'Juego de Tronos: La última guardia',
+        normalizedTitle: 'juegodetronoslaultimaguardia',
+        groupName: 'Documentales',
+        streamUrl: 'https://example.com/got_doc.mkv',
+        year: 2019,
+      );
+      const series = SeriesSummary(
+        playlistId: 1,
+        seriesName: 'Juego de Tronos',
+        normalizedTitle: 'juegodetronos',
+        groupName: 'HBO',
+        seasonCount: 8,
+        episodeCount: 73,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: QuickSearchOverlay(
+                searchOverride: (_) async => const UnifiedSearchResults(
+                  movies: [movie],
+                  series: [series],
+                ),
+                onOpenMovieDetail: (m) => openedMovie = m,
+                onOpenSeriesDetail: (s) => openedSeries = s,
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'Juego de Tronos');
+      await tester.pump(const Duration(milliseconds: 220));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Juego de Tronos: La última guardia'), findsOneWidget);
+      expect(find.text('Juego de Tronos'), findsWidgets);
+
+      // Pressing Enter / "Siguiente" / "Buscar" in the TextField must NOT open the first result
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(openedMovie, isNull);
+      expect(openedSeries, isNull);
+
+      // Now navigate down to the second item (Series) and press Enter -> opens Series details
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(openedMovie, isNull);
+      expect(openedSeries?.seriesName, 'Juego de Tronos');
+    },
+  );
+
+  testWidgets(
+    'ChannelEpgGuideDialog displays live and upcoming schedule and opens full guide',
+    (tester) async {
+      var openedFullGuide = false;
+      final now = DateTime.now().toUtc();
+      final liveStart = now.subtract(const Duration(minutes: 20));
+      final liveEnd = now.add(const Duration(minutes: 40));
+      final nextEnd = liveEnd.add(const Duration(minutes: 60));
+
+      const channel = Channel(
+        id: 1,
+        playlistId: 1,
+        channelNumber: 1,
+        name: 'La 1 Full HD',
+        normalizedName: 'la1',
+        groupName: 'TDT España',
+        streamUrl: 'https://example.com/la1_fhd.m3u8',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: ChannelEpgGuideDialog(
+                channel: channel,
+                onOpenFullGuide: () => openedFullGuide = true,
+                programsLoader: (_) async => [
+                  EpgProgram(
+                    epgChannelId: 'la1.es',
+                    normalizedChannelKey: 'la1',
+                    title: 'Telediario 1',
+                    description: 'Informativo de mediodía',
+                    startUtcMs: liveStart.millisecondsSinceEpoch,
+                    endUtcMs: liveEnd.millisecondsSinceEpoch,
+                  ),
+                  EpgProgram(
+                    epgChannelId: 'la1.es',
+                    normalizedChannelKey: 'la1',
+                    title: 'La Promesa',
+                    description: 'Serie diaria de época',
+                    startUtcMs: liveEnd.millisecondsSinceEpoch,
+                    endUtcMs: nextEnd.millisecondsSinceEpoch,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('La 1 Full HD'), findsOneWidget);
+      expect(find.text('FHD'), findsOneWidget);
+      expect(find.text('EN DIRECTO'), findsOneWidget);
+      expect(find.text('Telediario 1'), findsOneWidget);
+      expect(find.text('La Promesa'), findsOneWidget);
+
+      await tester.tap(find.text('Guía completa'));
+      await tester.pumpAndSettle();
+      expect(openedFullGuide, isTrue);
+    },
+  );
+
+  test('Channel variants normalize, extract Full HD badge, and sort by quality', () {
+    expect(ChannelNameNormalizer.normalize('ES: La 1 Full HD'), 'la1');
+    expect(ChannelNameNormalizer.normalize('La 1 4K UHD'), 'la1');
+    expect(ChannelNameNormalizer.normalize('La 1 HD'), 'la1');
+    expect(ChannelNameNormalizer.normalize('La 1 SD'), 'la1');
+
+    expect(ChannelNameNormalizer.extractBadgeFromName('La 1 Full HD'), 'FHD');
+    expect(ChannelNameNormalizer.extractBadgeFromName('La 1 4K'), '4K');
+    expect(ChannelNameNormalizer.extractBadgeFromName('La 1 HD'), 'HD');
+    expect(ChannelNameNormalizer.extractBadgeFromName('La 1 SD'), 'SD');
+
+    const variants = [
+      Channel(
+        id: 1,
+        playlistId: 1,
+        channelNumber: 10,
+        name: 'La 1 SD',
+        normalizedName: 'la1',
+        groupName: 'TDT',
+        streamUrl: 'https://example.com/la1_sd.m3u8',
+      ),
+      Channel(
+        id: 2,
+        playlistId: 1,
+        channelNumber: 11,
+        name: 'La 1 HD',
+        normalizedName: 'la1',
+        groupName: 'TDT',
+        streamUrl: 'https://example.com/la1_hd.m3u8',
+      ),
+      Channel(
+        id: 3,
+        playlistId: 1,
+        channelNumber: 12,
+        name: 'La 1 Full HD',
+        normalizedName: 'la1',
+        groupName: 'TDT',
+        streamUrl: 'https://example.com/la1_fhd.m3u8',
+      ),
+      Channel(
+        id: 4,
+        playlistId: 1,
+        channelNumber: 13,
+        name: 'La 1 4K',
+        normalizedName: 'la1',
+        groupName: 'TDT',
+        streamUrl: 'https://example.com/la1_4k.m3u8',
+      ),
+      // Duplicate URL should be deduplicated
+      Channel(
+        id: 5,
+        playlistId: 1,
+        channelNumber: 14,
+        name: 'La 1 Full HD Backup',
+        normalizedName: 'la1',
+        groupName: 'TDT',
+        streamUrl: 'https://example.com/la1_fhd.m3u8',
+      ),
+    ];
+
+    final sorted = AppDatabase.sortChannelVariants(variants);
+    expect(sorted.map((c) => c.name).toList(), [
+      'La 1 4K',
+      'La 1 Full HD',
+      'La 1 HD',
+      'La 1 SD',
+    ]);
+  });
 }

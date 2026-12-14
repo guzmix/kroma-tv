@@ -95,6 +95,9 @@ class IptvRepository {
 
   Future<int> getEpgProgramCount() => _db.getEpgProgramCount();
 
+  Future<List<Channel>> getChannelVariants(Channel channel) =>
+      _db.getChannelVariants(channel);
+
   // ---- VOD Movies & Series ----
 
   Future<(int movies, int series)> getVodCounts({int? playlistId}) =>

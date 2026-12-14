@@ -3,7 +3,7 @@ class AppConstants {
   static const String appTagline = 'Ultra-Quality IPTV & Vertical EPG';
   static const String appVersion = String.fromEnvironment(
     'KROMA_APP_VERSION',
-    defaultValue: '1.1.5',
+    defaultValue: '1.1.6',
   );
 
   // Public GitHub repository for OTA Releases (source code only, never playlists/secrets)

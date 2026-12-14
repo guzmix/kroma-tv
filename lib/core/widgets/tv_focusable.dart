@@ -36,6 +36,7 @@ class _TvFocusableState extends State<TvFocusable> {
   bool _hovered = false;
   bool _focused = false;
   Timer? _selectHoldTimer;
+  bool _selectPressed = false;
   bool _selectHeldFired = false;
 
   static bool isSelectKey(LogicalKeyboardKey key) {
@@ -59,6 +60,7 @@ class _TvFocusableState extends State<TvFocusable> {
   void _handleFocusChange(bool focused) {
     if (!focused) {
       _selectHoldTimer?.cancel();
+      _selectPressed = false;
       _selectHeldFired = false;
     }
     if (_focused != focused) {
@@ -100,11 +102,13 @@ class _TvFocusableState extends State<TvFocusable> {
             return KeyEventResult.ignored;
           }
           if (event is KeyDownEvent) {
+            _selectPressed = true;
             _selectHeldFired = false;
             _selectHoldTimer?.cancel();
             _selectHoldTimer = Timer(const Duration(milliseconds: 450), () {
               if (!mounted) return;
               _selectHeldFired = true;
+              _selectPressed = false;
               widget.onLongPress?.call();
             });
             return KeyEventResult.handled;
@@ -114,9 +118,11 @@ class _TvFocusableState extends State<TvFocusable> {
           }
           if (event is KeyUpEvent) {
             _selectHoldTimer?.cancel();
+            final wasPressed = _selectPressed;
             final firedLong = _selectHeldFired;
+            _selectPressed = false;
             _selectHeldFired = false;
-            if (!firedLong) {
+            if (wasPressed && !firedLong) {
               widget.onTap?.call();
             }
             return KeyEventResult.handled;
