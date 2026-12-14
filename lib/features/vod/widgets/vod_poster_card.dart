@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 
 /// Clean unboxed cinema rating (`★ 8.7`) used in OSD and search.
@@ -340,7 +341,11 @@ class _VodPosterCardState extends State<VodPosterCard> {
   @override
   void initState() {
     super.initState();
-    _triggerLazyEnrichment();
+    // On Android / Fire TV, defer per-card network enrichment until focused
+    // so rapid scrolling never spawns dozens of HTTP/SQLite tasks at once.
+    if (!PlatformCapabilities.isAndroid) {
+      _triggerLazyEnrichment();
+    }
   }
 
   @override
@@ -348,7 +353,9 @@ class _VodPosterCardState extends State<VodPosterCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title) {
       _requestedMeta = false;
-      _triggerLazyEnrichment();
+      if (!PlatformCapabilities.isAndroid) {
+        _triggerLazyEnrichment();
+      }
     }
   }
 
@@ -367,219 +374,241 @@ class _VodPosterCardState extends State<VodPosterCard> {
   Widget build(BuildContext context) {
     final score = widget.rating;
     final hasRank = widget.rankNumber != null;
+    final isAndroid = PlatformCapabilities.isAndroid;
 
-    return TvFocusable(
-      onTap: widget.onTap,
-      builder: (context, highlighted, focused) => AnimatedScale(
-        scale: highlighted ? 1.035 : 1.0,
-        duration: const Duration(milliseconds: 150),
-        curve: Curves.easeOutCubic,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 140),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: focused
-                        ? AppColors.focusRing
-                        : (highlighted
-                            ? AppColors.ink.withValues(alpha: 0.45)
-                            : Colors.transparent),
-                    width: focused ? 2.0 : 1.2,
+    return RepaintBoundary(
+      child: TvFocusable(
+        onTap: widget.onTap,
+        builder: (context, highlighted, focused) {
+          if (isAndroid && focused) {
+            _triggerLazyEnrichment();
+          }
+
+          final cardContent = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(
+                      color: focused
+                          ? AppColors.focusRing
+                          : (highlighted
+                              ? AppColors.ink.withValues(alpha: 0.45)
+                              : Colors.transparent),
+                      width: focused ? 2.0 : 1.2,
+                    ),
+                    boxShadow: (!isAndroid && highlighted)
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.48),
+                              blurRadius: 14,
+                              offset: const Offset(0, 6),
+                            ),
+                          ]
+                        : null,
                   ),
-                  boxShadow: highlighted
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            blurRadius: 18,
-                            offset: const Offset(0, 8),
-                          ),
-                        ]
-                      : null,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(focused ? 6.5 : 8),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (widget.posterUrl != null &&
-                          widget.posterUrl!.startsWith('http'))
-                        CachedNetworkImage(
-                          imageUrl: widget.posterUrl!,
-                          fit: BoxFit.cover,
-                          memCacheWidth: 340,
-                          placeholder: (_, _) =>
-                              _PosterFallback(title: widget.title),
-                          errorWidget: (_, _, _) =>
-                              _PosterFallback(title: widget.title),
-                        )
-                      else
-                        _PosterFallback(title: widget.title),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(focused ? 5.5 : 7),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (widget.posterUrl != null &&
+                            widget.posterUrl!.startsWith('http'))
+                          CachedNetworkImage(
+                            imageUrl: widget.posterUrl!,
+                            fit: BoxFit.cover,
+                            memCacheWidth: isAndroid ? 200 : 300,
+                            filterQuality: isAndroid
+                                ? FilterQuality.low
+                                : FilterQuality.medium,
+                            fadeInDuration: isAndroid
+                                ? Duration.zero
+                                : const Duration(milliseconds: 140),
+                            fadeOutDuration: Duration.zero,
+                            placeholder: (_, _) =>
+                                _PosterFallback(title: widget.title),
+                            errorWidget: (_, _, _) =>
+                                _PosterFallback(title: widget.title),
+                          )
+                        else
+                          _PosterFallback(title: widget.title),
 
-                      // Subtle bottom vignette for unboxed rating & rank legibility
-                      Positioned.fill(
-                        child: DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              stops: const [0.0, 0.58, 1.0],
-                              colors: [
-                                Colors.transparent,
-                                Colors.transparent,
-                                Colors.black.withValues(alpha: 0.86),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-
-                      // Subtle favorite button only on hover/focus or if saved
-                      if (highlighted || widget.isFavorite)
-                        Positioned(
-                          right: 6,
-                          top: 6,
-                          child: GestureDetector(
-                            onTap: widget.onToggleFavorite,
-                            child: Container(
-                              padding: const EdgeInsets.all(5),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.56),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                widget.isFavorite
-                                    ? Icons.favorite_rounded
-                                    : Icons.favorite_border_rounded,
-                                size: 14,
-                                color: widget.isFavorite
-                                    ? AppColors.onAirRed
-                                    : AppColors.ink,
+                        // Subtle bottom vignette for unboxed rating & rank legibility
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                stops: const [0.0, 0.60, 1.0],
+                                colors: [
+                                  Colors.transparent,
+                                  Colors.transparent,
+                                  Colors.black.withValues(alpha: 0.86),
+                                ],
                               ),
                             ),
                           ),
                         ),
 
-                      // Editorial unboxed rank numeral (Top 25) + unboxed rating
-                      if (hasRank || score != null || !widget.metadataFetched)
-                        Positioned(
-                          left: 9,
-                          right: 9,
-                          bottom: widget.watchProgress > 0 ? 9 : 7,
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if (hasRank)
-                                Text(
-                                  '${widget.rankNumber}',
-                                  style: TextStyle(
-                                    fontFamily: AppFonts.display,
-                                    fontSize: 28,
-                                    fontWeight: FontWeight.w700,
-                                    height: 0.88,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    color: widget.rankNumber! <= 3
-                                        ? AppColors.signalAmber
-                                        : AppColors.ink,
-                                    shadows: const [
-                                      Shadow(
-                                        color: Colors.black87,
-                                        blurRadius: 8,
+                        // Subtle favorite button only on hover/focus or if saved
+                        if (highlighted || widget.isFavorite)
+                          Positioned(
+                            right: 5,
+                            top: 5,
+                            child: GestureDetector(
+                              onTap: widget.onToggleFavorite,
+                              child: Container(
+                                padding: const EdgeInsets.all(4.5),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.56),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  widget.isFavorite
+                                      ? Icons.favorite_rounded
+                                      : Icons.favorite_border_rounded,
+                                  size: 13.5,
+                                  color: widget.isFavorite
+                                      ? AppColors.onAirRed
+                                      : AppColors.ink,
+                                ),
+                              ),
+                            ),
+                          ),
+
+                        // Editorial unboxed rank numeral (Top 25) + unboxed rating
+                        if (hasRank || score != null || !widget.metadataFetched)
+                          Positioned(
+                            left: 8,
+                            right: 8,
+                            bottom: widget.watchProgress > 0 ? 8 : 6,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (hasRank)
+                                  Text(
+                                    '${widget.rankNumber}',
+                                    style: TextStyle(
+                                      fontFamily: AppFonts.display,
+                                      fontSize: 23,
+                                      fontWeight: FontWeight.w700,
+                                      height: 0.88,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: widget.rankNumber! <= 3
+                                          ? AppColors.signalAmber
+                                          : AppColors.ink,
+                                      shadows: isAndroid
+                                          ? null
+                                          : const [
+                                              Shadow(
+                                                color: Colors.black87,
+                                                blurRadius: 6,
+                                              ),
+                                            ],
+                                    ),
+                                  ),
+                                const Spacer(),
+                                if (score != null || !widget.metadataFetched)
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.star_rounded,
+                                        size: 11.5,
+                                        color: score != null
+                                            ? AppColors.signalAmber
+                                            : AppColors.inkMuted,
+                                      ),
+                                      const SizedBox(width: 2.5),
+                                      Text(
+                                        score != null
+                                            ? score.toStringAsFixed(1)
+                                            : '…',
+                                        style: TextStyle(
+                                          fontSize: 11.2,
+                                          fontWeight: FontWeight.w700,
+                                          fontFeatures: const [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                          color: score != null
+                                              ? AppColors.ink
+                                              : AppColors.inkMuted,
+                                          shadows: isAndroid
+                                              ? null
+                                              : const [
+                                                  Shadow(
+                                                    color: Colors.black,
+                                                    blurRadius: 5,
+                                                  ),
+                                                ],
+                                        ),
                                       ),
                                     ],
                                   ),
-                                ),
-                              const Spacer(),
-                              if (score != null || !widget.metadataFetched)
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.star_rounded,
-                                      size: 12.5,
-                                      color: score != null
-                                          ? AppColors.signalAmber
-                                          : AppColors.inkMuted,
-                                    ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      score != null
-                                          ? score.toStringAsFixed(1)
-                                          : '…',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w700,
-                                        fontFeatures: const [
-                                          FontFeature.tabularFigures(),
-                                        ],
-                                        color: score != null
-                                            ? AppColors.ink
-                                            : AppColors.inkMuted,
-                                        shadows: const [
-                                          Shadow(
-                                            color: Colors.black,
-                                            blurRadius: 6,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ),
-
-                      if (widget.watchProgress > 0)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: LinearProgressIndicator(
-                            value: widget.watchProgress,
-                            minHeight: 3,
-                            backgroundColor: Colors.white24,
-                            valueColor: const AlwaysStoppedAnimation<Color>(
-                              AppColors.signalAmber,
+                              ],
                             ),
                           ),
-                        ),
-                    ],
+
+                        if (widget.watchProgress > 0)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: LinearProgressIndicator(
+                              value: widget.watchProgress,
+                              minHeight: 3,
+                              backgroundColor: Colors.white24,
+                              valueColor: const AlwaysStoppedAnimation<Color>(
+                                AppColors.signalAmber,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              widget.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
-                color: highlighted
-                    ? AppColors.ink
-                    : AppColors.ink.withValues(alpha: 0.9),
+              const SizedBox(height: 6),
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
+                  color: highlighted
+                      ? AppColors.ink
+                      : AppColors.ink.withValues(alpha: 0.9),
+                ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              _buildSubline(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 11.2,
-                fontFeatures: [FontFeature.tabularFigures()],
-                color: AppColors.inkMuted,
+              const SizedBox(height: 1.5),
+              Text(
+                _buildSubline(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 10.6,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.inkMuted,
+                ),
               ),
-            ),
-          ],
-        ),
+            ],
+          );
+
+          if (isAndroid) return cardContent;
+          return AnimatedScale(
+            scale: highlighted ? 1.018 : 1.0,
+            duration: const Duration(milliseconds: 130),
+            curve: Curves.easeOutCubic,
+            child: cardContent,
+          );
+        },
       ),
     );
   }

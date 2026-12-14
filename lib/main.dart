@@ -31,6 +31,9 @@ Future<void> main() async {
   }
 
   if (Platform.isAndroid) {
+    // Keep decoded bitmap memory lean on 1-2 GB Fire TV / Android TV devices
+    PaintingBinding.instance.imageCache.maximumSize = 90;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 36 * 1024 * 1024;
     final prefs = await SharedPreferences.getInstance();
     PlatformCapabilities.androidDirectSurfaceMode =
         prefs.getBool(PlatformCapabilities.androidDirectSurfacePrefKey) ??
