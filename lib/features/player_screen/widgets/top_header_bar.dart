@@ -9,6 +9,7 @@ import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/video_quality_profile.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/warp_vpn_service.dart';
 import '../../../player/iptv_player_controller.dart';
 
 class TopHeaderBar extends ConsumerStatefulWidget {
@@ -20,6 +21,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
   final VoidCallback onOpenPlaylists;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenShortcuts;
+  final VoidCallback? onOpenVpnSettings;
   final VoidCallback? onCheckUpdates;
   final String? availableUpdateVersion;
   final bool isOsFullscreen;
@@ -35,6 +37,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
     required this.onOpenPlaylists,
     required this.onOpenSearch,
     required this.onOpenShortcuts,
+    this.onOpenVpnSettings,
     this.onCheckUpdates,
     this.availableUpdateVersion,
     required this.isOsFullscreen,
@@ -68,6 +71,8 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
   Widget build(BuildContext context) {
     final state = ref.watch(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    final vpnSnap = ref.watch(warpVpnProvider);
+    final vpnCtrl = ref.read(warpVpnProvider.notifier);
 
     final timeStr =
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
@@ -181,6 +186,30 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
               const Spacer(),
 
+              // Quick 1-click Cloudflare WARP VPN toggle switch (long-press / right-click for settings)
+              _HeaderWarpSwitch(
+                snapshot: vpnSnap,
+                onToggle: () async {
+                  final handled = await vpnCtrl.toggle();
+                  if (!context.mounted) return;
+                  if (!handled) {
+                    widget.onOpenVpnSettings?.call();
+                    return;
+                  }
+                  final latest = ref.read(warpVpnProvider);
+                  if (latest.lastError != null && latest.lastError!.isNotEmpty) {
+                    ctrl.showToast('VPN WARP: ${latest.lastError}');
+                  } else if (latest.isConnected) {
+                    ctrl.showToast('VPN WARP conectada');
+                  } else if (!latest.isConnecting) {
+                    ctrl.showToast('VPN WARP desconectada');
+                  }
+                },
+                onOpenSettings: widget.onOpenVpnSettings,
+              ),
+
+              const SizedBox(width: 6),
+
               // Borderless playlist switcher (hover/focus wash only)
               _FocusablePopupWrapper(
                 borderRadius: 7,
@@ -277,7 +306,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                           const SizedBox(width: 7),
                         ],
                         ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 148),
+                          constraints: const BoxConstraints(maxWidth: 138),
                           child: Text(
                             state.isHydratingVod
                                 ? 'Actualizando catálogo...'
@@ -390,6 +419,8 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   onSelected: (value) {
                     if (value == 'playlists') {
                       widget.onOpenPlaylists();
+                    } else if (value == 'vpn_settings') {
+                      widget.onOpenVpnSettings?.call();
                     } else if (value == 'hidden') {
                       ctrl.toggleShowHiddenGroups();
                     } else if (value == 'q_auto') {
@@ -412,6 +443,28 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     const PopupMenuItem(
                       value: 'playlists',
                       child: Text('Gestionar listas M3U / Xtream / EPG'),
+                    ),
+                    PopupMenuItem(
+                      value: 'vpn_settings',
+                      child: Row(
+                        children: [
+                          Icon(
+                            vpnSnap.isConnected
+                                ? Icons.verified_user_rounded
+                                : Icons.shield_outlined,
+                            size: 15,
+                            color: vpnSnap.isConnected
+                                ? const Color(0xFF22C55E)
+                                : AppColors.inkSecondary,
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            vpnSnap.isConnected
+                                ? 'VPN WARP (Conectada) · Configurar'
+                                : 'VPN rápida (Cloudflare WARP)',
+                          ),
+                        ],
+                      ),
                     ),
                     PopupMenuItem(
                       value: 'hidden',
@@ -671,6 +724,110 @@ class _HeaderSectionTab extends StatelessWidget {
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _HeaderWarpSwitch extends StatelessWidget {
+  final WarpVpnSnapshot snapshot;
+  final VoidCallback onToggle;
+  final VoidCallback? onOpenSettings;
+
+  const _HeaderWarpSwitch({
+    required this.snapshot,
+    required this.onToggle,
+    this.onOpenSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = snapshot.isConnected;
+    final connecting = snapshot.isConnecting;
+    const connectedGreen = Color(0xFF22C55E);
+    final accent = connected
+        ? connectedGreen
+        : (connecting ? AppColors.signalAmber : AppColors.inkMuted);
+
+    final tooltip = connected
+        ? 'VPN WARP activa (${snapshot.detail}) · Clic para apagar · Clic derecho para opciones'
+        : (connecting
+            ? 'Conectando VPN WARP...'
+            : 'Activar VPN Cloudflare WARP · Clic derecho para opciones');
+
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        onSecondaryTap: onOpenSettings,
+        onLongPress: onOpenSettings,
+        child: TvFocusable(
+          onTap: onToggle,
+          ensureVisibleOnFocus: false,
+          builder: (context, highlighted, focused) => Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+            decoration: BoxDecoration(
+              color: focused
+                  ? AppColors.surfaceLift
+                  : (connected
+                      ? connectedGreen.withValues(alpha: 0.14)
+                      : (highlighted
+                          ? AppColors.ink.withValues(alpha: 0.07)
+                          : AppColors.surface)),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: focused
+                    ? AppColors.focusRing
+                    : (connected
+                        ? connectedGreen.withValues(alpha: 0.55)
+                        : AppColors.hairline),
+                width: focused ? 1.8 : 1.0,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (connecting)
+                  const SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: AppColors.signalAmber,
+                    ),
+                  )
+                else
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      color: accent,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                const SizedBox(width: 6),
+                Icon(
+                  connected
+                      ? Icons.verified_user_rounded
+                      : Icons.shield_outlined,
+                  size: 13.5,
+                  color: connected || focused ? AppColors.ink : accent,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'WARP',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.5,
+                    color: (connected || focused || highlighted)
+                        ? AppColors.ink
+                        : AppColors.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

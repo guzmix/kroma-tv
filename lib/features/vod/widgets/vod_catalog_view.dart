@@ -107,6 +107,7 @@ class VodCatalogView extends ConsumerStatefulWidget {
 
 class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   final TextEditingController _explorerSearchCtrl = TextEditingController();
+  final ScrollController _homeScrollCtrl = ScrollController();
   final FocusNode _heroPrimaryFocusNode = FocusNode(debugLabel: 'VodHeroCta');
   final Map<String, NuvioShelfFocusHandle> _shelfHandles = {};
   Timer? _searchDebounce;
@@ -121,15 +122,32 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       final s = ref.read(kromaControllerProvider);
       _explorerSearchCtrl.text =
           widget.isSeries ? s.seriesSearchQuery : s.movieSearchQuery;
+      if (_homeScrollCtrl.hasClients) {
+        _homeScrollCtrl.jumpTo(0);
+      }
     }
   }
 
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _homeScrollCtrl.dispose();
     _heroPrimaryFocusNode.dispose();
     _explorerSearchCtrl.dispose();
     super.dispose();
+  }
+
+  void _focusHeroTop() {
+    if (_homeScrollCtrl.hasClients && _homeScrollCtrl.offset > 0) {
+      _homeScrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (_heroPrimaryFocusNode.canRequestFocus) {
+      _heroPrimaryFocusNode.requestFocus();
+    }
   }
 
   void _openMovieDetail(VodItem movie) {
@@ -229,11 +247,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       final idx = shelfOrder.indexOf(id);
       if (idx < 0) return null;
       if (idx == 0) {
-        return () {
-          if (_heroPrimaryFocusNode.canRequestFocus) {
-            _heroPrimaryFocusNode.requestFocus();
-          }
-        };
+        return _focusHeroTop;
       }
       return () => _handleFor(shelfOrder[idx - 1]).focusLeftmost();
     }
@@ -246,11 +260,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
     return CustomScrollView(
       key: PageStorageKey('vod_home_${widget.isSeries ? "series" : "movies"}'),
+      controller: _homeScrollCtrl,
       scrollCacheExtent: ScrollCacheExtent.pixels(metrics.verticalCacheExtent),
       slivers: [
         // 1. Full-Bleed Cinema Hero Banner
         SliverToBoxAdapter(
-          child: _VodHeroBanner(
+          child: VodHeroBanner(
             isSeries: widget.isSeries,
             primaryCtaFocusNode: _heroPrimaryFocusNode,
             onMoveDown: shelfOrder.isNotEmpty
@@ -308,11 +323,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 3. Top 25 Ranked
+        // 3. Daily Rotating Top 25
         SliverToBoxAdapter(
           child: widget.isSeries
               ? NuvioHorizontalShelf(
-                  title: 'Top 25 Series',
+                  title: 'Top 25 series del día',
                   height: metrics.shelfHeight,
                   itemScrollStep: metrics.shelfCardWidth * 3.5,
                   focusHandle: _handleFor('top25'),
@@ -348,7 +363,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   },
                 )
               : NuvioHorizontalShelf(
-                  title: 'Top 25 Películas',
+                  title: 'Top 25 películas del día',
                   height: metrics.shelfHeight,
                   itemScrollStep: metrics.shelfCardWidth * 3.5,
                   focusHandle: _handleFor('top25'),
@@ -1061,8 +1076,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   }
 }
 
-/// Full-bleed auto-rotating Cinema Hero Banner (zero eyebrow pills, zero boxed ratings).
-class _VodHeroBanner extends StatefulWidget {
+/// Full-bleed auto-rotating Cinema Hero Banner with full D-Pad & mouse control.
+class VodHeroBanner extends StatefulWidget {
   final bool isSeries;
   final FocusNode primaryCtaFocusNode;
   final VoidCallback? onMoveDown;
@@ -1077,8 +1092,10 @@ class _VodHeroBanner extends StatefulWidget {
   final void Function(SeriesSummary) onEnrichSeries;
   final VoidCallback onOpenExplorerAll;
   final VoidCallback onOpenFavorites;
+  final Duration? autoRotateInterval;
 
-  const _VodHeroBanner({
+  const VodHeroBanner({
+    super.key,
     required this.isSeries,
     required this.primaryCtaFocusNode,
     this.onMoveDown,
@@ -1093,19 +1110,27 @@ class _VodHeroBanner extends StatefulWidget {
     required this.onEnrichSeries,
     required this.onOpenExplorerAll,
     required this.onOpenFavorites,
+    this.autoRotateInterval,
   });
 
   @override
-  State<_VodHeroBanner> createState() => _VodHeroBannerState();
+  State<VodHeroBanner> createState() => _VodHeroBannerState();
 }
 
-class _VodHeroBannerState extends State<_VodHeroBanner> {
+class _VodHeroBannerState extends State<VodHeroBanner> {
+  final FocusNode _topFavFocusNode = FocusNode(debugLabel: 'VodHeroTopFav');
   int _index = 0;
   bool _hovered = false;
   Timer? _autoTimer;
 
   int get _count =>
       widget.isSeries ? widget.heroSeries.length : widget.heroMovies.length;
+
+  Duration get _rotationPeriod =>
+      widget.autoRotateInterval ??
+      (PlatformCapabilities.isAndroid
+          ? const Duration(seconds: 9)
+          : const Duration(seconds: 8));
 
   @override
   void initState() {
@@ -1115,30 +1140,39 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
   }
 
   @override
-  void didUpdateWidget(covariant _VodHeroBanner oldWidget) {
+  void didUpdateWidget(covariant VodHeroBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isSeries != widget.isSeries || _index >= _count) {
       _index = 0;
+      _startAutoRotate();
       WidgetsBinding.instance.addPostFrameCallback((_) => _enrichCurrentHero());
+    } else if (oldWidget.autoRotateInterval != widget.autoRotateInterval) {
+      _startAutoRotate();
     }
   }
 
   void _startAutoRotate() {
     _autoTimer?.cancel();
-    // On Android TV / Fire TV avoid periodic full-bleed backdrop decoding and
-    // 600ms crossfade animations that compete with shelf scrolling.
-    if (PlatformCapabilities.isAndroid) return;
-    _autoTimer = Timer.periodic(const Duration(seconds: 8), (_) {
+    _autoTimer = Timer.periodic(_rotationPeriod, (_) {
       if (!mounted || _hovered || _count <= 1) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
       setState(() => _index = (_index + 1) % _count);
       _enrichCurrentHero();
     });
   }
 
   void _goTo(int idx) {
-    if (idx < 0 || idx >= _count) return;
-    setState(() => _index = idx);
+    if (_count <= 0) return;
+    final wrapped = ((idx % _count) + _count) % _count;
+    setState(() => _index = wrapped);
+    _startAutoRotate();
     _enrichCurrentHero();
+  }
+
+  void _step(int delta) {
+    if (_count <= 1) return;
+    _goTo(_index + delta);
   }
 
   void _enrichCurrentHero() {
@@ -1164,6 +1198,7 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
   @override
   void dispose() {
     _autoTimer?.cancel();
+    _topFavFocusNode.dispose();
     super.dispose();
   }
 
@@ -1206,7 +1241,7 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
     ];
 
     final heroBackdrop = Container(
-      key: ValueKey('hero_bg_${widget.isSeries}_$title'),
+      key: ValueKey('hero_bg_${widget.isSeries}_$safeIdx'),
       width: double.infinity,
       height: double.infinity,
       color: AppColors.canvas,
@@ -1227,266 +1262,344 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
           : null,
     );
 
+    final compactHeight = MediaQuery.sizeOf(context).height < 640;
+
     return RepaintBoundary(
       child: MouseRegion(
         onEnter: (_) => _hovered = true,
         onExit: (_) => _hovered = false,
         child: SizedBox(
-          height: MediaQuery.sizeOf(context).height < 640 ? 300 : 410,
+          height: compactHeight ? 308 : 412,
           width: double.infinity,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Crossfade cinema backdrop (static swap on Android TV for smooth GPU frames)
+              // Cinema backdrop (lightweight instant swap on Android TV, smooth fade on desktop)
               if (isAndroid)
                 heroBackdrop
               else
                 AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 520),
+                  duration: const Duration(milliseconds: 460),
                   child: heroBackdrop,
                 ),
 
-            // Left-to-right matte theater scrim
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.centerLeft,
-                  end: Alignment.centerRight,
-                  stops: [0.0, 0.36, 0.70, 1.0],
-                  colors: [
-                    Color(0xFA0E0F12),
-                    Color(0xDF0E0F12),
-                    Color(0x520E0F12),
-                    Color(0x180E0F12),
-                  ],
-                ),
-              ),
-            ),
-
-            // Bottom seamless melt into canvas
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  stops: [0.0, 0.52, 0.85, 1.0],
-                  colors: [
-                    Color(0x500E0F12),
-                    Colors.transparent,
-                    Color(0xCC0E0F12),
-                    Color(0xFF0E0F12),
-                  ],
-                ),
-              ),
-            ),
-
-            // Left Editorial Content Block (placed before top-right actions in focus order
-            // so ↓ from TopHeaderBar lands cleanly on the leftmost CTA, and ↓ jumps to leftmost card)
-            Positioned(
-              left: 34,
-              bottom: 30,
-              right: 220,
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: (_, event) {
-                  if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                      event.logicalKey == LogicalKeyboardKey.arrowDown &&
-                      widget.onMoveDown != null) {
-                    widget.onMoveDown!();
-                    return KeyEventResult.handled;
-                  }
-                  return KeyEventResult.ignored;
-                },
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 580),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.display,
-                          fontSize: 46,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 0.2,
-                          height: 1.02,
-                          color: AppColors.ink,
-                          shadows: [
-                            Shadow(color: Colors.black87, blurRadius: 20),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-
-                      if (metaPieces.isNotEmpty)
-                        Wrap(
-                          spacing: 16,
-                          runSpacing: 4,
-                          children: metaPieces
-                              .map(
-                                (piece) => Text(
-                                  piece,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w500,
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    color: AppColors.inkSecondary,
-                                  ),
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      const SizedBox(height: 10),
-
-                      MultiSourceRatingBreakdown(
-                        compositeRating: rating,
-                        imdbRating: imdb,
-                        letterboxdRating5: lb5,
-                        tmdbRating: tmdb,
-                        voteCount: votes,
-                        loading: !fetched,
-                        compact: true,
-                      ),
-
-                      const SizedBox(height: 12),
-
-                      if (plot != null && plot.trim().isNotEmpty)
-                        Text(
-                          plot.trim(),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            height: 1.48,
-                            color: Color(0xFFB5B9C4),
-                          ),
-                        ),
-                      const SizedBox(height: 18),
-
-                      Wrap(
-                        spacing: 10,
-                        runSpacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          FilledButton(
-                            focusNode: widget.primaryCtaFocusNode,
-                            onPressed: () {
-                              if (movie != null) {
-                                widget.onOpenMovieDetail(movie);
-                              } else if (series != null) {
-                                widget.onOpenSeriesDetail(series);
-                              }
-                            },
-                            style: FilledButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 22,
-                                vertical: 13,
-                              ),
-                            ),
-                            child: const Text('Ver detalles'),
-                          ),
-                          if (movie != null)
-                            OutlinedButton.icon(
-                              onPressed: () => widget.onPlayMovie(movie),
-                              style: OutlinedButton.styleFrom(
-                                backgroundColor:
-                                    AppColors.ink.withValues(alpha: 0.11),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
-                                  vertical: 12,
-                                ),
-                              ),
-                              icon:
-                                  const Icon(Icons.play_arrow_rounded, size: 19),
-                              label: Text(
-                                movie.hasResume ? 'Continuar' : 'Reproducir',
-                              ),
-                            ),
-                          IconButton(
-                            tooltip: isFav
-                                ? 'Quitar de favoritos'
-                                : 'Añadir a favoritos',
-                            onPressed: () {
-                              if (movie != null) {
-                                widget.onToggleMovieFav(movie);
-                              } else if (series != null) {
-                                widget.onToggleSeriesFav(series);
-                              }
-                            },
-                            icon: Icon(
-                              isFav
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded,
-                              size: 20,
-                              color: isFav
-                                  ? AppColors.onAirRed
-                                  : AppColors.inkSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
+              // Left-to-right matte theater scrim
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    stops: [0.0, 0.38, 0.72, 1.0],
+                    colors: [
+                      Color(0xFA0E0F12),
+                      Color(0xDF0E0F12),
+                      Color(0x520E0F12),
+                      Color(0x180E0F12),
                     ],
                   ),
                 ),
               ),
-            ),
 
-            // Top-right borderless ghost links (Favoritos, Explorar)
-            Positioned(
-              top: 16,
-              right: 28,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  _HeroGhostAction(
-                    icon: Icons.favorite_border_rounded,
-                    label: 'Favoritos',
-                    onTap: widget.onOpenFavorites,
+              // Bottom seamless melt into canvas
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: [0.0, 0.52, 0.85, 1.0],
+                    colors: [
+                      Color(0x560E0F12),
+                      Colors.transparent,
+                      Color(0xCC0E0F12),
+                      Color(0xFF0E0F12),
+                    ],
                   ),
-                  const SizedBox(width: 8),
-                  _HeroGhostAction(
-                    icon: Icons.tune_rounded,
-                    label: 'Explorar catálogo',
-                    onTap: widget.onOpenExplorerAll,
-                  ),
-                ],
+                ),
               ),
-            ),
 
-            // Bottom-Right Subtle Carousel Pagination
-            if (_count > 1)
+              // Main Editorial Content & Unified Focusable Action Row
+              // (placed FIRST in widget tree so ↓ from TopHeaderBar always lands on "Ver detalles")
               Positioned(
-                right: 32,
-                bottom: 34,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: List.generate(_count, (i) {
-                    final active = i == safeIdx;
-                    return GestureDetector(
-                      onTap: () => _goTo(i),
-                      child: MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 220),
-                          margin: const EdgeInsets.symmetric(horizontal: 3.5),
-                          width: active ? 22 : 6,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: active
-                                ? AppColors.ink
-                                : AppColors.ink.withValues(alpha: 0.28),
-                            borderRadius: BorderRadius.circular(2),
+                left: 34,
+                bottom: 26,
+                right: 34,
+                child: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (_, event) {
+                    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                      return KeyEventResult.ignored;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                        widget.onMoveDown != null) {
+                      widget.onMoveDown!();
+                      return KeyEventResult.handled;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                        _topFavFocusNode.canRequestFocus) {
+                      _topFavFocusNode.requestFocus();
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: FocusTraversalGroup(
+                    policy: OrderedTraversalPolicy(),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 600),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontFamily: AppFonts.display,
+                                  fontSize: compactHeight ? 36 : 44,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.2,
+                                  height: 1.02,
+                                  color: AppColors.ink,
+                                  shadows: isAndroid
+                                      ? null
+                                      : const [
+                                          Shadow(
+                                            color: Colors.black87,
+                                            blurRadius: 20,
+                                          ),
+                                        ],
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              if (metaPieces.isNotEmpty)
+                                Wrap(
+                                  spacing: 16,
+                                  runSpacing: 4,
+                                  children: metaPieces
+                                      .map(
+                                        (piece) => Text(
+                                          piece,
+                                          style: const TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w500,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                            color: AppColors.inkSecondary,
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
+                                ),
+                              const SizedBox(height: 8),
+                              MultiSourceRatingBreakdown(
+                                compositeRating: rating,
+                                imdbRating: imdb,
+                                letterboxdRating5: lb5,
+                                tmdbRating: tmdb,
+                                voteCount: votes,
+                                loading: !fetched,
+                                compact: true,
+                              ),
+                              if (plot != null && plot.trim().isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  plot.trim(),
+                                  maxLines: compactHeight ? 2 : 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    height: 1.44,
+                                    color: Color(0xFFB5B9C4),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
+                        const SizedBox(height: 16),
+
+                        // Unified focusable row: Primary CTAs + Favorite + Carousel Prev/Dots/Next
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  _HeroActionButton(
+                                    focusNode: widget.primaryCtaFocusNode,
+                                    label: 'Ver detalles',
+                                    primary: true,
+                                    onTap: () {
+                                      if (movie != null) {
+                                        widget.onOpenMovieDetail(movie);
+                                      } else if (series != null) {
+                                        widget.onOpenSeriesDetail(series);
+                                      }
+                                    },
+                                  ),
+                                  if (movie != null)
+                                    _HeroActionButton(
+                                      icon: Icons.play_arrow_rounded,
+                                      label: movie.hasResume
+                                          ? 'Continuar'
+                                          : 'Reproducir',
+                                      onTap: () => widget.onPlayMovie(movie),
+                                    ),
+                                  _HeroIconControl(
+                                    icon: isFav
+                                        ? Icons.favorite_rounded
+                                        : Icons.favorite_border_rounded,
+                                    iconColor: isFav
+                                        ? AppColors.onAirRed
+                                        : AppColors.inkSecondary,
+                                    tooltip: isFav
+                                        ? 'Quitar de favoritos'
+                                        : 'Añadir a favoritos',
+                                    onTap: () {
+                                      if (movie != null) {
+                                        widget.onToggleMovieFav(movie);
+                                      } else if (series != null) {
+                                        widget.onToggleSeriesFav(series);
+                                      }
+                                    },
+                                  ),
+                                  if (_count > 1) ...[
+                                    const SizedBox(width: 4),
+                                    _HeroIconControl(
+                                      icon: Icons.chevron_left_rounded,
+                                      tooltip: 'Banner anterior',
+                                      onTap: () => _step(-1),
+                                    ),
+                                    _HeroIconControl(
+                                      icon: Icons.chevron_right_rounded,
+                                      tooltip: 'Siguiente banner',
+                                      onTap: () => _step(1),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+
+                            if (_count > 1) ...[
+                              const SizedBox(width: 16),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${safeIdx + 1}/$_count',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                      color: AppColors.inkSecondary,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  ...List.generate(_count, (i) {
+                                    final active = i == safeIdx;
+                                    return GestureDetector(
+                                      onTap: () => _goTo(i),
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.click,
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 3,
+                                            vertical: 6,
+                                          ),
+                                          child: Container(
+                                            width: active ? 20 : 6,
+                                            height: 4,
+                                            decoration: BoxDecoration(
+                                              color: active
+                                                  ? AppColors.ink
+                                                  : AppColors.ink.withValues(
+                                                      alpha: 0.28,
+                                                    ),
+                                              borderRadius:
+                                                  BorderRadius.circular(2),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+
+              // Top bar inside Hero: "Destacadas de hoy" + Favoritos / Explorar catálogo
+              Positioned(
+                top: 14,
+                left: 34,
+                right: 28,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.isSeries
+                            ? 'Series destacadas de hoy'
+                            : 'Películas destacadas de hoy',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          letterSpacing: 0.2,
+                          color: AppColors.ink.withValues(alpha: 0.62),
+                        ),
                       ),
-                    );
-                  }),
+                    ),
+                    const SizedBox(width: 12),
+                    Focus(
+                      canRequestFocus: false,
+                      skipTraversal: true,
+                      onKeyEvent: (_, event) {
+                        if ((event is KeyDownEvent ||
+                                event is KeyRepeatEvent) &&
+                            event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                            widget.primaryCtaFocusNode.canRequestFocus) {
+                          widget.primaryCtaFocusNode.requestFocus();
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _HeroGhostAction(
+                            focusNode: _topFavFocusNode,
+                            icon: Icons.favorite_border_rounded,
+                            label: 'Favoritos',
+                            onTap: widget.onOpenFavorites,
+                          ),
+                          const SizedBox(width: 8),
+                          _HeroGhostAction(
+                            icon: Icons.tune_rounded,
+                            label: 'Explorar catálogo',
+                            onTap: widget.onOpenExplorerAll,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -1497,12 +1610,140 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
   }
 }
 
+class _HeroActionButton extends StatelessWidget {
+  final FocusNode? focusNode;
+  final IconData? icon;
+  final String label;
+  final bool primary;
+  final VoidCallback onTap;
+
+  const _HeroActionButton({
+    this.focusNode,
+    this.icon,
+    required this.label,
+    this.primary = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      focusNode: focusNode,
+      onTap: onTap,
+      ensureVisibleOnFocus: false,
+      builder: (context, highlighted, focused) {
+        final bg = primary
+            ? (focused
+                ? Colors.white
+                : (highlighted
+                    ? AppColors.ink.withValues(alpha: 0.92)
+                    : AppColors.ink))
+            : (focused
+                ? AppColors.surfaceLift
+                : (highlighted
+                    ? AppColors.ink.withValues(alpha: 0.18)
+                    : AppColors.ink.withValues(alpha: 0.10)));
+        final fg = primary ? AppColors.canvas : AppColors.ink;
+
+        return Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: primary ? 20 : 16,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: focused
+                  ? (primary ? AppColors.signalAmber : AppColors.focusRing)
+                  : (primary
+                      ? Colors.transparent
+                      : AppColors.ink.withValues(alpha: 0.22)),
+              width: focused ? 2.2 : 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 18, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HeroIconControl extends StatelessWidget {
+  final IconData icon;
+  final Color? iconColor;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  const _HeroIconControl({
+    required this.icon,
+    this.iconColor,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: TvFocusable(
+        onTap: onTap,
+        ensureVisibleOnFocus: false,
+        builder: (context, highlighted, focused) => Container(
+          width: 38,
+          height: 38,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: focused
+                ? AppColors.surfaceLift
+                : (highlighted
+                    ? AppColors.ink.withValues(alpha: 0.18)
+                    : AppColors.ink.withValues(alpha: 0.09)),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: focused
+                  ? AppColors.focusRing
+                  : AppColors.ink.withValues(alpha: 0.16),
+              width: focused ? 2.0 : 1.0,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 20,
+            color: focused
+                ? AppColors.ink
+                : (iconColor ?? AppColors.inkSecondary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _HeroGhostAction extends StatelessWidget {
+  final FocusNode? focusNode;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
   const _HeroGhostAction({
+    this.focusNode,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -1511,20 +1752,21 @@ class _HeroGhostAction extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TvFocusable(
+      focusNode: focusNode,
       onTap: onTap,
-      builder: (context, highlighted, focused) => AnimatedContainer(
-        duration: const Duration(milliseconds: 110),
+      ensureVisibleOnFocus: false,
+      builder: (context, highlighted, focused) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
         decoration: BoxDecoration(
           color: focused
               ? AppColors.surfaceLift
               : (highlighted
                   ? AppColors.canvas.withValues(alpha: 0.65)
-                  : Colors.transparent),
+                  : Colors.black.withValues(alpha: 0.28)),
           borderRadius: BorderRadius.circular(7),
           border: Border.all(
             color: focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.5,
+            width: 1.8,
           ),
         ),
         child: Row(
@@ -1535,7 +1777,7 @@ class _HeroGhostAction extends StatelessWidget {
               size: 15,
               color: (focused || highlighted)
                   ? AppColors.ink
-                  : AppColors.ink.withValues(alpha: 0.8),
+                  : AppColors.ink.withValues(alpha: 0.85),
             ),
             const SizedBox(width: 6),
             Text(
@@ -1545,8 +1787,7 @@ class _HeroGhostAction extends StatelessWidget {
                 fontWeight: FontWeight.w500,
                 color: (focused || highlighted)
                     ? AppColors.ink
-                    : AppColors.ink.withValues(alpha: 0.85),
-                shadows: const [Shadow(color: Colors.black54, blurRadius: 8)],
+                    : AppColors.ink.withValues(alpha: 0.88),
               ),
             ),
           ],

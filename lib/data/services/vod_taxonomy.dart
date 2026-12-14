@@ -324,14 +324,101 @@ class VodTaxonomy {
     return double.parse(score.toStringAsFixed(3));
   }
 
+  /// Deterministic daily date key (`YYYYMMDD`) used to rotate Top 25 & Hero selections
+  /// once per local calendar day while keeping order stable within the same day.
+  static int dailyDateKey(DateTime date) =>
+      date.year * 10000 + date.month * 100 + date.day;
+
+  /// Picks a fresh, high-quality daily selection of [count] items from a broad
+  /// acclaimed [pool] (e.g. top 150-220 catalog titles). Rotates cleanly every
+  /// local calendar day and ensures genre variety across the first [heroVarietySlots]
+  /// entries that feed the Hero Banner.
+  static List<T> selectDailyTop<T>(
+    List<T> pool, {
+    int count = 25,
+    int heroVarietySlots = 7,
+    required DateTime date,
+    required String salt,
+    required String Function(T item) keyOf,
+    required double Function(T item) scoreOf,
+    String Function(T item)? genreOf,
+  }) {
+    if (pool.isEmpty || count <= 0) return const [];
+    final dayKey = dailyDateKey(date);
+
+    final scored = <(T item, double weight)>[];
+    for (final item in pool) {
+      final u = _dailyHashUnit('$dayKey|$salt|${keyOf(item)}');
+      final qualityNorm = ((scoreOf(item).clamp(5.0, 10.0)) - 5.0) / 5.0;
+      // Strong daily rotation (78%) blended with acclaim tier (22%) so every day
+      // feels genuinely fresh while staying strictly inside the acclaimed pool.
+      final weight = (u * 0.78) + (qualityNorm * 0.22);
+      scored.add((item, weight));
+    }
+
+    scored.sort((a, b) => b.$2.compareTo(a.$2));
+    final ranked = scored.map((e) => e.$1).toList();
+    final targetCount = count < ranked.length ? count : ranked.length;
+
+    if (genreOf == null || heroVarietySlots <= 1 || targetCount <= 2) {
+      return ranked.take(targetCount).toList();
+    }
+
+    // Ensure genre diversity across the first heroVarietySlots (max 2 per genre)
+    // so the rotating Hero Banner doesn't show 5 dramas in a row.
+    final result = <T>[];
+    final deferred = <T>[];
+    final genreCounts = <String, int>{};
+
+    for (final item in ranked) {
+      if (result.length < heroVarietySlots && result.length < targetCount) {
+        final g = genreOf(item);
+        final used = genreCounts[g] ?? 0;
+        if (g == 'Otros' || used < 2) {
+          result.add(item);
+          if (g != 'Otros') genreCounts[g] = used + 1;
+        } else {
+          deferred.add(item);
+        }
+      } else {
+        deferred.add(item);
+      }
+    }
+
+    for (final item in deferred) {
+      if (result.length >= targetCount) break;
+      result.add(item);
+    }
+    return result;
+  }
+
+  /// Deterministic FNV-1a 32-bit hash mapped to `[0.0, 1.0)`.
+  static double _dailyHashUnit(String input) {
+    int hash = 0x811c9dc5;
+    for (final unit in input.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+    // Additional Murmur-style avalanche mix so consecutive dates diverge sharply.
+    hash ^= (hash >> 16);
+    hash = (hash * 0x85ebca6b) & 0xFFFFFFFF;
+    hash ^= (hash >> 13);
+    hash = (hash * 0xc2b2ae35) & 0xFFFFFFFF;
+    hash ^= (hash >> 16);
+    return (hash & 0x7FFFFFFF) / 0x80000000;
+  }
+
   /// Canonical Spanish + English normalized titles of universally acclaimed Movies & Series
-  /// so Top 25 & Hero immediately feature recognizable masterpieces before lazy API calls finish.
+  /// (~240+ movies and ~140+ series) so the daily rotating Top 25 & Hero always pull from
+  /// a huge, recognizable, high-prestige pool before lazy API enrichment completes.
   static const Map<String, double> _iconicAcclaimScores = {
     // ---- Iconic Movies (ES + EN) ----
     'elpadrino': 9.45, 'thegodfather': 9.45, 'godfather': 9.45,
     'elpadrinoparteii': 9.35, 'elpadrinoii': 9.35, 'thegodfatherpartii': 9.35,
+    'elpadrinoparteiii': 8.55, 'thegodfatherpartiii': 8.55,
     'cadenaperpetua': 9.40, 'theshawshankredemption': 9.40, 'shawshankredemption': 9.40, 'suenosdefuga': 9.40,
     'elcaballerooscuro': 9.30, 'thedarkknight': 9.30, 'batmanelcaballerooscuro': 9.30,
+    'batmanbegins': 8.65, 'elcaballerooscurolaleyendarenace': 8.68, 'thedarkknightrises': 8.68,
     'lalistaeschindler': 9.25, 'lalistadeschindler': 9.25, 'schindlerslist': 9.25,
     'pulpfiction': 9.22, 'tiemposviolentos': 9.22,
     'elsenordelosanilloselretornodelrey': 9.28, 'thelordoftheringsthereturnoftheking': 9.28,
@@ -355,17 +442,22 @@ class VodTaxonomy {
     'oppenheimer': 8.92,
     'spidermanacrossthespiderverse': 8.95, 'spidermancruzandoelmultiverso': 8.95,
     'spidermanintothespiderverse': 8.92, 'spidermanunnuevouniverso': 8.92,
-    'eltrucofinal': 8.95, 'theprestige': 8.95, 'elgranruco': 8.95,
+    'eltrucofinal': 8.95, 'theprestige': 8.95, 'elgranruco': 8.95, 'elgrantruco': 8.95,
     'infiltrados': 8.90, 'thedeparted': 8.90,
     'ellobodewallstreet': 8.85, 'thewolfofwallstreet': 8.85,
     'malditosbastardos': 8.88, 'inglouriousbasterds': 8.88,
     'djangodesencadenado': 8.88, 'djangounchained': 8.88,
+    'reservoirdogs': 8.84, 'perrosdelacalle': 8.84,
+    'killbill': 8.78, 'killbillvolumen1': 8.78, 'killbillvol1': 8.78, 'killbillvol2': 8.68,
+    'eraseunavezenhollywood': 8.64, 'onceuponatimeinhollywood': 8.64,
+    'losodiososocho': 8.62, 'thehatefuleight': 8.62,
     'shutterisland': 8.82, 'laislasiniestra': 8.82,
     'elresplandor': 8.92, 'theshining': 8.92,
     'apocalypsenow': 9.00,
     'taxidriver': 8.92,
-    'bladeRunner2049': 8.85, 'bladerunner2049': 8.85, 'bladerunner': 8.90,
+    'bladerunner2049': 8.85, 'bladerunner': 8.90,
     'alieneloctavopasajero': 8.92, 'alien': 8.92,
+    'alienselregreso': 8.86, 'aliens': 8.86,
     'jurassicpark': 8.85, 'parquejurasico': 8.85,
     'regresoalfuturo': 8.95, 'backtothefuture': 8.95, 'volveralfuturo': 8.95,
     'salvaraelsoldadoryan': 8.92, 'salvaralsoldadoryan': 8.92, 'savingprivateryan': 8.92,
@@ -376,15 +468,29 @@ class VodTaxonomy {
     'elshowdetruman': 8.90, 'thetrumanshow': 8.90,
     'lalaland': 8.78,
     'madmaxfuriaenlacarretera': 8.84, 'madmaxfuryroad': 8.84,
+    'furiosa': 8.52,
     'prisioneros': 8.80, 'prisoners': 8.80,
     'lallegada': 8.78, 'arrival': 8.78,
+    'sicario': 8.72, 'incendies': 8.84,
     'noespaisparaviejos': 8.92, 'nocountryforoldmen': 8.92,
     'pozodesangre': 8.95, 'therewillbeblood': 8.95,
-    'joker': 8.72, 'guasón': 8.72,
+    'joker': 8.72, 'guason': 8.72,
     'vengadoresendgame': 8.70, 'avengersendgame': 8.70,
     'vengadoresinfinitywar': 8.74, 'avengersinfinitywar': 8.74,
     'thebatman': 8.65, 'batman': 8.55,
-    'coco': 8.82, 'toystory': 8.80, 'walle': 8.86, 'up': 8.78, 'ratatouille': 8.75,
+    'coco': 8.82, 'toystory': 8.80, 'toystory3': 8.78, 'walle': 8.86, 'up': 8.78, 'ratatouille': 8.75,
+    'delreves': 8.74, 'intensamente': 8.74, 'insideout': 8.74, 'insideout2': 8.54,
+    'losincreibles': 8.74, 'theincredibles': 8.74, 'buscandoanemo': 8.72, 'findingnemo': 8.72,
+    'monstruossa': 8.70, 'monstersinc': 8.70, 'soul': 8.66, 'shrek': 8.65, 'shrek2': 8.62,
+    'comoentrenaratudragon': 8.74, 'howtotrainyourdragon': 8.74,
+    'elreyLeon': 8.88, 'elreyleon': 8.88, 'thelionking': 8.88,
+    'laprincesamononoke': 8.94, 'princessmononoke': 8.94,
+    'elcastilloambulante': 8.86, 'howlsmovingcastle': 8.86,
+    'mivecinototoro': 8.84, 'myneighbortotoro': 8.84,
+    'latumbadelasluciernagas': 8.96, 'graveofthefireflies': 8.96,
+    'yourname': 8.88, 'kiminonawa': 8.88, 'akira': 8.84, 'perfectblue': 8.82,
+    'elchicoYlagarza': 8.58, 'elchicoylagarza': 8.58, 'theboyandtheheron': 8.58,
+    'klaus': 8.78, 'robotsalvaje': 8.76, 'thewildrobot': 8.76, 'flow': 8.72,
     'pobrescriaturas': 8.68, 'poorthings': 8.68,
     'anatomiadeunacaida': 8.74, 'anatomyofafall': 8.74,
     'todoalavezentodaspartes': 8.72, 'everythingeverywhereallatonce': 8.72,
@@ -392,15 +498,93 @@ class VodTaxonomy {
     'losasesinosdelaluna': 8.62, 'killersoftheflowermoon': 8.62,
     'topgunmaverick': 8.70,
     'harrypotterylapiedrafilosofal': 8.55, 'harrypotter': 8.50,
-    'starwars': 8.80, 'elimperiocontraataca': 9.02, 'theempirestrikesback': 9.02,
+    'harrypotteryelprisionerodeazkaban': 8.72, 'harrypotterandtheprisonerofazkaban': 8.72,
+    'harrypotterylasreliquiasdelamuerteparte2': 8.68, 'harrypotterandthedeathlyhallowspart2': 8.68,
+    'starwars': 8.80, 'laguerradelasgalaxias': 8.80,
+    'elimperiocontraataca': 9.02, 'theempirestrikesback': 9.02,
+    'elretornodeljedi': 8.74, 'returnofthejedi': 8.74, 'rogueone': 8.64,
     'elprofesionalleon': 8.88, 'leon': 8.88, 'leontheprofessional': 8.88,
     'oldboy': 8.92, 'memoriasdeunasesino': 8.90, 'memoriesofmurder': 8.90,
-    'elgranhotelbudapest': 8.84, 'thegrandbudapesthotel': 8.84,
+    'ladoncella': 8.78, 'thehandmaiden': 8.78, 'decisiontoleave': 8.58,
+    'elgranhotelbudapest': 8.84, 'thegrandbudapesthotel': 8.84, 'fantasticmrfox': 8.72,
     'her': 8.78, 'perdida': 8.75, 'gonegirl': 8.75, 'zodiac': 8.78,
     'laredsocial': 8.80, 'thesocialnetwork': 8.80,
     'scarface': 8.84, 'elpreciodelpoder': 8.84, 'heat': 8.86, 'casino': 8.84,
-    'elirlandes': 8.65, 'theirishman': 8.65,
+    'elirlandes': 8.65, 'theirishman': 8.65, 'torosalvaje': 8.84, 'ragingbull': 8.84,
     'memento': 8.88, 'amoresperros': 8.78, 'relatossalvajes': 8.76,
+    // ---- Classic Cinema & Masterpieces ----
+    '12hombressinpiedad': 9.18, 'docehombressinpiedad': 9.18, '12angrymen': 9.18,
+    'casablanca': 9.02, 'ciudadanokane': 8.95, 'citizenkane': 8.95,
+    'psicosis': 8.94, 'psycho': 8.94, 'laventanaindiscreta': 8.96, 'rearwindow': 8.96, 'vertigo': 8.92,
+    '2001unaodiseadelespacio': 8.96, '2001aspaceodyssey': 8.96,
+    'lanaranjamecanica': 8.88, 'aclockworkorange': 8.88,
+    'lachaquetaMetalica': 8.82, 'lachaquetametalica': 8.82, 'fullmetaljacket': 8.82,
+    'barrylyndon': 8.84, 'senderosdegloria': 8.90, 'pathsofglory': 8.90,
+    'elbuenoelfeoyelmalo': 9.04, 'thegoodthebadandtheugly': 9.04,
+    'hastakellegosuhOra': 8.94, 'hastallegosuhOra': 8.94, 'onceuponatimeinthewest': 8.94,
+    'eraseunavezenamerica': 8.92, 'onceuponatimeinamerica': 8.92,
+    'alguienvolosobrelnidodelcuco': 9.02, 'alguienvolosobreelnidodelcuco': 9.02, 'oneflewoverthecuckoosnest': 9.02,
+    'elclubdelospoetasmuertos': 8.82, 'deadpoetssociety': 8.82,
+    'elindomablewillhunting': 8.86, 'goodwillhunting': 8.86,
+    'terminator2': 8.94, 'terminator2eljuiciofinal': 8.94, 'terminator2judgmentday': 8.94, 'terminator': 8.74,
+    'lacosa': 8.86, 'thething': 8.86, 'elexorcista': 8.80, 'theexorcist': 8.80,
+    'tiburon': 8.82, 'jaws': 8.82,
+    'enbuscadelarcaperdida': 8.86, 'raidersofthelostark': 8.86,
+    'indianajonesylaultimacruzada': 8.78, 'indianajonesandthelastcrusade': 8.78,
+    'jungladecristal': 8.78, 'diehard': 8.78,
+    'rocky': 8.76, 'braveheart': 8.82, 'elpianista': 8.96, 'thepianist': 8.96,
+    'americanhistoryx': 8.92, 'americanbeauty': 8.78,
+    'sospechososhabituales': 8.86, 'theusualsuspects': 8.86,
+    'elSextosentido': 8.78, 'elsextosentido': 8.78, 'thesixthsense': 8.78,
+    'requiemporunsueno': 8.84, 'requiemforadream': 8.84, 'cisnenegro': 8.72, 'blackswan': 8.72,
+    'elgranlebowski': 8.78, 'thebiglebowski': 8.78, 'fargo': 8.78,
+    'trainspotting': 8.76, 'snatchcerdosydiamantes': 8.78, 'snatch': 8.78,
+    'lockandstock': 8.68, 'elodiosolahaine': 8.84, 'lahaine': 8.84, 'elodio': 8.84,
+    'amelie': 8.82, 'intocable': 8.88, 'theintouchables': 8.88, 'intouchables': 8.88,
+    'lavidadelosotros': 8.92, 'thelivesofothers': 8.92,
+    'elundimiento': 8.80, 'elhundimiento': 8.80, 'downfall': 8.80,
+    'caza': 8.80, 'lacaza': 8.80, 'thehunt': 8.80, 'otraronda': 8.68, 'anotherrond': 8.68, 'anotherround': 8.68,
+    'sinNovedadenelfrente': 8.64, 'sinnovedadenelfrente': 8.64, 'allquietonthewesternfront': 8.64,
+    '1917': 8.74, 'dunkerque': 8.64, 'dunkirk': 8.64, 'hastalaultimahombre': 8.68, 'hacksawridge': 8.68,
+    // ---- Acclaimed Modern & Contemporary Cinema (2005-2026) ----
+    'childrenofmen': 8.82, 'hijosdeloshombres': 8.82,
+    'ellaberintodelfauno': 8.82, 'panslabyrinth': 8.82,
+    'elsecretodesusojos': 8.86, 'thesecretintheireyes': 8.86,
+    'contratiempo': 8.68, 'theinvisibleguest': 8.68,
+    'celda211': 8.64, 'laislaminima': 8.64, 'asbestas': 8.66, 'dolorygloria': 8.64,
+    'volver': 8.62, 'todosobremimadre': 8.66, 'hableconella': 8.68, 'losotros': 8.64, 'theothers': 8.64,
+    'maradentro': 8.66, 'tesis': 8.58, 'elorfanto': 8.56, 'elorfanato': 8.56,
+    'drive': 8.68, 'nightcrawler': 8.70, 'exmachina': 8.68, 'hereditary': 8.64, 'midsommar': 8.54,
+    'dejamesalir': 8.68, 'getout': 8.68, 'laSustancia': 8.58, 'lasustancia': 8.58, 'thesubstance': 8.58,
+    'anora': 8.64, 'conclave': 8.64, 'thebrutalist': 8.68, 'elbrutalista': 8.68,
+    'theholdovers': 8.68, 'losquesequedan': 8.68, 'pastlives': 8.66, 'vidaspasadas': 8.66,
+    'aftersun': 8.68, 'almasenpenadeinisherin': 8.64, 'thebansheesofinisherin': 8.64,
+    'tardesdesoledad': 8.45, 'lazonaDeinteres': 8.62, 'lazonadeinteres': 8.62, 'thezoneofinterest': 8.62,
+    'puñalesporespalda': 8.64, 'punalesporespalda': 8.64, 'knivesout': 8.64,
+    'tresanunciosenlasafueras': 8.74, 'threebillboardsoutsideebbingmissouri': 8.74,
+    'greenbook': 8.74, 'eldiscursodelrey': 8.68, 'thekingsspeech': 8.68,
+    'slumdogmillionaire': 8.66, '12anosdeesclavitud': 8.72, '12yearsaslave': 8.72,
+    'moonlight': 8.62, 'spotlight': 8.70, 'lagranapuesta': 8.66, 'thebigshort': 8.66,
+    'birdman': 8.62, 'elrenacido': 8.66, 'therevenant': 8.66, 'gravity': 8.56,
+    'marte': 8.68, 'themartian': 8.68, 'district9': 8.64, 'distrito9': 8.64, 'alfilodelmanana': 8.62, 'edgeoftomorrow': 8.62,
+    'logan': 8.72, 'guardianesdelagalaxia': 8.66, 'guardiansofthegalaxy': 8.66,
+    'johnwick': 8.58, 'misionimposiblefallout': 8.60, 'missionimpossiblefallout': 8.60,
+    'leMans66': 8.68, 'lemans66': 8.68, 'fordvferrari': 8.68, 'rush': 8.68,
+    'granTorino': 8.78, 'grantorino': 8.78, 'milliondollarbaby': 8.78, 'sinperdon': 8.86, 'unforgiven': 8.86, 'mysticriver': 8.70,
+    'vdevendetta': 8.76, 'vforvendetta': 8.76,
+    'piratasdelcaribelamaldiciondelaperlanegra': 8.72, 'piratesofthecaribbeanthecurseoftheblackpearl': 8.72,
+    'atrapamesipuedes': 8.76, 'catchmeifyoucan': 8.76, 'laTerminal': 8.56, 'laterminal': 8.56,
+    'eldiariodenoa': 8.58, 'thenotebook': 8.58, 'antesdelamanecer': 8.76, 'beforesunrise': 8.76, 'antesdelatardecer': 8.74, 'beforesunset': 8.74,
+    'deseandoamar': 8.84, 'inthemoodforlove': 8.84, 'chungkingexpress': 8.74,
+    'lostintranslation': 8.64, 'elpadrede': 8.74, 'elpadre': 8.74, 'thefather': 8.74,
+    'historiasdeunmatrimonio': 8.64, 'marriagestory': 8.64, 'callmebyyourname': 8.62,
+    'mujercitas': 8.60, 'littlewomen': 8.60, 'ladybird': 8.56, 'barbie': 8.48,
+    'godzillaminusone': 8.72, 'challengers': 8.52, 'rivales': 8.52, 'sinners': 8.62, 'pecadores': 8.62,
+    'superbad': 8.52, 'supersalidos': 8.52, 'resaconenlasvegas': 8.54, 'thehangover': 8.54,
+    'eldiablosevistedeprada': 8.48, 'thedevilwearsprada': 8.48, 'meanGirls': 8.44, 'chicasmalas': 8.44,
+    'elproyectoflorida': 8.58, 'thefloridaproject': 8.58, 'uncutgems': 8.56, 'diamantesenbruto': 8.56,
+    'bohemianrhapsody': 8.58, 'elvis': 8.48, 'elgranShowman': 8.52, 'elgranshowman': 8.52,
+    'avatar': 8.58, 'titanic': 8.72, 'elhombrearanasincaminoacasa': 8.58, 'spidermannowayhome': 8.58,
 
     // ---- Iconic Series (ES + EN) ----
     'breakingbad': 9.55,
@@ -409,7 +593,7 @@ class VodTaxonomy {
     'chernobyl': 9.42, 'chernobil': 9.42,
     'bettercallsaul': 9.32,
     'juegodetronos': 9.25, 'gameofthrones': 9.25,
-    'hermanosdesangre': 9.35, 'bandofbrothers': 9.35,
+    'hermanosdesangre': 9.35, 'bandofbrothers': 9.35, 'thepacific': 8.86,
     'succession': 9.22, 'sucesion': 9.22,
     'truedetective': 9.18,
     'mindhunter': 9.08,
@@ -422,10 +606,9 @@ class VodTaxonomy {
     'strangerthings': 8.98,
     'peakyblinders': 9.02,
     'thebear': 8.96,
-    'fargo': 9.04,
-    'narcos': 8.98,
+    'narcos': 8.98, 'narcosmexico': 8.76,
     'blackmirror': 8.95,
-    'theboys': 8.94,
+    'theboys': 8.94, 'genv': 8.52,
     'mrrobot': 8.98,
     'sherlock': 9.04,
     'vikings': 8.88, 'vikingos': 8.88,
@@ -433,7 +616,7 @@ class VodTaxonomy {
     'lacasadeldragon': 8.82, 'houseofthedragon': 8.82,
     'theoffice': 9.06, 'friends': 8.96, 'seinfeld': 9.00,
     'themandalorian': 8.86, 'andor': 9.05,
-    'tedlasso': 8.92, 'thewhiteLotus': 8.82, 'thewhitelotus': 8.82,
+    'tedlasso': 8.92, 'thewhitelotus': 8.82,
     'slowhorses': 8.90, 'caballoslentos': 8.90,
     'elmentalista': 8.68, 'thementalist': 8.68,
     'dexter': 8.84, 'lost': 8.78, 'perdidos': 8.78,
@@ -441,12 +624,50 @@ class VodTaxonomy {
     'attackontitan': 9.22, 'ataquealostitanes': 9.22, 'shingekinokyojin': 9.22,
     'deathnote': 9.08, 'fullmetalalchemistbrotherhood': 9.20,
     'onepiece': 9.02, 'hunterxhunter': 9.08, 'vinlandsaga': 9.04,
+    'steinsgate': 9.06, 'cowboybebop': 9.04, 'monster': 9.00, 'evangelion': 8.92, 'neongenesisevangelion': 8.92,
+    'jujutsukaisen': 8.82, 'demonslayer': 8.80, 'kimetsunoyaiba': 8.80, 'chainsawman': 8.74,
+    'cyberpunkedgerunners': 8.86, 'mobpsycho100': 8.86, 'codegeass': 8.90, 'narutoshippuden': 8.80, 'dragonballz': 8.84,
     'rickandmorty': 8.98, 'rickymorty': 8.98, 'bojackhorseman': 9.02,
+    'avatarlaleyendadeaang': 9.14, 'avatarthelastairbender': 9.14, 'gravityfalls': 8.96,
+    'lossimpson': 8.92, 'thesimpsons': 8.92, 'futurama': 8.86, 'southpark': 8.84,
     'thecrown': 8.88, 'ozark': 8.86, 'euphoria': 8.72,
-    'yellowstone': 8.84, 'tulsaKing': 8.50, 'tulsaking': 8.50,
+    'yellowstone': 8.84, '1883': 8.80, '1923': 8.68, 'tulsaking': 8.54, 'landman': 8.64,
     'elpinguino': 8.92, 'thepenguin': 8.92, 'fallout': 8.84,
     'silo': 8.78, 'from': 8.70, 'invincible': 8.92, 'invencible': 8.92,
-    'elproblemasdelostrescuerpos': 8.55, '3bodyproblem': 8.55,
+    'elproblemasdelostrescuerpos': 8.55, 'elproblemadelostrescuerpos': 8.55, '3bodyproblem': 8.55,
     'eljuegodelcalamar': 8.68, 'squidgame': 8.68, 'wednesday': 8.55, 'miercoles': 8.55,
+    // ---- Additional Prestige, Sci-Fi, Mystery, Comedy & Spanish Series ----
+    'madmen': 9.02, 'twinpeaks': 9.02, 'theleftovers': 8.96,
+    'aDosmetrosbajotierra': 9.00, 'adosmetrosbajotierra': 9.00, 'sixfeetunder': 9.00,
+    'boardwalkempire': 8.84, 'deadwood': 8.90, 'roma': 8.88, 'rome': 8.88,
+    'fleabag': 8.98, 'gambitodedama': 8.88, 'thequeensgambit': 8.88,
+    'mareofeasttown': 8.82, 'biglittlelies': 8.74, 'theunduing': 8.50,
+    'barry': 8.84, 'atlanta': 8.84, 'siliconvalley': 8.80, 'veep': 8.78,
+    'arresteddevelopment': 8.90, 'community': 8.82, 'parksandrecreation': 8.84,
+    'brooklyn99': 8.80, 'brooklynninenine': 8.80, 'modernfamily': 8.78,
+    'comoconociavuestramadre': 8.72, 'howimetyourmother': 8.72, 'thebigbangtheory': 8.68,
+    'malcolminthemiddle': 8.80, 'malcolm': 8.80, 'itsalwayssunnyinphiladelphia': 8.90,
+    'curbyourenthusiasm': 8.88, 'whatwedointheshadows': 8.82, 'loquehacemosenlassombras': 8.82,
+    'theexpanse': 8.92, 'battlestargalactica': 8.92, 'westworld': 8.78,
+    'forallmankind': 8.78, 'paratodalahumanidad': 8.78, 'foundation': 8.60, 'fundacion': 8.60,
+    'expedientex': 8.92, 'thexfiles': 8.92, 'fringe': 8.80, 'doctorwho': 8.84,
+    'thewalkingdead': 8.70, 'sonsofanarchy': 8.86, 'hijosdelaanarquia': 8.86,
+    'theshield': 8.92, 'justified': 8.86, 'hannibal': 8.88,
+    'daredevil': 8.90, 'thepunisher': 8.74, 'loki': 8.68, 'wandavision': 8.58,
+    'gomorra': 8.92, 'gomorrah': 8.92, 'suburra': 8.64, 'borgen': 8.78, 'elpuente': 8.84, 'thebridge': 8.84, 'bronbroen': 8.84,
+    'patria': 8.78, 'antidisturbios': 8.76, 'fariña': 8.72, 'farina': 8.72,
+    'elministeriodeltiempo': 8.72, 'aquiNoHayQuienViva': 8.86, 'aquinohayquienviva': 8.86,
+    'paquitasalas': 8.66, 'lamesias': 8.74, 'lamesia': 8.74, 'veneno': 8.72, 'rampa': 8.50, 'rachel': 8.40, 'ragnarok': 8.45,
+    'elcuerpoenllamas': 8.46, 'reinaroja': 8.46, 'entrevias': 8.44, 'machosalfa': 8.50,
+    'lamaldiciondehillhouse': 8.86, 'thehauntingofhillhouse': 8.86, 'misademedianoche': 8.68, 'midnightmass': 8.68,
+    'adolescence': 8.86, 'adolescencia': 8.86, 'thepitt': 8.90, 'thestudio': 8.68,
+    'reacher': 8.66, 'jackryan': 8.54, 'thelastkingdom': 8.80, 'elultimoreino': 8.80,
+    'bridgerton': 8.52, 'losbridgerton': 8.52, 'downtonabbey': 8.84, 'outlander': 8.66,
+    'suits': 8.72, 'laleydelosauaces': 8.72, 'whitecollar': 8.66, 'personofinterest': 8.84,
+    'homeland': 8.72, '24': 8.76, 'theamericans': 8.92, 'killingeve': 8.68,
+    'luther': 8.76, 'broadchurch': 8.78, 'lineofduty': 8.84, 'happyvalley': 8.80,
+    'lupin': 8.56, 'babylonberlin': 8.74, 'theglory': 8.72, 'lagloria': 8.72, 'aliceinborderland': 8.64,
+    'blueeyeSamurai': 8.88, 'blueeyesamurai': 8.88, 'samuraideojosazules': 8.88,
+    'pluribus': 8.60, 'task': 8.56, 'mobland': 8.62, 'thedayofthejackal': 8.68, 'chacal': 8.68,
   };
 }
