@@ -11,6 +11,7 @@ import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dar
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
 import 'package:kroma_tv/features/player_screen/widgets/quick_search_overlay.dart';
 import 'package:kroma_tv/features/player_screen/widgets/volume_scroll_listener.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -851,6 +852,121 @@ void main() {
       await tester.tap(find.text('Christopher Nolan'));
       await tester.pumpAndSettle();
       expect(openedPerson?.name, 'Christopher Nolan');
+    },
+  );
+
+  testWidgets(
+    'VodHeroBanner rotates automatically, switches via prev/next controls, and moves down cleanly',
+    (tester) async {
+      final ctaNode = FocusNode(debugLabel: 'TestHeroCta');
+      VodItem? openedMovie;
+      var movedDown = false;
+
+      const movies = [
+        VodItem(
+          id: 1,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Interstellar (2014)',
+          cleanTitle: 'Interstellar',
+          normalizedTitle: 'interstellar',
+          groupName: 'ES | NETFLIX | Ciencia Ficción',
+          streamUrl: 'https://example.com/interstellar.mkv',
+          year: 2014,
+          rating: 9.1,
+          metadataFetched: true,
+        ),
+        VodItem(
+          id: 2,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'El Padrino (1972)',
+          cleanTitle: 'El Padrino',
+          normalizedTitle: 'elpadrino',
+          groupName: 'ES | PRIME | Drama',
+          streamUrl: 'https://example.com/godfather.mkv',
+          year: 1972,
+          rating: 9.4,
+          metadataFetched: true,
+        ),
+        VodItem(
+          id: 3,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Dune: Parte Dos (2024)',
+          cleanTitle: 'Dune: Parte Dos',
+          normalizedTitle: 'dunepartedos',
+          groupName: 'ES | HBO | Ciencia Ficción',
+          streamUrl: 'https://example.com/dune2.mkv',
+          year: 2024,
+          rating: 8.9,
+          metadataFetched: true,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 960,
+              height: 540,
+              child: VodHeroBanner(
+                isSeries: false,
+                primaryCtaFocusNode: ctaNode,
+                autoRotateInterval: const Duration(milliseconds: 500),
+                onMoveDown: () => movedDown = true,
+                heroMovies: movies,
+                heroSeries: const [],
+                onOpenMovieDetail: (m) => openedMovie = m,
+                onOpenSeriesDetail: (_) {},
+                onPlayMovie: (_) {},
+                onToggleMovieFav: (_) {},
+                onToggleSeriesFav: (_) {},
+                onEnrichMovie: (_) {},
+                onEnrichSeries: (_) {},
+                onOpenExplorerAll: () {},
+                onOpenFavorites: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Interstellar'), findsOneWidget);
+      expect(find.text('1/3'), findsOneWidget);
+
+      // Auto-rotation advances to second banner automatically
+      await tester.pump(const Duration(milliseconds: 550));
+      expect(find.text('El Padrino'), findsOneWidget);
+      expect(find.text('2/3'), findsOneWidget);
+
+      // Manual next button advances to third banner
+      await tester.tap(find.byTooltip('Siguiente banner'));
+      await tester.pump();
+      expect(find.text('Dune: Parte Dos'), findsOneWidget);
+      expect(find.text('3/3'), findsOneWidget);
+
+      // Manual prev button goes back to second banner
+      await tester.tap(find.byTooltip('Banner anterior'));
+      await tester.pump();
+      expect(find.text('El Padrino'), findsOneWidget);
+      expect(find.text('2/3'), findsOneWidget);
+
+      // Tapping Ver detalles opens movie detail callback
+      await tester.tap(find.text('Ver detalles'));
+      await tester.pump();
+      expect(openedMovie?.cleanTitle, 'El Padrino');
+
+      // Focusing Ver detalles and pressing ArrowDown triggers onMoveDown
+      ctaNode.requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(movedDown, isTrue);
+
+      ctaNode.dispose();
     },
   );
 }

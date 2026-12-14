@@ -15,6 +15,7 @@ import '../onboarding/playlist_setup_dialog.dart';
 import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
+import '../vpn/vpn_control_dialog.dart';
 import 'widgets/epg_timeline_grid.dart';
 import 'widgets/groups_sidebar.dart';
 import 'widgets/hero_preview_section.dart';
@@ -994,6 +995,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onOpenPlaylists: _openPlaylistDialog,
                   onOpenSearch: () => ctrl.toggleSearch(true),
                   onOpenShortcuts: _openShortcutsDialog,
+                  onOpenVpnSettings: () => VpnControlDialog.show(context),
                   onCheckUpdates: () => _checkForUpdates(manual: true),
                   availableUpdateVersion: _availableUpdate?.latestVersion,
                   isOsFullscreen: _isOsFullscreen,

@@ -20,10 +20,15 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val UPDATER_CHANNEL = "com.kromatv.kroma_tv/updater"
         private const val REMOTE_CHANNEL = "com.kromatv.kroma_tv/remote"
+        private const val VPN_CHANNEL = "com.kromatv.kroma_tv/vpn"
         private const val BACK_LONG_PRESS_MS = 480L
     }
 
     private var remoteChannel: MethodChannel? = null
+    private val vpnManager by lazy { WarpVpnManager(applicationContext) }
+    private var pendingVpnResult: MethodChannel.Result? = null
+    private var pendingVpnSplitAppOnly: Boolean = true
+    private var pendingVpnCustomConfig: String? = null
     private val backHandler = Handler(Looper.getMainLooper())
     private var backKeyDown = false
     private var backLongPressTriggered = false
@@ -36,6 +41,35 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         // Keep Fire TV / Android TV display awake during live TV & VOD playback
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == WarpVpnManager.VPN_PERMISSION_REQUEST_CODE) {
+            val callback = pendingVpnResult
+            pendingVpnResult = null
+            if (callback != null) {
+                if (resultCode == android.app.Activity.RESULT_OK) {
+                    vpnManager.connect(
+                        splitTunnelAppOnly = pendingVpnSplitAppOnly,
+                        customWgConfig = pendingVpnCustomConfig
+                    ) { outcome ->
+                        outcome.fold(
+                            onSuccess = { callback.success(it) },
+                            onFailure = { callback.error("VPN_CONNECT_ERROR", it.message, null) }
+                        )
+                    }
+                } else {
+                    callback.error(
+                        "VPN_PERMISSION_DENIED",
+                        "Permiso de VPN cancelado por el usuario",
+                        null
+                    )
+                }
+            }
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onPause() {
@@ -92,6 +126,60 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             REMOTE_CHANNEL
         )
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VPN_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getStatus" -> result.success(vpnManager.getStatusMap())
+
+                "connect" -> {
+                    val splitAppOnly = call.argument<Boolean>("splitTunnelAppOnly") ?: true
+                    val customConfig = call.argument<String>("customConfig")
+                    val prepIntent = vpnManager.preparePermissionIntent(this)
+                    if (prepIntent != null) {
+                        pendingVpnResult?.error("VPN_SUPERSEDED", "Nueva solicitud de conexión", null)
+                        pendingVpnResult = result
+                        pendingVpnSplitAppOnly = splitAppOnly
+                        pendingVpnCustomConfig = customConfig
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(prepIntent, WarpVpnManager.VPN_PERMISSION_REQUEST_CODE)
+                    } else {
+                        vpnManager.connect(
+                            splitTunnelAppOnly = splitAppOnly,
+                            customWgConfig = customConfig
+                        ) { outcome ->
+                            outcome.fold(
+                                onSuccess = { result.success(it) },
+                                onFailure = { result.error("VPN_CONNECT_ERROR", it.message, null) }
+                            )
+                        }
+                    }
+                }
+
+                "disconnect" -> {
+                    vpnManager.disconnect { outcome ->
+                        outcome.fold(
+                            onSuccess = { result.success(it) },
+                            onFailure = { result.error("VPN_DISCONNECT_ERROR", it.message, null) }
+                        )
+                    }
+                }
+
+                "resetRegistration" -> {
+                    vpnManager.resetRegistration()
+                    result.success(true)
+                }
+
+                "openExternalWarpOrSettings" -> {
+                    result.success(vpnManager.openExternalWarpOrSettings(this))
+                }
+
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             UPDATER_CHANNEL

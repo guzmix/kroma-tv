@@ -15,6 +15,7 @@ import '../data/models/stream_metrics.dart';
 import '../data/models/video_quality_profile.dart';
 import '../data/models/vod_item.dart';
 import '../data/repositories/iptv_repository.dart';
+import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 
 enum ChannelSortMode { number, nameAsc, favoritesFirst }
@@ -1080,6 +1081,9 @@ class KromaController extends Notifier<KromaAppState> {
   }) =>
       targetSection != AppSection.live && hasPlayingChannel;
 
+  int _moviesHomeDayKey = 0;
+  int _seriesHomeDayKey = 0;
+
   Future<void> setActiveSection(AppSection section) async {
     if (state.activeSection == section && state.isGuideOpen) {
       // Clicking active Movies or Series tab again returns to Cinematic Home if inside Explorer
@@ -1103,14 +1107,18 @@ class KromaController extends Notifier<KromaAppState> {
     if (shouldStopLive) {
       await stopLivePlayback();
     }
-    // Avoid redundant full-catalog SQL queries when home data is already loaded
+    // Avoid redundant full-catalog SQL queries on the same day, but refresh
+    // automatically if the home is empty or if the calendar day has rolled over.
+    final todayKey = VodTaxonomy.dailyDateKey(DateTime.now());
     if (section == AppSection.movies &&
         state.moviesTotalCount > 0 &&
-        state.movieHomeData.topMovies.isEmpty) {
+        (state.movieHomeData.topMovies.isEmpty ||
+            _moviesHomeDayKey != todayKey)) {
       await _refreshMoviesList();
     } else if (section == AppSection.series &&
         state.seriesTotalCount > 0 &&
-        state.seriesHomeData.topSeries.isEmpty) {
+        (state.seriesHomeData.topSeries.isEmpty ||
+            _seriesHomeDayKey != todayKey)) {
       await _refreshSeriesList();
     }
   }
@@ -1131,6 +1139,7 @@ class KromaController extends Notifier<KromaAppState> {
       searchQuery: state.movieSearchQuery,
       sortMode: state.movieSortMode,
     );
+    _moviesHomeDayKey = VodTaxonomy.dailyDateKey(DateTime.now());
     state = state.copyWith(movieHomeData: home, visibleMovies: movies);
   }
 
@@ -1150,6 +1159,7 @@ class KromaController extends Notifier<KromaAppState> {
       searchQuery: state.seriesSearchQuery,
       sortMode: state.seriesSortMode,
     );
+    _seriesHomeDayKey = VodTaxonomy.dailyDateKey(DateTime.now());
     state = state.copyWith(seriesHomeData: home, visibleSeries: series);
   }
 

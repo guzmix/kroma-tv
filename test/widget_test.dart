@@ -14,6 +14,7 @@ import 'package:kroma_tv/data/parsers/xmltv_parser.dart';
 import 'package:kroma_tv/data/parsers/xtream_client.dart';
 import 'package:kroma_tv/data/services/app_update_service.dart';
 import 'package:kroma_tv/data/services/vod_taxonomy.dart';
+import 'package:kroma_tv/data/services/warp_vpn_service.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:kroma_tv/player/video_quality_engine.dart';
@@ -703,6 +704,102 @@ http://provider.test/series/u/p/9002.mkv
       final desktop = VodLayoutMetrics.forViewport(1440, isAndroid: false);
       expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(9));
       expect(desktop.shelfCardWidth, lessThan(145));
+    });
+  });
+
+  group('Daily Top 25 rotation and Cloudflare WARP VPN helpers', () {
+    test('selectDailyTop stays stable within the same day and rotates sharply across days with genre diversity', () {
+      const genres = ['Acción', 'Drama', 'Ciencia Ficción', 'Thriller', 'Comedia', 'Animación'];
+      final pool = List.generate(
+        180,
+        (i) => (
+          key: 'movie_$i',
+          score: 9.4 - (i * 0.01),
+          genre: genres[i % genres.length],
+        ),
+      );
+
+      final day1Morning = VodTaxonomy.selectDailyTop(
+        pool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: DateTime(2026, 12, 14, 8, 0),
+        salt: 'movies',
+        keyOf: (e) => e.key,
+        scoreOf: (e) => e.score,
+        genreOf: (e) => e.genre,
+      );
+      final day1Evening = VodTaxonomy.selectDailyTop(
+        pool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: DateTime(2026, 12, 14, 23, 30),
+        salt: 'movies',
+        keyOf: (e) => e.key,
+        scoreOf: (e) => e.score,
+        genreOf: (e) => e.genre,
+      );
+      final day2 = VodTaxonomy.selectDailyTop(
+        pool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: DateTime(2026, 12, 15, 8, 0),
+        salt: 'movies',
+        keyOf: (e) => e.key,
+        scoreOf: (e) => e.score,
+        genreOf: (e) => e.genre,
+      );
+
+      expect(day1Morning.length, 25);
+      expect(
+        day1Morning.map((e) => e.key).toList(),
+        day1Evening.map((e) => e.key).toList(),
+      );
+
+      final day1Set = day1Morning.map((e) => e.key).toSet();
+      final day2Set = day2.map((e) => e.key).toSet();
+      final overlap = day1Set.intersection(day2Set).length;
+      expect(overlap, lessThan(12));
+
+      // Top 7 hero slots should not stack more than 2 of the same genre
+      final heroGenreCounts = <String, int>{};
+      for (final item in day1Morning.take(7)) {
+        heroGenreCounts[item.genre] = (heroGenreCounts[item.genre] ?? 0) + 1;
+      }
+      expect(heroGenreCounts.values.every((c) => c <= 2), isTrue);
+    });
+
+    test('WarpVpnService parses warp-cli status outputs and validates WireGuard configs', () {
+      expect(
+        WarpVpnService.parseWarpCliStatus('Status update: Connected\nSuccess').state,
+        WarpVpnState.connected,
+      );
+      expect(
+        WarpVpnService.parseWarpCliStatus('Status update: Connecting').state,
+        WarpVpnState.connecting,
+      );
+      expect(
+        WarpVpnService.parseWarpCliStatus('Status update: Disconnected. Reason: Manual').state,
+        WarpVpnState.disconnected,
+      );
+      final regMissing = WarpVpnService.parseWarpCliStatus(
+        'Status update: Unable\nReason: Registration Missing',
+      );
+      expect(regMissing.needsRegistration, isTrue);
+
+      const validConf = '''
+[Interface]
+PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+Address = 172.16.0.2/32
+DNS = 1.1.1.1
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 162.159.192.1:2408
+''';
+      expect(WarpVpnService.isValidWireGuardConfig(validConf), isTrue);
+      expect(WarpVpnService.isValidWireGuardConfig('not a wireguard file'), isFalse);
     });
   });
 }

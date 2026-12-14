@@ -1445,13 +1445,30 @@ class AppDatabase {
 
     final people = await queryPeopleShelves(type, playlistId: playlistId);
 
+    final today = DateTime.now();
+
     if (type == MediaContentType.movie) {
-      final top25 = await queryUnifiedMovies(
+      final acclaimedPool = await queryUnifiedMovies(
         playlistId: playlistId,
         sortMode: VodSortMode.acclaimed,
-        limit: 25,
+        limit: 220,
       );
-      final hero = top25.where((m) => m.posterUrl != null).take(7).toList();
+      final top25 = VodTaxonomy.selectDailyTop<VodItem>(
+        acclaimedPool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: today,
+        salt: 'movies',
+        keyOf: (m) => m.normalizedTitle,
+        scoreOf: (m) => m.rankScore,
+        genreOf: (m) => m.canonicalGenre,
+      );
+      final hero = top25
+          .where((m) =>
+              (m.backdropUrl != null && m.backdropUrl!.startsWith('http')) ||
+              (m.posterUrl != null && m.posterUrl!.startsWith('http')))
+          .take(7)
+          .toList();
       const shelfGenres = [
         'Acción',
         'Thriller',
@@ -1501,13 +1518,25 @@ class AppDatabase {
         movieGenreRows: movieGenreRows,
       );
     } else {
-      final top25 = await queryUnifiedSeries(
+      final acclaimedPool = await queryUnifiedSeries(
         playlistId: playlistId,
         sortMode: VodSortMode.acclaimed,
-        limit: 25,
+        limit: 150,
+      );
+      final top25 = VodTaxonomy.selectDailyTop<SeriesSummary>(
+        acclaimedPool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: today,
+        salt: 'series',
+        keyOf: (s) => s.normalizedTitle,
+        scoreOf: (s) => s.rankScore,
+        genreOf: (s) => s.canonicalGenre,
       );
       final hero = top25
-          .where((s) => s.backdropUrl != null || s.posterUrl != null)
+          .where((s) =>
+              (s.backdropUrl != null && s.backdropUrl!.startsWith('http')) ||
+              (s.posterUrl != null && s.posterUrl!.startsWith('http')))
           .take(7)
           .toList();
       const shelfGenres = [
