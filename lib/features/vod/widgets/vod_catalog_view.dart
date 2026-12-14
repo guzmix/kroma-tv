@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/channel_name_normalizer.dart';
+import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../data/services/vod_taxonomy.dart';
@@ -20,6 +21,75 @@ import 'vod_poster_card.dart';
 ///   + Platforms + Unified Genres + Decades + Genre Carousels.
 /// - Mode 2 (Explorer): Cross-platform unified grid with borderless combinable filters.
 const String _kAllFilterSentinel = '__ALL__';
+
+/// Responsive poster-grid and horizontal-shelf sizing so cover-only views
+/// stay compact and legible (7+ columns on 960dp Fire TV / Android TV and
+/// 9-10 columns on desktop, instead of 5 oversized posters).
+class VodLayoutMetrics {
+  final double maxCrossAxisExtent;
+  final double childAspectRatio;
+  final double crossAxisSpacing;
+  final double mainAxisSpacing;
+  final double horizontalPadding;
+  final double shelfCardWidth;
+  final double shelfHeight;
+  final double verticalCacheExtent;
+  final double gridCacheExtent;
+
+  const VodLayoutMetrics({
+    required this.maxCrossAxisExtent,
+    required this.childAspectRatio,
+    required this.crossAxisSpacing,
+    required this.mainAxisSpacing,
+    required this.horizontalPadding,
+    required this.shelfCardWidth,
+    required this.shelfHeight,
+    required this.verticalCacheExtent,
+    required this.gridCacheExtent,
+  });
+
+  factory VodLayoutMetrics.forViewport(
+    double width, {
+    required bool isAndroid,
+  }) {
+    final compact = isAndroid || width <= 1080;
+    if (compact) {
+      return VodLayoutMetrics(
+        maxCrossAxisExtent: 126,
+        childAspectRatio: 0.58,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 18,
+        horizontalPadding: 22,
+        shelfCardWidth: 118,
+        shelfHeight: 222,
+        verticalCacheExtent: isAndroid ? 260 : 560,
+        gridCacheExtent: isAndroid ? 280 : 600,
+      );
+    }
+    return const VodLayoutMetrics(
+      maxCrossAxisExtent: 140,
+      childAspectRatio: 0.58,
+      crossAxisSpacing: 14,
+      mainAxisSpacing: 20,
+      horizontalPadding: 26,
+      shelfCardWidth: 132,
+      shelfHeight: 246,
+      verticalCacheExtent: 640,
+      gridCacheExtent: 640,
+    );
+  }
+
+  /// Exact column count Flutter's [SliverGridDelegateWithMaxCrossAxisExtent]
+  /// yields for a given viewport width.
+  int columnCountForWidth(double width) {
+    final available =
+        (width - horizontalPadding * 2).clamp(1.0, double.infinity);
+    return ((available + crossAxisSpacing) /
+            (maxCrossAxisExtent + crossAxisSpacing))
+        .ceil()
+        .clamp(2, 20);
+  }
+}
 
 class VodCatalogView extends ConsumerStatefulWidget {
   final bool isSeries;
@@ -128,6 +198,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   Widget _buildCinematicHome(KromaAppState state, KromaController ctrl) {
     final home = widget.isSeries ? state.seriesHomeData : state.movieHomeData;
+    final metrics = VodLayoutMetrics.forViewport(
+      MediaQuery.sizeOf(context).width,
+      isAndroid: PlatformCapabilities.isAndroid,
+    );
     final platforms = orderedPlatformEntries(home.platformCounts);
     final activeDecades = home.decadeCounts.isEmpty
         ? <(String, String, int, int)>[]
@@ -172,7 +246,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
     return CustomScrollView(
       key: PageStorageKey('vod_home_${widget.isSeries ? "series" : "movies"}'),
-      scrollCacheExtent: const ScrollCacheExtent.pixels(900),
+      scrollCacheExtent: ScrollCacheExtent.pixels(metrics.verticalCacheExtent),
       slivers: [
         // 1. Full-Bleed Cinema Hero Banner
         SliverToBoxAdapter(
@@ -239,7 +313,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           child: widget.isSeries
               ? NuvioHorizontalShelf(
                   title: 'Top 25 Series',
-                  height: 292,
+                  height: metrics.shelfHeight,
+                  itemScrollStep: metrics.shelfCardWidth * 3.5,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
                   onMoveDown: moveDownFor('top25'),
@@ -250,7 +325,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   itemBuilder: (_, idx) {
                     final s = home.topSeries[idx];
                     return SizedBox(
-                      width: 156,
+                      width: metrics.shelfCardWidth,
                       child: VodPosterCard(
                         title: s.seriesName,
                         posterUrl: s.posterUrl,
@@ -274,7 +349,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 )
               : NuvioHorizontalShelf(
                   title: 'Top 25 Películas',
-                  height: 292,
+                  height: metrics.shelfHeight,
+                  itemScrollStep: metrics.shelfCardWidth * 3.5,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
                   onMoveDown: moveDownFor('top25'),
@@ -285,7 +361,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   itemBuilder: (_, idx) {
                     final m = home.topMovies[idx];
                     return SizedBox(
-                      width: 156,
+                      width: metrics.shelfCardWidth,
                       child: VodPosterCard(
                         title: m.cleanTitle,
                         posterUrl: m.posterUrl,
@@ -431,7 +507,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 288,
+                height: metrics.shelfHeight,
+                itemScrollStep: metrics.shelfCardWidth * 3.5,
                 focusHandle: _handleFor('genre_${entry.key}'),
                 onMoveUp: moveUpFor('genre_${entry.key}'),
                 onMoveDown: moveDownFor('genre_${entry.key}'),
@@ -443,7 +520,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                     m.title,
                   );
                   return SizedBox(
-                    width: 154,
+                    width: metrics.shelfCardWidth,
                     child: VodPosterCard(
                       title: m.cleanTitle,
                       posterUrl: m.posterUrl,
@@ -468,7 +545,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             (entry) => SliverToBoxAdapter(
               child: NuvioHorizontalShelf(
                 title: entry.key,
-                height: 288,
+                height: metrics.shelfHeight,
+                itemScrollStep: metrics.shelfCardWidth * 3.5,
                 focusHandle: _handleFor('genre_${entry.key}'),
                 onMoveUp: moveUpFor('genre_${entry.key}'),
                 onMoveDown: moveDownFor('genre_${entry.key}'),
@@ -477,7 +555,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 itemBuilder: (_, idx) {
                   final s = entry.value[idx];
                   return SizedBox(
-                    width: 154,
+                    width: metrics.shelfCardWidth,
                     child: VodPosterCard(
                       title: s.seriesName,
                       posterUrl: s.posterUrl,
@@ -510,6 +588,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   Widget _buildUnifiedExplorer(KromaAppState state, KromaController ctrl) {
     final home = widget.isSeries ? state.seriesHomeData : state.movieHomeData;
+    final metrics = VodLayoutMetrics.forViewport(
+      MediaQuery.sizeOf(context).width,
+      isAndroid: PlatformCapabilities.isAndroid,
+    );
     final selectedPlatform = widget.isSeries
         ? state.seriesPlatformFilter
         : state.moviePlatformFilter;
@@ -758,11 +840,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                           value: _kAllFilterSentinel,
                           child: Text('Todos los actores y directores'),
                         ),
-                        ...availablePeople.take(35).map(
+                        ...availablePeople.take(70).map(
                           (p) => PopupMenuItem<String>(
                             value: p.name,
                             child: Text(
-                              '${p.name} (${p.isDirector ? "Dir." : "Reparto"})',
+                              '${p.name} (${p.isDirector ? "Dir." : "Reparto"} · ${p.count})',
                             ),
                           ),
                         ),
@@ -916,13 +998,19 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   ),
                 )
               : GridView.builder(
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(800),
-                  padding: const EdgeInsets.fromLTRB(28, 24, 28, 42),
-                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                    maxCrossAxisExtent: 184,
-                    childAspectRatio: 0.57,
-                    crossAxisSpacing: 18,
-                    mainAxisSpacing: 26,
+                  scrollCacheExtent:
+                      ScrollCacheExtent.pixels(metrics.gridCacheExtent),
+                  padding: EdgeInsets.fromLTRB(
+                    metrics.horizontalPadding,
+                    18,
+                    metrics.horizontalPadding,
+                    36,
+                  ),
+                  gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: metrics.maxCrossAxisExtent,
+                    childAspectRatio: metrics.childAspectRatio,
+                    crossAxisSpacing: metrics.crossAxisSpacing,
+                    mainAxisSpacing: metrics.mainAxisSpacing,
                   ),
                   itemCount: count,
                   itemBuilder: (_, idx) {
@@ -1037,6 +1125,9 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
 
   void _startAutoRotate() {
     _autoTimer?.cancel();
+    // On Android TV / Fire TV avoid periodic full-bleed backdrop decoding and
+    // 600ms crossfade animations that compete with shelf scrolling.
+    if (PlatformCapabilities.isAndroid) return;
     _autoTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (!mounted || _hovered || _count <= 1) return;
       setState(() => _index = (_index + 1) % _count);
@@ -1080,6 +1171,7 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
   Widget build(BuildContext context) {
     if (_count == 0) return const SizedBox.shrink();
     final safeIdx = _index.clamp(0, _count - 1);
+    final isAndroid = PlatformCapabilities.isAndroid;
 
     final VodItem? movie = widget.isSeries ? null : widget.heroMovies[safeIdx];
     final SeriesSummary? series =
@@ -1113,33 +1205,46 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
       if (platform != 'Otros') platform,
     ];
 
-    return MouseRegion(
-      onEnter: (_) => _hovered = true,
-      onExit: (_) => _hovered = false,
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height < 640 ? 310 : 420,
-        width: double.infinity,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // Crossfade cinema backdrop
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 600),
-              child: Container(
-                key: ValueKey('hero_bg_${widget.isSeries}_$title'),
-                width: double.infinity,
-                height: double.infinity,
-                color: AppColors.canvas,
-                child: (bgUrl != null && bgUrl.startsWith('http'))
-                    ? CachedNetworkImage(
-                        imageUrl: bgUrl,
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0.25, -0.22),
-                        errorWidget: (_, _, _) => const SizedBox.shrink(),
-                      )
-                    : null,
-              ),
-            ),
+    final heroBackdrop = Container(
+      key: ValueKey('hero_bg_${widget.isSeries}_$title'),
+      width: double.infinity,
+      height: double.infinity,
+      color: AppColors.canvas,
+      child: (bgUrl != null && bgUrl.startsWith('http'))
+          ? CachedNetworkImage(
+              imageUrl: bgUrl,
+              fit: BoxFit.cover,
+              alignment: const Alignment(0.25, -0.22),
+              memCacheWidth: isAndroid ? 720 : 1280,
+              filterQuality:
+                  isAndroid ? FilterQuality.low : FilterQuality.medium,
+              fadeInDuration: isAndroid
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              fadeOutDuration: Duration.zero,
+              errorWidget: (_, _, _) => const SizedBox.shrink(),
+            )
+          : null,
+    );
+
+    return RepaintBoundary(
+      child: MouseRegion(
+        onEnter: (_) => _hovered = true,
+        onExit: (_) => _hovered = false,
+        child: SizedBox(
+          height: MediaQuery.sizeOf(context).height < 640 ? 300 : 410,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // Crossfade cinema backdrop (static swap on Android TV for smooth GPU frames)
+              if (isAndroid)
+                heroBackdrop
+              else
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 520),
+                  child: heroBackdrop,
+                ),
 
             // Left-to-right matte theater scrim
             const DecoratedBox(
@@ -1384,7 +1489,8 @@ class _VodHeroBannerState extends State<_VodHeroBanner> {
                   }),
                 ),
               ),
-          ],
+            ],
+          ),
         ),
       ),
     );

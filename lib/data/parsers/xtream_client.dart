@@ -350,7 +350,14 @@ class XtreamClient {
               attrRating: score,
             );
             final platform = VodTaxonomy.extractPlatform(group);
-            final canonicalGenre = VodTaxonomy.extractCanonicalGenre(group);
+            final rawCast = raw['cast']?.toString() ?? raw['actors']?.toString();
+            final rawDirector = raw['director']?.toString();
+            final rawPlot = raw['plot']?.toString() ?? raw['description']?.toString();
+            final rawGenre = raw['genre']?.toString();
+            final canonicalGenre = VodTaxonomy.extractCanonicalGenre(
+              group,
+              apiGenres: rawGenre,
+            );
             final poster = (icon != null && icon.startsWith('http')) ? icon : null;
             final rankScore = VodTaxonomy.computeRankScore(
               cleanTitle: cls.cleanTitle,
@@ -377,6 +384,18 @@ class XtreamClient {
                 ratingSource: score != null ? 'TMDB' : null,
                 tmdbRating: score,
                 rankScore: rankScore,
+                plot: (rawPlot != null && rawPlot.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawPlot.trim())
+                    : null,
+                genres: (rawGenre != null && rawGenre.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawGenre.trim())
+                    : null,
+                castNames: (rawCast != null && rawCast.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawCast.trim())
+                    : null,
+                director: (rawDirector != null && rawDirector.trim().isNotEmpty)
+                    ? VodTaxonomy.repairMojibake(rawDirector.trim())
+                    : null,
                 xtreamVodId: streamId,
                 userAgent: userAgent,
                 metadataFetched: false,
@@ -510,6 +529,17 @@ class XtreamClient {
     final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
     if (decoded is! Map) return const [];
 
+    final seriesInfo = decoded['info'] is Map ? decoded['info'] as Map : null;
+    final infoCastRaw =
+        seriesInfo?['cast']?.toString() ?? seriesInfo?['actors']?.toString();
+    final infoDirRaw = seriesInfo?['director']?.toString();
+    final resolvedCast = (infoCastRaw != null && infoCastRaw.trim().isNotEmpty)
+        ? VodTaxonomy.repairMojibake(infoCastRaw.trim())
+        : series.castNames;
+    final resolvedDirector = (infoDirRaw != null && infoDirRaw.trim().isNotEmpty)
+        ? VodTaxonomy.repairMojibake(infoDirRaw.trim())
+        : series.director;
+
     final episodesNode = decoded['episodes'];
     final episodes = <VodItem>[];
 
@@ -551,7 +581,10 @@ class XtreamClient {
           rankScore: series.rankScore,
           plot: (plot != null && plot.trim().isNotEmpty) ? plot.trim() : series.plot,
           genres: series.genres,
+          castNames: resolvedCast,
+          director: resolvedDirector,
           runtime: runtime,
+          imdbId: series.imdbId,
           seriesName: series.seriesName,
           xtreamSeriesId: seriesId,
           seasonNumber: season,
@@ -559,7 +592,7 @@ class XtreamClient {
           durationSec: durationSec,
           userAgent: userAgent,
           isFavorite: series.isFavorite,
-          metadataFetched: true,
+          metadataFetched: series.metadataFetched,
         ),
       );
     }

@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/core/utils/platform_capabilities.dart';
+import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/stream_metrics.dart';
 import 'package:kroma_tv/data/models/video_quality_profile.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
@@ -13,6 +14,7 @@ import 'package:kroma_tv/data/parsers/xmltv_parser.dart';
 import 'package:kroma_tv/data/parsers/xtream_client.dart';
 import 'package:kroma_tv/data/services/app_update_service.dart';
 import 'package:kroma_tv/data/services/vod_taxonomy.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:kroma_tv/player/video_quality_engine.dart';
 import 'package:media_kit/media_kit.dart';
@@ -629,6 +631,78 @@ http://provider.test/series/u/p/9002.mkv
       );
       expect(capped.volume, 100);
       expect(capped.isMuted, isFalse);
+    });
+  });
+
+  group('Cast & director normalization, search scoring, and compact cover grid', () {
+    test('unifies accented and unaccented person names and filters junk tokens', () {
+      expect(
+        VodTaxonomy.normalizePersonKey('Penélope Cruz'),
+        VodTaxonomy.normalizePersonKey('Penelope Cruz'),
+      );
+      expect(
+        VodTaxonomy.parsePeopleList(
+          'Penélope Cruz, Penelope Cruz, N/A, Unknown, Javier Bardem (voz), ',
+        ),
+        ['Penélope Cruz', 'Javier Bardem'],
+      );
+      expect(
+        VodTaxonomy.matchesPerson(
+          'Penélope Cruz, Antonio Banderas',
+          'penelope cruz',
+        ),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.matchesPerson(
+          'Almodovar, Pedro',
+          'Almodóvar',
+        ),
+        isTrue,
+      );
+    });
+
+    test('matches accent-insensitive multi-token search queries and ranks exact titles highest', () {
+      expect(
+        VodTaxonomy.matchesSearchQuery(
+          'Dolor y gloria Pedro Almodóvar Penélope Cruz',
+          'almodovar penelope',
+        ),
+        isTrue,
+      );
+
+      final exactScore = AppDatabase.scoreSearchMatch(
+        query: 'dune',
+        title: 'Dune',
+        normalizedTitle: 'dune',
+        rankScore: 8.5,
+      );
+      final prefixScore = AppDatabase.scoreSearchMatch(
+        query: 'dune',
+        title: 'Dune: Parte Dos',
+        normalizedTitle: 'dunepartedos',
+        rankScore: 8.8,
+      );
+      final castScore = AppDatabase.scoreSearchMatch(
+        query: 'villeneuve',
+        title: 'La Llegada',
+        normalizedTitle: 'lallegada',
+        director: 'Denis Villeneuve',
+        rankScore: 8.2,
+      );
+      expect(exactScore, greaterThan(prefixScore));
+      expect(castScore, greaterThan(0));
+    });
+
+    test('VodLayoutMetrics fits >=7 columns on 960dp Fire TV and >=9 on 1440px desktop', () {
+      final fireTv = VodLayoutMetrics.forViewport(960, isAndroid: true);
+      expect(fireTv.columnCountForWidth(960), greaterThanOrEqualTo(7));
+      expect(fireTv.shelfCardWidth, lessThan(130));
+      expect(fireTv.verticalCacheExtent, lessThanOrEqualTo(300));
+
+      final desktop = VodLayoutMetrics.forViewport(1440, isAndroid: false);
+      expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(9));
+      expect(desktop.shelfCardWidth, lessThan(145));
     });
   });
 }

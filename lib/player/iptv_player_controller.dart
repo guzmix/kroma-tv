@@ -404,6 +404,12 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _codecFallbackTimer;
   Timer? _resumeSaveTimer;
   Timer? _toastTimer;
+  Timer? _moviePeopleRefreshTimer;
+  Timer? _seriesPeopleRefreshTimer;
+  Timer? _enrichmentFlushTimer;
+  final Map<int, VodItem> _pendingEnrichedMovies = {};
+  final Map<String, SeriesSummary> _pendingEnrichedSeries = {};
+  int _creditsHydrationToken = 0;
 
   int _reconnectAttempts = 0;
   int _swFallbackTriedEpoch = -1;
@@ -952,6 +958,8 @@ class KromaController extends Notifier<KromaAppState> {
     // Background auto-hydration for already-imported M3U playlists whose URLs embed Xtream credentials!
     if (moviesCount == 0 && seriesCount == 0 && playlists.isNotEmpty) {
       Future.microtask(() => _autoHydrateExistingPlaylistsVod(playlists, resolvedPlId));
+    } else if (moviesCount > 0) {
+      Future.microtask(() => _scheduleBackgroundCreditsHydration(resolvedPlId));
     }
   }
 
@@ -993,10 +1001,74 @@ class KromaController extends Notifier<KromaAppState> {
           visibleSeries: results[5] as List<SeriesSummary>,
         );
         showToast('Detectadas $mCnt películas y $sCnt series desde tu servidor');
+        if (mCnt > 0) {
+          Future.microtask(() => _scheduleBackgroundCreditsHydration(plId));
+        }
       }
     } catch (_) {
     } finally {
       state = state.copyWith(isHydratingVod: false);
+    }
+  }
+
+  /// Gently hydrates cast & director metadata for top-ranked movies in the background
+  /// so Director and Actor shelves accurately reflect the catalog without lagging Fire TV.
+  Future<void> _scheduleBackgroundCreditsHydration(int? playlistId) async {
+    final token = ++_creditsHydrationToken;
+    // Wait briefly so initial UI renders completely smoothly first
+    await Future<void>.delayed(
+      PlatformCapabilities.isAndroid
+          ? const Duration(seconds: 4)
+          : const Duration(milliseconds: 1200),
+    );
+    if (token != _creditsHydrationToken) return;
+
+    final pending = await _repo.getMoviesPendingCredits(
+      playlistId: playlistId,
+      limit: PlatformCapabilities.isAndroid ? 60 : 180,
+    );
+    if (pending.isEmpty || token != _creditsHydrationToken) return;
+
+    final playlistMap = <int, PlaylistSource>{
+      for (final p in state.playlists)
+        if (p.id != null) p.id!: p,
+    };
+
+    var updatedCount = 0;
+    final batchSize = PlatformCapabilities.isAndroid ? 1 : 2;
+    for (var i = 0; i < pending.length; i += batchSize) {
+      if (token != _creditsHydrationToken) return;
+      // On Android / Fire TV, pause background hydration while video is playing
+      while (PlatformCapabilities.isAndroid &&
+          (!state.isGuideOpen || state.hasActivePlayback)) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (token != _creditsHydrationToken) return;
+      }
+
+      final end = (i + batchSize < pending.length) ? i + batchSize : pending.length;
+      final slice = pending.sublist(i, end);
+      final results = await Future.wait(
+        slice.map(
+          (m) => _repo.hydrateMovieCreditsFast(m, playlistMap: playlistMap),
+        ),
+      );
+      final addedInSlice = results.where((ok) => ok).length;
+      if (addedInSlice > 0) {
+        updatedCount += addedInSlice;
+        if (updatedCount % 10 == 0 || updatedCount <= 3) {
+          _schedulePeopleShelfRefresh(MediaContentType.movie);
+        }
+      }
+
+      await Future<void>.delayed(
+        PlatformCapabilities.isAndroid
+            ? const Duration(milliseconds: 550)
+            : const Duration(milliseconds: 110),
+      );
+    }
+
+    if (updatedCount > 0 && token == _creditsHydrationToken) {
+      _schedulePeopleShelfRefresh(MediaContentType.movie);
     }
   }
 
@@ -1031,9 +1103,14 @@ class KromaController extends Notifier<KromaAppState> {
     if (shouldStopLive) {
       await stopLivePlayback();
     }
-    if (section == AppSection.movies) {
+    // Avoid redundant full-catalog SQL queries when home data is already loaded
+    if (section == AppSection.movies &&
+        state.moviesTotalCount > 0 &&
+        state.movieHomeData.topMovies.isEmpty) {
       await _refreshMoviesList();
-    } else if (section == AppSection.series) {
+    } else if (section == AppSection.series &&
+        state.seriesTotalCount > 0 &&
+        state.seriesHomeData.topSeries.isEmpty) {
       await _refreshSeriesList();
     }
   }
@@ -1334,6 +1411,116 @@ class KromaController extends Notifier<KromaAppState> {
     );
   }
 
+  void _schedulePeopleShelfRefresh(MediaContentType type) {
+    if (type == MediaContentType.movie) {
+      _moviePeopleRefreshTimer?.cancel();
+      _moviePeopleRefreshTimer = Timer(
+        const Duration(milliseconds: 1800),
+        () async {
+          final plId = state.activePlaylistId;
+          final people = await _repo.queryPeopleShelves(
+            MediaContentType.movie,
+            playlistId: plId,
+          );
+          if (state.activePlaylistId != plId) return;
+          state = state.copyWith(
+            movieHomeData: state.movieHomeData.withPeople(
+              directorCards: people.directors,
+              actorCards: people.actors,
+            ),
+          );
+        },
+      );
+    } else {
+      _seriesPeopleRefreshTimer?.cancel();
+      _seriesPeopleRefreshTimer = Timer(
+        const Duration(milliseconds: 1800),
+        () async {
+          final plId = state.activePlaylistId;
+          final people = await _repo.queryPeopleShelves(
+            MediaContentType.series,
+            playlistId: plId,
+          );
+          if (state.activePlaylistId != plId) return;
+          state = state.copyWith(
+            seriesHomeData: state.seriesHomeData.withPeople(
+              directorCards: people.directors,
+              actorCards: people.actors,
+            ),
+          );
+        },
+      );
+    }
+  }
+
+  void _scheduleEnrichmentFlush() {
+    if (_enrichmentFlushTimer?.isActive == true) return;
+    _enrichmentFlushTimer = Timer(
+      PlatformCapabilities.isAndroid
+          ? const Duration(milliseconds: 650)
+          : const Duration(milliseconds: 350),
+      _flushEnrichedState,
+    );
+  }
+
+  void _flushEnrichedState() {
+    _enrichmentFlushTimer?.cancel();
+    if (_pendingEnrichedMovies.isEmpty && _pendingEnrichedSeries.isEmpty) {
+      return;
+    }
+
+    var nextVisibleMovies = state.visibleMovies;
+    var nextMovieHome = state.movieHomeData;
+    if (_pendingEnrichedMovies.isNotEmpty) {
+      final batch = Map<int, VodItem>.from(_pendingEnrichedMovies);
+      _pendingEnrichedMovies.clear();
+      var touchedVisible = false;
+      for (final m in state.visibleMovies) {
+        if (m.id != null && batch.containsKey(m.id)) {
+          touchedVisible = true;
+          break;
+        }
+      }
+      if (touchedVisible) {
+        nextVisibleMovies = state.visibleMovies
+            .map((m) => (m.id != null && batch.containsKey(m.id)) ? batch[m.id]! : m)
+            .toList();
+      }
+      for (final enriched in batch.values) {
+        nextMovieHome = nextMovieHome.replaceMovie(enriched);
+      }
+    }
+
+    var nextVisibleSeries = state.visibleSeries;
+    var nextSeriesHome = state.seriesHomeData;
+    if (_pendingEnrichedSeries.isNotEmpty) {
+      final batch = Map<String, SeriesSummary>.from(_pendingEnrichedSeries);
+      _pendingEnrichedSeries.clear();
+      var touchedVisible = false;
+      for (final s in state.visibleSeries) {
+        if (batch.containsKey(s.seriesName)) {
+          touchedVisible = true;
+          break;
+        }
+      }
+      if (touchedVisible) {
+        nextVisibleSeries = state.visibleSeries
+            .map((s) => batch[s.seriesName] ?? s)
+            .toList();
+      }
+      for (final enriched in batch.values) {
+        nextSeriesHome = nextSeriesHome.replaceSeries(enriched);
+      }
+    }
+
+    state = state.copyWith(
+      visibleMovies: nextVisibleMovies,
+      movieHomeData: nextMovieHome,
+      visibleSeries: nextVisibleSeries,
+      seriesHomeData: nextSeriesHome,
+    );
+  }
+
   /// Lazily fetches multi-source ratings (IMDb + Letterboxd + TMDB) + backdrop + plot + cast/director.
   Future<VodItem> enrichMovieIfNeeded(
     VodItem item, {
@@ -1341,11 +1528,13 @@ class KromaController extends Notifier<KromaAppState> {
   }) async {
     if (item.id == null) return item;
     final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
+    final missingDir = item.director == null || item.director!.trim().isEmpty;
     final missingPlot = item.plot == null || item.plot!.trim().isEmpty;
-    final needsCastBackfill = missingCast && !_castAttemptedMovieIds.contains(item.id);
+    final needsCastBackfill =
+        (missingCast || missingDir) && !_castAttemptedMovieIds.contains(item.id);
     if (item.metadataFetched &&
         !needsCastBackfill &&
-        (!fetchDetailPlot || !missingPlot)) {
+        (!fetchDetailPlot || (!missingPlot && !missingCast && !missingDir))) {
       return item;
     }
     if (!fetchDetailPlot && _enrichingMovieIds.contains(item.id)) return item;
@@ -1356,27 +1545,18 @@ class KromaController extends Notifier<KromaAppState> {
         item,
         fetchDetailPlot: fetchDetailPlot || needsCastBackfill,
       );
-      final nextVisible = state.visibleMovies.any((m) => m.id == enriched.id)
-          ? state.visibleMovies
-              .map((m) => m.id == enriched.id ? enriched : m)
-              .toList()
-          : state.visibleMovies;
-      var nextHome = state.movieHomeData.replaceMovie(enriched);
+      if (enriched.id != null) {
+        _pendingEnrichedMovies[enriched.id!] = enriched;
+      }
       if (enriched.castNames != item.castNames ||
           enriched.director != item.director) {
-        final people = await _repo.queryPeopleShelves(
-          MediaContentType.movie,
-          playlistId: state.activePlaylistId,
-        );
-        nextHome = nextHome.withPeople(
-          directorCards: people.directors,
-          actorCards: people.actors,
-        );
+        _schedulePeopleShelfRefresh(MediaContentType.movie);
       }
-      state = state.copyWith(
-        visibleMovies: nextVisible,
-        movieHomeData: nextHome,
-      );
+      if (fetchDetailPlot) {
+        _flushEnrichedState();
+      } else {
+        _scheduleEnrichmentFlush();
+      }
       return enriched;
     } finally {
       _enrichingMovieIds.remove(item.id);
@@ -1405,28 +1585,16 @@ class KromaController extends Notifier<KromaAppState> {
         series,
         fetchCastIfMissing: fetchCastIfMissing || needsCastBackfill,
       );
-      final nextVisible =
-          state.visibleSeries.any((s) => s.seriesName == enriched.seriesName)
-              ? state.visibleSeries
-                  .map((s) => s.seriesName == enriched.seriesName ? enriched : s)
-                  .toList()
-              : state.visibleSeries;
-      var nextHome = state.seriesHomeData.replaceSeries(enriched);
+      _pendingEnrichedSeries[enriched.seriesName] = enriched;
       if (enriched.castNames != series.castNames ||
           enriched.director != series.director) {
-        final people = await _repo.queryPeopleShelves(
-          MediaContentType.series,
-          playlistId: state.activePlaylistId,
-        );
-        nextHome = nextHome.withPeople(
-          directorCards: people.directors,
-          actorCards: people.actors,
-        );
+        _schedulePeopleShelfRefresh(MediaContentType.series);
       }
-      state = state.copyWith(
-        visibleSeries: nextVisible,
-        seriesHomeData: nextHome,
-      );
+      if (fetchCastIfMissing) {
+        _flushEnrichedState();
+      } else {
+        _scheduleEnrichmentFlush();
+      }
       return enriched;
     } finally {
       _enrichingSeriesNames.remove(series.seriesName);
@@ -2520,12 +2688,16 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   void _disposeResources() {
+    _creditsHydrationToken++;
     _metricsTimer?.cancel();
     _epgRefreshTimer?.cancel();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
     _resumeSaveTimer?.cancel();
     _toastTimer?.cancel();
+    _moviePeopleRefreshTimer?.cancel();
+    _seriesPeopleRefreshTimer?.cancel();
+    _enrichmentFlushTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }

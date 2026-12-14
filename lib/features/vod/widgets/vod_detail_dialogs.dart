@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/channel_name_normalizer.dart';
+import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
@@ -86,13 +87,15 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                   right: 0,
                   top: 0,
                   height: 230,
-                  child: Opacity(
-                    opacity: 0.28,
-                    child: CachedNetworkImage(
-                      imageUrl: _movie.backdropUrl!,
-                      fit: BoxFit.cover,
-                      errorWidget: (_, _, _) => const SizedBox.shrink(),
-                    ),
+                  child: CachedNetworkImage(
+                    imageUrl: _movie.backdropUrl!,
+                    fit: BoxFit.cover,
+                    memCacheWidth: PlatformCapabilities.isAndroid ? 640 : 1024,
+                    fadeInDuration: PlatformCapabilities.isAndroid
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    fadeOutDuration: Duration.zero,
+                    errorWidget: (_, _, _) => const SizedBox.shrink(),
                   ),
                 ),
               Positioned.fill(
@@ -103,7 +106,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                       end: Alignment.bottomCenter,
                       stops: const [0.0, 0.44, 1.0],
                       colors: [
-                        AppColors.surface.withValues(alpha: 0.45),
+                        AppColors.surface.withValues(alpha: 0.72),
                         AppColors.surface.withValues(alpha: 0.96),
                         AppColors.surface,
                       ],
@@ -126,6 +129,12 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                             ? CachedNetworkImage(
                                 imageUrl: _movie.posterUrl!,
                                 fit: BoxFit.cover,
+                                memCacheWidth:
+                                    PlatformCapabilities.isAndroid ? 260 : 400,
+                                fadeInDuration: PlatformCapabilities.isAndroid
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 160),
+                                fadeOutDuration: Duration.zero,
                                 errorWidget: (_, _, _) => _posterPlaceholder(),
                               )
                             : _posterPlaceholder(),
@@ -466,6 +475,12 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                             ? CachedNetworkImage(
                                 imageUrl: _series.posterUrl!,
                                 fit: BoxFit.cover,
+                                memCacheWidth:
+                                    PlatformCapabilities.isAndroid ? 180 : 280,
+                                fadeInDuration: PlatformCapabilities.isAndroid
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 140),
+                                fadeOutDuration: Duration.zero,
                                 errorWidget: (_, _, _) => _seriesPlaceholder(),
                               )
                             : _seriesPlaceholder(),
@@ -822,7 +837,7 @@ class _CreditsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final visibleCast = cast.take(compact ? 5 : 8).toList();
+    final visibleCast = cast.take(compact ? 6 : 10).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,

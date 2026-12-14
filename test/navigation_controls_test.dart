@@ -1,11 +1,15 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/core/widgets/tv_focusable.dart';
+import 'package:kroma_tv/data/db/app_database.dart';
+import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
+import 'package:kroma_tv/features/player_screen/widgets/quick_search_overlay.dart';
 import 'package:kroma_tv/features/player_screen/widgets/volume_scroll_listener.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:material_ui/material_ui.dart';
@@ -728,4 +732,125 @@ void main() {
     expect(videoOnlyTapped, isFalse);
     expect(fullscreenTapped, isFalse);
   });
+
+  testWidgets(
+    'QuickSearchOverlay opens Movie and Series details instead of direct playback and supports filter tabs',
+    (tester) async {
+      VodItem? openedMovie;
+      SeriesSummary? openedSeries;
+      SearchHit? playedChannel;
+      PersonShelfCard? openedPerson;
+      var closedCount = 0;
+
+      const sampleMovie = VodItem(
+        id: 101,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Origen (2010)',
+        cleanTitle: 'Origen',
+        normalizedTitle: 'origen',
+        groupName: 'ES | NETFLIX | Ciencia Ficción',
+        streamUrl: 'https://example.com/origen.mkv',
+        year: 2010,
+        rating: 8.8,
+        director: 'Christopher Nolan',
+        castNames: 'Leonardo DiCaprio, Elliot Page',
+      );
+      const sampleSeries = SeriesSummary(
+        playlistId: 1,
+        seriesName: 'Chernobyl',
+        normalizedTitle: 'chernobyl',
+        groupName: 'ES | HBO | Drama',
+        episodeCount: 5,
+        seasonCount: 1,
+        year: 2019,
+        rating: 9.4,
+        castNames: 'Jared Harris, Stellan Skarsgård',
+      );
+      const sampleHit = SearchHit(
+        channel: Channel(
+          id: 9,
+          playlistId: 1,
+          channelNumber: 9,
+          name: 'M+ Cine FHD',
+          normalizedName: 'mcine',
+          groupName: 'Cine',
+          streamUrl: 'https://example.com/live/mcine.ts',
+        ),
+      );
+      const samplePerson = PersonShelfCard(
+        name: 'Christopher Nolan',
+        isDirector: true,
+        count: 6,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: QuickSearchOverlay(
+                searchOverride: (q) async => const UnifiedSearchResults(
+                  movies: [sampleMovie],
+                  series: [sampleSeries],
+                  liveHits: [sampleHit],
+                  people: [samplePerson],
+                ),
+                onOpenMovieDetail: (m) => openedMovie = m,
+                onOpenSeriesDetail: (s) => openedSeries = s,
+                onPlayChannel: (h) => playedChannel = h,
+                onOpenPerson: (p) => openedPerson = p,
+                onClose: () => closedCount++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextField), 'nolan');
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      // All categories are visible in "Todo"
+      expect(find.text('Origen'), findsOneWidget);
+      expect(find.text('Chernobyl'), findsOneWidget);
+      expect(find.text('M+ Cine FHD'), findsOneWidget);
+      expect(find.text('Christopher Nolan'), findsOneWidget);
+
+      // Tapping a movie must open MovieDetailDialog callback (never play)
+      await tester.tap(find.text('Origen'));
+      await tester.pumpAndSettle();
+      expect(openedMovie?.cleanTitle, 'Origen');
+      expect(playedChannel, isNull);
+      expect(closedCount, 1);
+
+      // Switching to Series tab filters to series only and tapping opens SeriesDetailDialog
+      await tester.tap(find.textContaining('Series'));
+      await tester.pumpAndSettle();
+      expect(find.text('Origen'), findsNothing);
+      expect(find.text('Chernobyl'), findsOneWidget);
+
+      await tester.tap(find.text('Chernobyl'));
+      await tester.pumpAndSettle();
+      expect(openedSeries?.seriesName, 'Chernobyl');
+      expect(playedChannel, isNull);
+      expect(closedCount, 2);
+
+      // Switching to TV tab plays channel
+      await tester.tap(find.textContaining('TV'));
+      await tester.pumpAndSettle();
+      expect(find.text('M+ Cine FHD'), findsOneWidget);
+      await tester.tap(find.text('M+ Cine FHD'));
+      await tester.pumpAndSettle();
+      expect(playedChannel?.channel.name, 'M+ Cine FHD');
+
+      // Switching to Reparto tab triggers person explorer callback
+      await tester.tap(find.textContaining('Reparto'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Christopher Nolan'));
+      await tester.pumpAndSettle();
+      expect(openedPerson?.name, 'Christopher Nolan');
+    },
+  );
 }

@@ -21,6 +21,23 @@ class SearchHit {
   const SearchHit({required this.channel, this.matchedProgram});
 }
 
+class UnifiedSearchResults {
+  final List<SearchHit> liveHits;
+  final List<VodItem> movies;
+  final List<SeriesSummary> series;
+  final List<PersonShelfCard> people;
+
+  const UnifiedSearchResults({
+    this.liveHits = const [],
+    this.movies = const [],
+    this.series = const [],
+    this.people = const [],
+  });
+
+  bool get isEmpty =>
+      liveHits.isEmpty && movies.isEmpty && series.isEmpty && people.isEmpty;
+}
+
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
@@ -45,7 +62,7 @@ class AppDatabase {
 
     return openDatabase(
       dbPath,
-      version: 5,
+      version: 6,
       onConfigure: (db) async {
         await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA synchronous = NORMAL');
@@ -155,6 +172,14 @@ class AppDatabase {
         if (oldVersion < 5) {
           await _safeAddColumn(db, 'vod_items', 'cast_names TEXT');
           await _safeAddColumn(db, 'vod_items', 'director TEXT');
+        }
+        if (oldVersion < 6) {
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_vod_type_norm ON vod_items(content_type, normalized_title)',
+          );
+          await db.execute(
+            'CREATE INDEX IF NOT EXISTS idx_vod_type_pl_rank ON vod_items(content_type, playlist_id, rank_score DESC)',
+          );
         }
       },
     );
@@ -288,6 +313,8 @@ class AppDatabase {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_platform ON vod_items(content_type, platform)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_genre ON vod_items(content_type, canonical_genre)');
     await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_year ON vod_items(content_type, year)');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_type_norm ON vod_items(content_type, normalized_title)');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_type_pl_rank ON vod_items(content_type, playlist_id, rank_score DESC)');
   }
 
   /// Automatically separates previously imported M3U movies/series from `channels` into `vod_items`.
@@ -863,30 +890,57 @@ class AppDatabase {
   }
 
   /// Instant search across channels AND currently live / upcoming EPG program titles.
-  Future<List<SearchHit>> searchChannelsAndEpg(String query) async {
+  Future<List<SearchHit>> searchChannelsAndEpg(
+    String query, {
+    int? playlistId,
+  }) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
     final db = await database;
     final likePattern = '%$q%';
-    final normPattern = '%${ChannelNameNormalizer.normalize(q)}%';
+    final normQ = ChannelNameNormalizer.normalize(q);
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+
+    final whereParts = <String>['name LIKE ?', 'group_name LIKE ?'];
+    final whereArgs = <Object?>[likePattern, likePattern];
+    if (normQ.isNotEmpty) {
+      whereParts.add('normalized_name LIKE ?');
+      whereArgs.add('%$normQ%');
+    }
+    if (playlistId != null) {
+      whereArgs.add(playlistId);
+    }
 
     final channelRows = await db.query(
       'channels',
-      where: 'is_hidden = 0 AND (name LIKE ? OR group_name LIKE ? OR normalized_name LIKE ?)',
-      whereArgs: [likePattern, likePattern, normPattern],
+      where: 'is_hidden = 0 AND (${whereParts.join(' OR ')})$plClause',
+      whereArgs: whereArgs,
       orderBy: 'is_favorite DESC, channel_number ASC',
       limit: 60,
     );
 
     final nowMap = await getNowPlayingMap();
-    final hits = <SearchHit>[];
+    final foldedQ = VodTaxonomy.foldDiacritics(q);
+    final scoredHits = <(int score, SearchHit hit)>[];
     final seenChannelIds = <int>{};
 
     for (final r in channelRows) {
       final ch = Channel.fromMap(r);
       if (ch.id != null) seenChannelIds.add(ch.id!);
       final prog = lookupLiveProgram(ch, nowMap);
-      hits.add(SearchHit(channel: ch, matchedProgram: prog));
+      final foldedName = VodTaxonomy.foldDiacritics(ch.name);
+      int score = 10;
+      if (foldedName == foldedQ || (normQ.isNotEmpty && ch.normalizedName == normQ)) {
+        score = 100;
+      } else if (foldedName.startsWith(foldedQ) ||
+          (normQ.isNotEmpty && ch.normalizedName.startsWith(normQ))) {
+        score = 80;
+      } else if (foldedName.contains(foldedQ) ||
+          (normQ.isNotEmpty && ch.normalizedName.contains(normQ))) {
+        score = 60;
+      }
+      if (ch.isFavorite) score += 8;
+      scoredHits.add((score, SearchHit(channel: ch, matchedProgram: prog)));
     }
 
     // Also search live/upcoming EPG program titles
@@ -897,27 +951,32 @@ class AppDatabase {
       where: 'title LIKE ? AND end_utc_ms > ? AND start_utc_ms < ?',
       whereArgs: [likePattern, nowMs, maxMs],
       orderBy: 'start_utc_ms ASC',
-      limit: 40,
+      limit: 35,
     );
 
     for (final r in epgRows) {
       final prog = EpgProgram.fromMap(r);
       final matchedChRows = await db.query(
         'channels',
-        where: 'is_hidden = 0 AND (tvg_id = ? OR normalized_name = ?)',
-        whereArgs: [prog.epgChannelId, prog.normalizedChannelKey],
+        where: 'is_hidden = 0 AND (tvg_id = ? OR normalized_name = ?)$plClause',
+        whereArgs: [prog.epgChannelId, prog.normalizedChannelKey, ?playlistId],
         limit: 2,
       );
       for (final cr in matchedChRows) {
         final ch = Channel.fromMap(cr);
         if (ch.id != null && !seenChannelIds.contains(ch.id)) {
           seenChannelIds.add(ch.id!);
-          hits.add(SearchHit(channel: ch, matchedProgram: prog));
+          final isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs;
+          scoredHits.add((
+            isLive ? 45 : 25,
+            SearchHit(channel: ch, matchedProgram: prog),
+          ));
         }
       }
     }
 
-    return hits;
+    scoredHits.sort((a, b) => b.$1.compareTo(a.$1));
+    return scoredHits.take(40).map((e) => e.$2).toList();
   }
 
   static EpgProgram? lookupLiveProgram(
@@ -1359,15 +1418,29 @@ class AppDatabase {
     }
 
     final decadeCounts = <String, int>{};
-    for (final d in VodTaxonomy.decades) {
-      final cnt = Sqflite.firstIntValue(
-            await db.rawQuery(
-              'SELECT $countExpr FROM vod_items WHERE content_type = ? AND year >= ? AND year <= ?$plClause',
-              [t, d.$3, d.$4, ?playlistId],
-            ),
-          ) ??
-          0;
-      if (cnt > 0) decadeCounts[d.$1] = cnt;
+    final decadeRows = await db.rawQuery(
+      '''
+      SELECT
+        CASE
+          WHEN year >= 2020 AND year <= 2029 THEN '20s'
+          WHEN year >= 2010 AND year <= 2019 THEN '10s'
+          WHEN year >= 2000 AND year <= 2009 THEN '00s'
+          WHEN year >= 1990 AND year <= 1999 THEN '90s'
+          WHEN year >= 1980 AND year <= 1989 THEN '80s'
+          WHEN year >= 1900 AND year <= 1979 THEN 'classic'
+          ELSE NULL
+        END AS dec_id,
+        $countExpr AS cnt
+      FROM vod_items
+      WHERE content_type = ? AND year IS NOT NULL$plClause
+      GROUP BY dec_id
+      ''',
+      plArgs,
+    );
+    for (final r in decadeRows) {
+      final id = r['dec_id'] as String?;
+      final cnt = (r['cnt'] as int?) ?? 0;
+      if (id != null && cnt > 0) decadeCounts[id] = cnt;
     }
 
     final people = await queryPeopleShelves(type, playlistId: playlistId);
@@ -1488,7 +1561,9 @@ class AppDatabase {
     }
   }
 
-  /// Aggregates the most frequent directors and actors across enriched movies or series.
+  /// Aggregates the most frequent directors and actors across ALL enriched movies or series.
+  /// Unifies diacritic/punctuation variants (`Penélope Cruz` == `Penelope Cruz`) without
+  /// capping the scan so filmography counts reflect the entire catalog.
   Future<({List<PersonShelfCard> directors, List<PersonShelfCard> actors})>
       queryPeopleShelves(
     MediaContentType type, {
@@ -1513,7 +1588,6 @@ class AppDatabase {
           OR (director IS NOT NULL AND director != ''))$plClause
       GROUP BY normalized_title
       ORDER BY top_rank DESC
-      LIMIT 600
       ''',
       args,
     );
@@ -1528,6 +1602,8 @@ class AppDatabase {
     final actImages = <String, String?>{};
     final actScore = <String, double>{};
 
+    bool hasNonAscii(String s) => s.codeUnits.any((c) => c > 127);
+
     void accumulate(
       String? raw,
       Map<String, int> counts,
@@ -1537,15 +1613,18 @@ class AppDatabase {
       double rank,
       String? img,
     ) {
-      if (raw == null || raw.trim().isEmpty) return;
+      final people = VodTaxonomy.parsePeopleList(raw);
+      if (people.isEmpty) return;
       final seenInTitle = <String>{};
-      for (final part in raw.split(RegExp(r'[,;|]'))) {
-        final name = part.trim();
-        if (name.length < 2) continue;
-        final key = name.toLowerCase();
-        if (!seenInTitle.add(key)) continue;
+      for (final name in people) {
+        final key = VodTaxonomy.normalizePersonKey(name);
+        if (key.isEmpty || !seenInTitle.add(key)) continue;
         counts[key] = (counts[key] ?? 0) + 1;
-        labels.putIfAbsent(key, () => name);
+        final existingLabel = labels[key];
+        if (existingLabel == null ||
+            (!hasNonAscii(existingLabel) && hasNonAscii(name))) {
+          labels[key] = name;
+        }
         if (img != null && img.startsWith('http') && images[key] == null) {
           images[key] = img;
         }
@@ -1610,7 +1689,7 @@ class AppDatabase {
         dirImages,
         dirScore,
         true,
-        18,
+        30,
       ),
       actors: buildSorted(
         actCounts,
@@ -1618,9 +1697,53 @@ class AppDatabase {
         actImages,
         actScore,
         false,
-        24,
+        40,
       ),
     );
+  }
+
+  /// Returns top-ranked movies still missing cast or director metadata so background
+  /// credits hydration can populate Director/Actor shelves across the catalog.
+  Future<List<VodItem>> getMoviesPendingCredits({
+    int? playlistId,
+    int limit = 160,
+  }) async {
+    final db = await database;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final args = playlistId != null ? <Object?>[playlistId] : const <Object?>[];
+    final rows = await db.query(
+      'vod_items',
+      where:
+          "content_type = 'movie' AND ((cast_names IS NULL OR cast_names = '') OR (director IS NULL OR director = ''))$plClause",
+      whereArgs: args,
+      orderBy: 'rank_score DESC, CASE WHEN rating IS NULL THEN 1 ELSE 0 END ASC, rating DESC',
+      limit: limit * 2,
+    );
+    final seen = <String>{};
+    final out = <VodItem>[];
+    for (final r in rows) {
+      final item = VodItem.fromMap(r);
+      final key = item.normalizedTitle.isNotEmpty
+          ? '${item.normalizedTitle}_${item.year ?? ""}'
+          : '${item.id}';
+      if (seen.add(key)) {
+        out.add(item);
+        if (out.length >= limit) break;
+      }
+    }
+    return out;
+  }
+
+  /// Picks the longest pure-ASCII word from [person] for fast SQL pre-filtering
+  /// before exact accent-insensitive verification in Dart.
+  static String? _asciiPrefilterToken(String person) {
+    final cleaned = VodTaxonomy.cleanPersonDisplayName(person) ?? person.trim();
+    final parts = cleaned
+        .split(RegExp(r'\s+'))
+        .where((p) => p.length >= 3 && p.codeUnits.every((c) => c < 128))
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    return parts.isNotEmpty ? parts.first : null;
   }
 
   /// Unified cross-platform Movie explorer combining Platform × Genre × Decade × Favorites × Search.
@@ -1659,24 +1782,46 @@ class AppDatabase {
         args.add(d.$4);
       }
     }
-    if (person != null && person.trim().isNotEmpty) {
-      final like = '%${person.trim()}%';
-      whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
-      args.add(like);
-      args.add(like);
+    final hasPersonFilter = person != null && person.trim().isNotEmpty;
+    if (hasPersonFilter) {
+      final token = _asciiPrefilterToken(person);
+      if (token != null) {
+        final like = '%$token%';
+        whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
+        args.add(like);
+        args.add(like);
+      } else {
+        whereParts.add(
+          "((cast_names IS NOT NULL AND cast_names != '') OR (director IS NOT NULL AND director != ''))",
+        );
+      }
     }
     if (onlyFavorites) {
       whereParts.add('is_favorite = 1');
     }
-    if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-      final like = '%${searchQuery.trim()}%';
-      whereParts.add(
-        '(clean_title LIKE ? OR title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
-      );
-      args.add(like);
-      args.add(like);
-      args.add(like);
-      args.add(like);
+    final hasSearchQuery = searchQuery != null && searchQuery.trim().isNotEmpty;
+    if (hasSearchQuery) {
+      final trimmed = searchQuery.trim();
+      final like = '%$trimmed%';
+      final normQ = ChannelNameNormalizer.normalize(trimmed);
+      if (normQ.isNotEmpty) {
+        whereParts.add(
+          '(clean_title LIKE ? OR title LIKE ? OR normalized_title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+        );
+        args.add(like);
+        args.add(like);
+        args.add('%$normQ%');
+        args.add(like);
+        args.add(like);
+      } else {
+        whereParts.add(
+          '(clean_title LIKE ? OR title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+        );
+        args.add(like);
+        args.add(like);
+        args.add(like);
+        args.add(like);
+      }
     }
 
     final orderBy = switch (sortMode) {
@@ -1694,13 +1839,18 @@ class AppDatabase {
       where: whereParts.join(' AND '),
       whereArgs: args,
       orderBy: orderBy,
-      limit: limit * 2,
+      limit: hasPersonFilter ? limit * 6 : limit * 2,
     );
 
     final seen = <String>{};
     final deduped = <VodItem>[];
     for (final r in rows) {
       final item = VodItem.fromMap(r);
+      if (hasPersonFilter &&
+          !VodTaxonomy.matchesPerson(item.castNames, person) &&
+          !VodTaxonomy.matchesPerson(item.director, person)) {
+        continue;
+      }
       final key = item.normalizedTitle.isNotEmpty
           ? '${item.normalizedTitle}_${item.year ?? ""}'
           : '${item.id}';
@@ -1748,24 +1898,45 @@ class AppDatabase {
         args.add(d.$4);
       }
     }
-    if (person != null && person.trim().isNotEmpty) {
-      final like = '%${person.trim()}%';
-      whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
-      args.add(like);
-      args.add(like);
+    final hasPersonFilter = person != null && person.trim().isNotEmpty;
+    if (hasPersonFilter) {
+      final token = _asciiPrefilterToken(person);
+      if (token != null) {
+        final like = '%$token%';
+        whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
+        args.add(like);
+        args.add(like);
+      } else {
+        whereParts.add(
+          "((cast_names IS NOT NULL AND cast_names != '') OR (director IS NOT NULL AND director != ''))",
+        );
+      }
     }
     if (onlyFavorites) {
       whereParts.add('is_favorite = 1');
     }
     if (searchQuery != null && searchQuery.trim().isNotEmpty) {
-      final like = '%${searchQuery.trim()}%';
-      whereParts.add(
-        '(series_name LIKE ? OR clean_title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
-      );
-      args.add(like);
-      args.add(like);
-      args.add(like);
-      args.add(like);
+      final trimmed = searchQuery.trim();
+      final like = '%$trimmed%';
+      final normQ = ChannelNameNormalizer.normalize(trimmed);
+      if (normQ.isNotEmpty) {
+        whereParts.add(
+          '(series_name LIKE ? OR clean_title LIKE ? OR normalized_title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+        );
+        args.add(like);
+        args.add(like);
+        args.add('%$normQ%');
+        args.add(like);
+        args.add(like);
+      } else {
+        whereParts.add(
+          '(series_name LIKE ? OR clean_title LIKE ? OR cast_names LIKE ? OR director LIKE ?)',
+        );
+        args.add(like);
+        args.add(like);
+        args.add(like);
+        args.add(like);
+      }
     }
 
     final orderBy = switch (sortMode) {
@@ -1778,6 +1949,7 @@ class AppDatabase {
       VodSortMode.titleAsc => 's_name COLLATE NOCASE ASC',
     };
 
+    final queryLimit = hasPersonFilter ? limit * 4 : limit;
     final rows = await db.rawQuery(
       '''
       SELECT
@@ -1812,12 +1984,23 @@ class AppDatabase {
       WHERE ${whereParts.join(' AND ')}
       GROUP BY normalized_title
       ORDER BY $orderBy
-      LIMIT $limit
+      LIMIT $queryLimit
       ''',
       args,
     );
 
-    return rows.map(_seriesFromAggRow).toList();
+    final mapped = rows.map(_seriesFromAggRow);
+    if (!hasPersonFilter) {
+      return mapped.toList();
+    }
+    return mapped
+        .where(
+          (s) =>
+              VodTaxonomy.matchesPerson(s.castNames, person) ||
+              VodTaxonomy.matchesPerson(s.director, person),
+        )
+        .take(limit)
+        .toList();
   }
 
   Future<List<VodItem>> getEpisodesForSeries(
@@ -1849,15 +2032,60 @@ class AppDatabase {
     await db.transaction((txn) async {
       final existing = await txn.query(
         'vod_items',
-        columns: ['stream_url', 'resume_position_sec', 'duration_sec', 'last_watched_ms'],
+        columns: [
+          'stream_url',
+          'resume_position_sec',
+          'duration_sec',
+          'last_watched_ms',
+          'cast_names',
+          'director',
+          'plot',
+          'genres',
+          'backdrop_url',
+          'poster_url',
+          'imdb_id',
+          'imdb_rating',
+          'letterboxd_rating',
+          'tmdb_rating',
+          'vote_count',
+          'rank_score',
+          'is_favorite',
+          'metadata_fetched',
+        ],
         where:
             "content_type = 'series' AND playlist_id = ? AND COALESCE(series_name, clean_title) = ?",
         whereArgs: [playlistId, seriesName],
       );
       final preserved = <String, Map<String, Object?>>{};
+      String? sharedCast;
+      String? sharedDirector;
+      String? sharedImdbId;
+      double? sharedImdbRating;
+      double? sharedLbRating;
+      double? sharedTmdbRating;
+      int sharedVotes = 0;
+      bool sharedFav = false;
+      bool sharedMetaFetched = false;
+
       for (final r in existing) {
         final u = r['stream_url'] as String?;
         if (u != null) preserved[u] = r;
+        final c = r['cast_names'] as String?;
+        if (c != null && c.trim().isNotEmpty && (sharedCast == null || c.length > sharedCast.length)) {
+          sharedCast = c;
+        }
+        final d = r['director'] as String?;
+        if (d != null && d.trim().isNotEmpty && (sharedDirector == null || d.length > sharedDirector.length)) {
+          sharedDirector = d;
+        }
+        sharedImdbId ??= r['imdb_id'] as String?;
+        sharedImdbRating ??= (r['imdb_rating'] as num?)?.toDouble();
+        sharedLbRating ??= (r['letterboxd_rating'] as num?)?.toDouble();
+        sharedTmdbRating ??= (r['tmdb_rating'] as num?)?.toDouble();
+        final v = (r['vote_count'] as int?) ?? 0;
+        if (v > sharedVotes) sharedVotes = v;
+        if (((r['is_favorite'] as int?) ?? 0) == 1) sharedFav = true;
+        if (((r['metadata_fetched'] as int?) ?? 0) == 1) sharedMetaFetched = true;
       }
 
       await txn.delete(
@@ -1876,6 +2104,21 @@ class AppDatabase {
           m['duration_sec'] = old['duration_sec'];
           m['last_watched_ms'] = old['last_watched_ms'];
         }
+        if ((m['cast_names'] as String?)?.trim().isEmpty ?? true) {
+          if (sharedCast != null) m['cast_names'] = sharedCast;
+        }
+        if ((m['director'] as String?)?.trim().isEmpty ?? true) {
+          if (sharedDirector != null) m['director'] = sharedDirector;
+        }
+        m['imdb_id'] ??= sharedImdbId;
+        m['imdb_rating'] ??= sharedImdbRating;
+        m['letterboxd_rating'] ??= sharedLbRating;
+        m['tmdb_rating'] ??= sharedTmdbRating;
+        if (((m['vote_count'] as int?) ?? 0) == 0 && sharedVotes > 0) {
+          m['vote_count'] = sharedVotes;
+        }
+        if (sharedFav) m['is_favorite'] = 1;
+        if (sharedMetaFetched) m['metadata_fetched'] = 1;
         batch.insert('vod_items', m);
       }
       await batch.commit(noResult: true);
@@ -2092,5 +2335,323 @@ class AppDatabase {
       limit: 40,
     );
     return rows.map(VodItem.fromMap).toList();
+  }
+
+  /// Relevance score for search ranking: exact title > prefix > contains > cast/director > genre/group.
+  static double scoreSearchMatch({
+    required String title,
+    required String normalizedTitle,
+    required String query,
+    String? castNames,
+    String? director,
+    String? genres,
+    String? groupName,
+    double rankScore = 5.5,
+  }) {
+    final foldedQ = VodTaxonomy.foldDiacritics(query);
+    if (foldedQ.isEmpty) return 0;
+    final normQ = ChannelNameNormalizer.normalize(query);
+    final foldedTitle = VodTaxonomy.foldDiacritics(title);
+
+    double base = 0;
+    if (foldedTitle == foldedQ ||
+        (normQ.isNotEmpty && normalizedTitle == normQ)) {
+      base = 120;
+    } else if (foldedTitle.startsWith(foldedQ) ||
+        (normQ.isNotEmpty && normalizedTitle.startsWith(normQ))) {
+      base = 95;
+    } else if (VodTaxonomy.matchesSearchQuery(title, query) ||
+        (normQ.isNotEmpty && normalizedTitle.contains(normQ))) {
+      base = 75;
+    } else if ((director != null &&
+            VodTaxonomy.matchesSearchQuery(director, query)) ||
+        (castNames != null &&
+            VodTaxonomy.matchesSearchQuery(castNames, query))) {
+      base = 55;
+    } else if ((genres != null &&
+            VodTaxonomy.matchesSearchQuery(genres, query)) ||
+        (groupName != null &&
+            VodTaxonomy.matchesSearchQuery(groupName, query))) {
+      base = 30;
+    }
+    return base > 0 ? base + (rankScore.clamp(0.0, 10.0) * 1.2) : 0;
+  }
+
+  /// Unified global search returning relevance-ranked Live TV/EPG hits,
+  /// deduplicated Movies, grouped Series summaries (zero episode spam), and matching People.
+  Future<UnifiedSearchResults> searchUnified(
+    String query, {
+    int? playlistId,
+  }) async {
+    final q = query.trim();
+    if (q.isEmpty) return const UnifiedSearchResults();
+
+    final results = await Future.wait([
+      searchChannelsAndEpg(q, playlistId: playlistId),
+      _searchMoviesRanked(q, playlistId: playlistId),
+      _searchSeriesRanked(q, playlistId: playlistId),
+      _searchPeople(q, playlistId: playlistId),
+    ]);
+
+    return UnifiedSearchResults(
+      liveHits: results[0] as List<SearchHit>,
+      movies: results[1] as List<VodItem>,
+      series: results[2] as List<SeriesSummary>,
+      people: results[3] as List<PersonShelfCard>,
+    );
+  }
+
+  Future<List<VodItem>> _searchMoviesRanked(
+    String query, {
+    int? playlistId,
+  }) async {
+    final db = await database;
+    final like = '%$query%';
+    final normQ = ChannelNameNormalizer.normalize(query);
+    final asciiToken = _asciiPrefilterToken(query);
+
+    final matchParts = <String>[
+      'clean_title LIKE ?',
+      'title LIKE ?',
+      'cast_names LIKE ?',
+      'director LIKE ?',
+      'genres LIKE ?',
+      'group_name LIKE ?',
+    ];
+    final args = <Object?>[like, like, like, like, like, like];
+    if (normQ.isNotEmpty) {
+      matchParts.add('normalized_title LIKE ?');
+      args.add('%$normQ%');
+    }
+    if (asciiToken != null && asciiToken.toLowerCase() != query.toLowerCase()) {
+      final tokenLike = '%$asciiToken%';
+      matchParts.add('clean_title LIKE ?');
+      matchParts.add('cast_names LIKE ?');
+      matchParts.add('director LIKE ?');
+      args.add(tokenLike);
+      args.add(tokenLike);
+      args.add(tokenLike);
+    }
+
+    final whereParts = <String>[
+      "content_type = 'movie'",
+      '(${matchParts.join(' OR ')})',
+    ];
+    if (playlistId != null) {
+      whereParts.add('playlist_id = ?');
+      args.add(playlistId);
+    }
+
+    final rows = await db.query(
+      'vod_items',
+      where: whereParts.join(' AND '),
+      whereArgs: args,
+      orderBy: 'rank_score DESC, rating DESC',
+      limit: 120,
+    );
+
+    final seen = <String>{};
+    final scored = <(double score, VodItem item)>[];
+    for (final r in rows) {
+      final item = VodItem.fromMap(r);
+      final key = item.normalizedTitle.isNotEmpty
+          ? '${item.normalizedTitle}_${item.year ?? ""}'
+          : '${item.id}';
+      if (!seen.add(key)) continue;
+      final score = scoreSearchMatch(
+        title: item.cleanTitle,
+        normalizedTitle: item.normalizedTitle,
+        query: query,
+        castNames: item.castNames,
+        director: item.director,
+        genres: item.genres,
+        groupName: item.groupName,
+        rankScore: item.rankScore,
+      );
+      if (score > 0) {
+        scored.add((score, item));
+      }
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored.take(30).map((e) => e.$2).toList();
+  }
+
+  Future<List<SeriesSummary>> _searchSeriesRanked(
+    String query, {
+    int? playlistId,
+  }) async {
+    final db = await database;
+    final like = '%$query%';
+    final normQ = ChannelNameNormalizer.normalize(query);
+    final asciiToken = _asciiPrefilterToken(query);
+
+    final matchParts = <String>[
+      'series_name LIKE ?',
+      'clean_title LIKE ?',
+      'cast_names LIKE ?',
+      'director LIKE ?',
+      'genres LIKE ?',
+      'group_name LIKE ?',
+    ];
+    final args = <Object?>[like, like, like, like, like, like];
+    if (normQ.isNotEmpty) {
+      matchParts.add('normalized_title LIKE ?');
+      args.add('%$normQ%');
+    }
+    if (asciiToken != null && asciiToken.toLowerCase() != query.toLowerCase()) {
+      final tokenLike = '%$asciiToken%';
+      matchParts.add('series_name LIKE ?');
+      matchParts.add('cast_names LIKE ?');
+      matchParts.add('director LIKE ?');
+      args.add(tokenLike);
+      args.add(tokenLike);
+      args.add(tokenLike);
+    }
+
+    final whereParts = <String>[
+      "content_type = 'series'",
+      '(${matchParts.join(' OR ')})',
+    ];
+    if (playlistId != null) {
+      whereParts.add('playlist_id = ?');
+      args.add(playlistId);
+    }
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        MIN(playlist_id) AS pl_id,
+        COALESCE(series_name, clean_title) AS s_name,
+        MIN(normalized_title) AS norm_title,
+        MIN(group_name) AS grp,
+        MIN(platform) AS plat,
+        MIN(canonical_genre) AS c_genre,
+        MAX(poster_url) AS poster,
+        MAX(backdrop_url) AS backdrop,
+        MAX(year) AS max_year,
+        MAX(rating) AS max_rating,
+        MAX(rating_source) AS r_src,
+        MAX(imdb_rating) AS max_imdb,
+        MAX(letterboxd_rating) AS max_lb,
+        MAX(tmdb_rating) AS max_tmdb,
+        MAX(vote_count) AS max_votes,
+        MAX(rank_score) AS max_rank,
+        MAX(plot) AS plot_txt,
+        MAX(genres) AS genres_txt,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
+        MAX(imdb_id) AS imdb,
+        MAX(xtream_series_id) AS xt_sid,
+        COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
+        SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
+        MAX(is_favorite) AS fav,
+        MAX(last_watched_ms) AS last_w,
+        MAX(metadata_fetched) AS meta_ok
+      FROM vod_items
+      WHERE ${whereParts.join(' AND ')}
+      GROUP BY normalized_title
+      ORDER BY max_rank DESC
+      LIMIT 80
+      ''',
+      args,
+    );
+
+    final scored = <(double score, SeriesSummary series)>[];
+    for (final r in rows) {
+      final s = _seriesFromAggRow(r);
+      final score = scoreSearchMatch(
+        title: s.seriesName,
+        normalizedTitle: s.normalizedTitle,
+        query: query,
+        castNames: s.castNames,
+        director: s.director,
+        genres: s.genres,
+        groupName: s.groupName,
+        rankScore: s.rankScore,
+      );
+      if (score > 0) {
+        scored.add((score, s));
+      }
+    }
+    scored.sort((a, b) => b.$1.compareTo(a.$1));
+    return scored.take(30).map((e) => e.$2).toList();
+  }
+
+  Future<List<PersonShelfCard>> _searchPeople(
+    String query, {
+    int? playlistId,
+  }) async {
+    final foldedQ = VodTaxonomy.foldDiacritics(query);
+    if (foldedQ.length < 2) return const [];
+    final db = await database;
+    final token = _asciiPrefilterToken(query);
+    final whereParts = <String>[
+      "((cast_names IS NOT NULL AND cast_names != '') OR (director IS NOT NULL AND director != ''))",
+    ];
+    final args = <Object?>[];
+    if (playlistId != null) {
+      whereParts.add('playlist_id = ?');
+      args.add(playlistId);
+    }
+    if (token != null) {
+      final like = '%$token%';
+      whereParts.add('(cast_names LIKE ? OR director LIKE ?)');
+      args.add(like);
+      args.add(like);
+    }
+
+    final rows = await db.rawQuery(
+      '''
+      SELECT
+        content_type,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
+        MAX(CASE WHEN backdrop_url IS NOT NULL THEN backdrop_url ELSE poster_url END) AS preview_img
+      FROM vod_items
+      WHERE ${whereParts.join(' AND ')}
+      GROUP BY content_type, normalized_title
+      LIMIT 400
+      ''',
+      args,
+    );
+
+    final counts = <String, int>{};
+    final labels = <String, String>{};
+    final images = <String, String?>{};
+    final isDirMap = <String, bool>{};
+
+    void scan(String? raw, bool isDirector, String? img) {
+      for (final name in VodTaxonomy.parsePeopleList(raw)) {
+        if (!VodTaxonomy.matchesSearchQuery(name, query)) continue;
+        final key = '${isDirector ? "d" : "a"}:${VodTaxonomy.normalizePersonKey(name)}';
+        counts[key] = (counts[key] ?? 0) + 1;
+        labels.putIfAbsent(key, () => name);
+        isDirMap[key] = isDirector;
+        if (img != null && img.startsWith('http') && images[key] == null) {
+          images[key] = img;
+        }
+      }
+    }
+
+    for (final r in rows) {
+      final img = r['preview_img'] as String?;
+      scan(r['dir_txt'] as String?, true, img);
+      scan(r['cast_txt'] as String?, false, img);
+    }
+
+    final keys = counts.keys.toList()
+      ..sort((a, b) => (counts[b] ?? 0).compareTo(counts[a] ?? 0));
+
+    return keys
+        .take(8)
+        .map(
+          (k) => PersonShelfCard(
+            name: labels[k]!,
+            isDirector: isDirMap[k] ?? false,
+            count: counts[k] ?? 1,
+            previewImageUrl: images[k],
+          ),
+        )
+        .toList();
   }
 }

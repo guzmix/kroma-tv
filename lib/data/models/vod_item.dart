@@ -1,3 +1,5 @@
+import '../services/vod_taxonomy.dart';
+
 enum AppSection { live, movies, series }
 
 enum MediaContentType { live, movie, series }
@@ -103,19 +105,8 @@ class VodItem {
   List<String> get castList => _splitPeople(castNames);
   List<String> get directorList => _splitPeople(director);
 
-  static List<String> _splitPeople(String? raw) {
-    if (raw == null || raw.trim().isEmpty) return const [];
-    final seen = <String>{};
-    final out = <String>[];
-    for (final part in raw.split(RegExp(r'[,;|]'))) {
-      final name = part.trim();
-      if (name.length < 2) continue;
-      if (seen.add(name.toLowerCase())) {
-        out.add(name);
-      }
-    }
-    return out;
-  }
+  static List<String> _splitPeople(String? raw) =>
+      VodTaxonomy.parsePeopleList(raw);
 
   double get watchProgress {
     if (durationSec <= 0 || resumePositionSec <= 0) return 0.0;

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../../core/constants/app_constants.dart';
+import '../../core/utils/platform_capabilities.dart';
 import '../db/app_database.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
@@ -62,8 +63,17 @@ class IptvRepository {
 
   Future<void> clearRecents() => _db.clearRecents();
 
-  Future<List<SearchHit>> searchChannelsAndEpg(String query) =>
-      _db.searchChannelsAndEpg(query);
+  Future<List<SearchHit>> searchChannelsAndEpg(
+    String query, {
+    int? playlistId,
+  }) =>
+      _db.searchChannelsAndEpg(query, playlistId: playlistId);
+
+  Future<UnifiedSearchResults> searchUnified(
+    String query, {
+    int? playlistId,
+  }) =>
+      _db.searchUnified(query, playlistId: playlistId);
 
   Future<void> toggleFavorite(Channel channel) async {
     if (channel.id == null) return;
@@ -273,18 +283,138 @@ class IptvRepository {
   Future<List<VodItem>> searchVodItems(String query) =>
       _db.searchVodItems(query);
 
+  Future<List<VodItem>> getMoviesPendingCredits({
+    int? playlistId,
+    int limit = 160,
+  }) =>
+      _db.getMoviesPendingCredits(playlistId: playlistId, limit: limit);
+
+  static String? _mergePeopleStrings(
+    String? primary,
+    String? secondary, {
+    int limit = 15,
+  }) {
+    final combined = <String>[
+      ...VodTaxonomy.parsePeopleList(primary),
+      ...VodTaxonomy.parsePeopleList(secondary),
+    ];
+    if (combined.isEmpty) return null;
+    final seen = <String>{};
+    final out = <String>[];
+    for (final name in combined) {
+      final key = VodTaxonomy.normalizePersonKey(name);
+      if (key.isEmpty || !seen.add(key)) continue;
+      out.add(name);
+      if (out.length >= limit) break;
+    }
+    return out.isEmpty ? null : out.join(', ');
+  }
+
+  /// Fast, lightweight background credits hydrator: fetches cast & director via Xtream
+  /// `get_vod_info` first (accurate Spanish TMDB match by vod_id), falling back to Cinemeta
+  /// JSON without heavy Letterboxd HTML scraping. Returns true if credits were newly saved.
+  Future<bool> hydrateMovieCreditsFast(
+    VodItem item, {
+    Map<int, PlaylistSource>? playlistMap,
+  }) async {
+    if (item.id == null) return false;
+    final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
+    final missingDir = item.director == null || item.director!.trim().isEmpty;
+    if (!missingCast && !missingDir) return false;
+
+    XtreamVodDetail? xtDetail;
+    if (item.xtreamVodId != null && item.xtreamVodId!.isNotEmpty) {
+      PlaylistSource? pl = playlistMap?[item.playlistId];
+      if (pl == null) {
+        final playlists = await _db.getPlaylists();
+        pl = playlists.where((p) => p.id == item.playlistId).firstOrNull;
+      }
+      if (pl != null && pl.hasXtreamCredentials) {
+        xtDetail = await XtreamClient.fetchVodDetails(
+          serverUrl: pl.xtreamServerUrl!,
+          username: pl.xtreamUsername!,
+          password: pl.xtreamPassword!,
+          vodId: item.xtreamVodId!,
+          userAgent: pl.userAgent,
+        );
+      }
+    }
+
+    var bestCast = _mergePeopleStrings(xtDetail?.castNames, item.castNames);
+    var bestDirector = _mergePeopleStrings(
+      xtDetail?.director,
+      item.director,
+      limit: 4,
+    );
+    EnrichedMediaMetadata? meta;
+
+    if ((bestCast == null || bestCast.isEmpty) &&
+        (bestDirector == null || bestDirector.isEmpty)) {
+      meta = await MediaMetadataService.instance.fetchMetadata(
+        type: MediaContentType.movie,
+        title: item.cleanTitle,
+        year: item.year ?? xtDetail?.year,
+        existingTmdbRating: item.tmdbRating ?? xtDetail?.rating ?? item.rating,
+        includeLetterboxd: false,
+      );
+      bestCast = _mergePeopleStrings(bestCast, meta?.castNames);
+      bestDirector = _mergePeopleStrings(bestDirector, meta?.director, limit: 4);
+    }
+
+    final foundCredits = (bestCast != null && bestCast.isNotEmpty) ||
+        (bestDirector != null && bestDirector.isNotEmpty);
+    if (!foundCredits && xtDetail == null && meta == null) return false;
+
+    final bestPlot = (xtDetail?.plot != null && xtDetail!.plot!.trim().isNotEmpty)
+        ? xtDetail.plot!.trim()
+        : (meta?.plot ?? item.plot);
+    final bestGenres = (xtDetail?.genres != null && xtDetail!.genres!.isNotEmpty)
+        ? xtDetail.genres
+        : (meta?.genres ?? item.genres);
+    final bestBackdrop =
+        xtDetail?.backdropUrl ?? meta?.backdropUrl ?? item.backdropUrl;
+    final bestYear = item.year ?? xtDetail?.year ?? meta?.year;
+    final canonicalGenre = item.canonicalGenre != 'Otros'
+        ? item.canonicalGenre
+        : VodTaxonomy.extractCanonicalGenre(item.groupName, apiGenres: bestGenres);
+
+    await _db.updateVodMetadata(
+      vodId: item.id!,
+      rating: meta?.compositeRating ?? item.rating,
+      ratingSource: meta?.ratingSource ?? item.ratingSource,
+      imdbRating: meta?.imdbRating ?? item.imdbRating,
+      tmdbRating: item.tmdbRating ?? xtDetail?.rating,
+      backdropUrl: bestBackdrop,
+      year: bestYear,
+      plot: bestPlot,
+      genres: bestGenres,
+      canonicalGenre: canonicalGenre,
+      castNames: bestCast,
+      director: bestDirector,
+      runtime: xtDetail?.runtime ?? meta?.runtime ?? item.runtime,
+      imdbId: meta?.imdbId,
+    );
+    return foundCredits;
+  }
+
   /// Lazily enriches a movie with multi-source ratings (IMDb + Letterboxd + TMDB) + Spanish plot/backdrop,
   /// computing a Bayesian popularity-weighted rank score and caching permanently in SQLite.
   Future<VodItem> enrichMovie(VodItem item, {bool fetchDetailPlot = false}) async {
     if (item.id == null) return item;
     final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
+    final missingDirector = item.director == null || item.director!.trim().isEmpty;
     final missingPlot = item.plot == null || item.plot!.trim().isEmpty;
-    if (item.metadataFetched && (!fetchDetailPlot || (!missingPlot && !missingCast))) {
+    if (item.metadataFetched &&
+        (!fetchDetailPlot || (!missingPlot && !missingCast && !missingDirector))) {
       return item;
     }
 
     XtreamVodDetail? xtDetail;
-    if (fetchDetailPlot && item.xtreamVodId != null && item.xtreamVodId!.isNotEmpty) {
+    final shouldFetchXtream =
+        (fetchDetailPlot || missingCast || missingDirector) &&
+            item.xtreamVodId != null &&
+            item.xtreamVodId!.isNotEmpty;
+    if (shouldFetchXtream) {
       final playlists = await _db.getPlaylists();
       final pl = playlists.where((p) => p.id == item.playlistId).firstOrNull;
       if (pl != null && pl.hasXtreamCredentials) {
@@ -304,7 +434,7 @@ class IptvRepository {
       title: item.cleanTitle,
       year: item.year ?? xtDetail?.year,
       existingTmdbRating: tmdbScore,
-      includeLetterboxd: true,
+      includeLetterboxd: fetchDetailPlot || !PlatformCapabilities.isAndroid,
     );
 
     final imdbScore = meta?.imdbRating ?? item.imdbRating;
@@ -325,17 +455,15 @@ class IptvRepository {
     final bestGenres = (xtDetail?.genres != null && xtDetail!.genres!.isNotEmpty)
         ? xtDetail.genres
         : (meta?.genres ?? item.genres);
-    final xtCast = xtDetail?.castNames;
-    final metaCast = meta?.castNames;
-    final bestCast = (xtCast != null &&
-            xtCast.trim().isNotEmpty &&
-            (metaCast == null || xtCast.length >= metaCast.length))
-        ? xtCast
-        : (metaCast ?? item.castNames);
-    final bestDirector = (xtDetail?.director != null &&
-            xtDetail!.director!.trim().isNotEmpty)
-        ? xtDetail.director
-        : (meta?.director ?? item.director);
+    final bestCast = _mergePeopleStrings(
+      xtDetail?.castNames,
+      _mergePeopleStrings(meta?.castNames, item.castNames),
+    );
+    final bestDirector = _mergePeopleStrings(
+      xtDetail?.director,
+      _mergePeopleStrings(meta?.director, item.director, limit: 4),
+      limit: 4,
+    );
     final bestRuntime = xtDetail?.runtime ?? meta?.runtime ?? item.runtime;
     final bestBackdrop =
         xtDetail?.backdropUrl ?? meta?.backdropUrl ?? item.backdropUrl;

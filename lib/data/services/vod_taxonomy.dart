@@ -55,6 +55,109 @@ class VodTaxonomy {
         .replaceAll('Â', '');
   }
 
+  static const Map<String, String> _diacriticMap = {
+    'á': 'a', 'à': 'a', 'ä': 'a', 'â': 'a', 'ã': 'a', 'å': 'a', 'ā': 'a',
+    'é': 'e', 'è': 'e', 'ë': 'e', 'ê': 'e', 'ē': 'e',
+    'í': 'i', 'ì': 'i', 'ï': 'i', 'î': 'i', 'ī': 'i',
+    'ó': 'o', 'ò': 'o', 'ö': 'o', 'ô': 'o', 'õ': 'o', 'ø': 'o', 'ō': 'o',
+    'ú': 'u', 'ù': 'u', 'ü': 'u', 'û': 'u', 'ū': 'u',
+    'ñ': 'n', 'ç': 'c', 'ý': 'y', 'ÿ': 'y', 'ž': 'z', 'š': 's', 'č': 'c',
+    'ć': 'c', 'ł': 'l', 'ń': 'n', 'ś': 's', 'ź': 'z', 'ż': 'z',
+  };
+
+  static const Set<String> _junkPersonKeys = {
+    'n/a',
+    'na',
+    'none',
+    'null',
+    'unknown',
+    'desconocido',
+    'varios',
+    'various',
+    'sin datos',
+    'tba',
+    'tbd',
+  };
+
+  /// Lowercases, repairs mojibake, folds Latin diacritics, and collapses whitespace.
+  static String foldDiacritics(String raw) {
+    final fixed = repairMojibake(raw).toLowerCase();
+    final sb = StringBuffer();
+    for (var i = 0; i < fixed.length; i++) {
+      final ch = fixed[i];
+      sb.write(_diacriticMap[ch] ?? ch);
+    }
+    return sb.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
+
+  /// Cleans a raw actor or director token (strips parenthetical role notes, quotes, junk).
+  static String? cleanPersonDisplayName(String raw) {
+    var s = repairMojibake(raw)
+        .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+        .replaceAll(RegExp(r'["“”«»\[\]]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    s = s.replaceAll(RegExp(r'^[-–—•·:\s]+|[-–—•·:\s]+$'), '').trim();
+    if (s.length < 2) return null;
+    if (RegExp(r'^\d+$').hasMatch(s)) return null;
+    final folded = foldDiacritics(s);
+    if (folded.length < 2 || _junkPersonKeys.contains(folded)) return null;
+    return s;
+  }
+
+  /// Accent- and punctuation-insensitive canonical key for matching/merging people
+  /// across Xtream, Cinemeta, and TVMaze (`Penélope Cruz` == `Penelope Cruz`).
+  static String normalizePersonKey(String raw) {
+    final clean = cleanPersonDisplayName(raw);
+    if (clean == null) return '';
+    return foldDiacritics(clean)
+        .replaceAll(RegExp(r"[^\w\s'-]"), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Parses a delimited credits string into clean, deduplicated display names.
+  static List<String> parsePeopleList(String? raw, {int? limit}) {
+    if (raw == null || raw.trim().isEmpty) return const [];
+    final fixed = repairMojibake(raw);
+    final seen = <String>{};
+    final out = <String>[];
+    for (final part in fixed.split(RegExp(r'[,;|/\n]'))) {
+      final cleaned = cleanPersonDisplayName(part);
+      if (cleaned == null) continue;
+      final key = normalizePersonKey(cleaned);
+      if (key.isEmpty || !seen.add(key)) continue;
+      out.add(cleaned);
+      if (limit != null && out.length >= limit) break;
+    }
+    return out;
+  }
+
+  /// Returns true if any credit in [creditsField] matches [queryPerson] accent-insensitively.
+  static bool matchesPerson(String? creditsField, String queryPerson) {
+    if (creditsField == null || creditsField.trim().isEmpty) return false;
+    final targetKey = normalizePersonKey(queryPerson);
+    if (targetKey.isEmpty) return false;
+    for (final person in parsePeopleList(creditsField)) {
+      final key = normalizePersonKey(person);
+      if (key == targetKey || key.contains(targetKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Accent-insensitive multi-token search matcher (all whitespace-separated words must match).
+  static bool matchesSearchQuery(String haystack, String query) {
+    final q = foldDiacritics(query);
+    if (q.isEmpty) return true;
+    final h = foldDiacritics(haystack);
+    if (h.contains(q)) return true;
+    final tokens = q.split(' ').where((t) => t.isNotEmpty).toList();
+    if (tokens.length <= 1) return false;
+    return tokens.every(h.contains);
+  }
+
   /// Detects original streaming platform from Xtream/M3U category names.
   static String extractPlatform(String rawGroup) {
     final up = repairMojibake(rawGroup).toUpperCase();

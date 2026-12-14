@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../core/utils/platform_capabilities.dart';
 import '../models/vod_item.dart';
 import 'vod_taxonomy.dart';
 
@@ -55,7 +56,7 @@ class MediaMetadataService {
   MediaMetadataService._();
   static final MediaMetadataService instance = MediaMetadataService._();
 
-  static const int _maxConcurrent = 3;
+  static int get _maxConcurrent => PlatformCapabilities.isAndroid ? 1 : 3;
   static const String _browserUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -100,7 +101,11 @@ class MediaMetadataService {
     required bool includeLetterboxd,
   }) async {
     while (_activeRequests >= _maxConcurrent) {
-      await Future<void>.delayed(const Duration(milliseconds: 90));
+      await Future<void>.delayed(
+        PlatformCapabilities.isAndroid
+            ? const Duration(milliseconds: 160)
+            : const Duration(milliseconds: 90),
+      );
     }
     _activeRequests++;
     try {
@@ -266,7 +271,7 @@ class MediaMetadataService {
     final genresStr = genresList is List
         ? genresList.map((e) => e.toString()).take(4).join(' · ')
         : null;
-    final castStr = _joinPeopleField(meta['cast'], limit: 10);
+    final castStr = _joinPeopleField(meta['cast'], limit: 15);
     final directorStr = _joinPeopleField(meta['director'], limit: 4);
 
     return EnrichedMediaMetadata(
@@ -338,22 +343,24 @@ class MediaMetadataService {
     );
   }
 
-  String? _joinPeopleField(dynamic raw, {int limit = 8}) {
+  String? _joinPeopleField(dynamic raw, {int limit = 12}) {
     final names = <String>[];
     final seen = <String>{};
     if (raw is List) {
       for (final item in raw) {
-        final s = item?.toString().trim() ?? '';
-        if (s.length >= 2 && seen.add(s.toLowerCase())) {
-          names.add(s);
+        final cleaned = VodTaxonomy.cleanPersonDisplayName(item?.toString() ?? '');
+        if (cleaned == null) continue;
+        final key = VodTaxonomy.normalizePersonKey(cleaned);
+        if (key.isNotEmpty && seen.add(key)) {
+          names.add(cleaned);
           if (names.length >= limit) break;
         }
       }
     } else if (raw is String && raw.trim().isNotEmpty) {
-      for (final part in raw.split(',')) {
-        final s = part.trim();
-        if (s.length >= 2 && seen.add(s.toLowerCase())) {
-          names.add(s);
+      for (final cleaned in VodTaxonomy.parsePeopleList(raw, limit: limit)) {
+        final key = VodTaxonomy.normalizePersonKey(cleaned);
+        if (key.isNotEmpty && seen.add(key)) {
+          names.add(cleaned);
           if (names.length >= limit) break;
         }
       }
