@@ -44,16 +44,6 @@
                 android:resource="@xml/update_file_paths" />
         </provider>
 
-        <!-- Built-in WireGuard / Cloudflare WARP VPN tunnel service -->
-        <service
-            android:name="com.wireguard.android.backend.GoBackend$VpnService"
-            android:exported="true"
-            android:permission="android.permission.BIND_VPN_SERVICE">
-            <intent-filter>
-                <action android:name="android.net.VpnService" />
-            </intent-filter>
-        </service>
-
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
