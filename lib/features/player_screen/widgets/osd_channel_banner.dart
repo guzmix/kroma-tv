@@ -20,6 +20,8 @@ class OsdChannelBanner extends ConsumerWidget {
   final VoidCallback onToggleOsFullscreen;
   final VoidCallback? onTitleTap;
   final FocusNode? osdBarFocusNode;
+  final FocusNode? titleFocusNode;
+  final FocusNode? firstControlFocusNode;
   final FocusNode? playButtonFocusNode;
   final FocusOnKeyEventCallback? onOsdKeyEvent;
 
@@ -30,6 +32,8 @@ class OsdChannelBanner extends ConsumerWidget {
     required this.onToggleOsFullscreen,
     this.onTitleTap,
     this.osdBarFocusNode,
+    this.titleFocusNode,
+    this.firstControlFocusNode,
     this.playButtonFocusNode,
     this.onOsdKeyEvent,
   });
@@ -148,6 +152,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                     : 'Ver información de la película')
                                 : 'Ver guía de televisión de este canal',
                             child: TvFocusable(
+                              focusNode: titleFocusNode,
                               onTap: onTitleTap,
                               ensureVisibleOnFocus: false,
                               builder: (_, highlighted, focused) =>
@@ -393,6 +398,7 @@ class OsdChannelBanner extends ConsumerWidget {
                           children: [
                             if (isVod) ...[
                               IconButton(
+                                focusNode: firstControlFocusNode,
                                 tooltip: 'Retroceder 10s (←)',
                                 icon: const Icon(Icons.replay_10_rounded),
                                 color: AppColors.inkSecondary,
@@ -442,6 +448,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                 ),
                             ] else ...[
                               IconButton(
+                                focusNode: firstControlFocusNode,
                                 tooltip: 'Canal anterior (↑)',
                                 icon: const Icon(Icons.skip_previous_rounded),
                                 color: AppColors.inkSecondary,

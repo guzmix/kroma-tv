@@ -1629,9 +1629,9 @@ class KromaController extends Notifier<KromaAppState> {
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
     _lastAutoSignature = '';
-    _streamLoadEpoch++;
+    final epoch = ++_streamLoadEpoch;
     if (isSoftwareFallback) {
-      _swFallbackTriedEpoch = _streamLoadEpoch;
+      _swFallbackTriedEpoch = epoch;
     }
     final wasGuideOpen = state.isGuideOpen;
 
@@ -1644,6 +1644,11 @@ class KromaController extends Notifier<KromaAppState> {
         (item.contentType == MediaContentType.series && item.seriesName != null
             ? await _repo.getEpisodesForSeries(item.seriesName!)
             : const <VodItem>[]);
+
+    if (_streamLoadEpoch != epoch) return;
+    // Stop the previous media before exposing the new stream's loading surface.
+    await player.stop();
+    if (_streamLoadEpoch != epoch) return;
 
     state = state.copyWith(
       clearPlayingChannel: true,
@@ -1679,16 +1684,19 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _applySilentAutoQuality();
+    if (_streamLoadEpoch != epoch) return;
 
     if (PlatformCapabilities.isAndroid) {
       try {
         await videoController.platform.future
             .timeout(const Duration(seconds: 4));
       } catch (_) {}
+      if (_streamLoadEpoch != epoch) return;
       if (wasGuideOpen && !state.isGuideOpen) {
         await Future<void>.delayed(const Duration(milliseconds: 60));
       }
     }
+    if (_streamLoadEpoch != epoch) return;
 
     final httpHeaders = <String, String>{
       'User-Agent': (item.userAgent != null && item.userAgent!.isNotEmpty)
@@ -2306,6 +2314,10 @@ class KromaController extends Notifier<KromaAppState> {
     _pendingResumeVodId = null;
     _pendingResumeSec = 0;
     final wasGuideOpen = state.isGuideOpen;
+
+    // Stop the previous media before exposing the new channel's loading surface.
+    await player.stop();
+    if (_streamLoadEpoch != epoch) return;
 
     final prog =
         selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);

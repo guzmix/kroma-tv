@@ -609,109 +609,121 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
       itemBuilder: (context, index) {
         final pl = playlists[index];
         final isActive = pl.id != null && activeId == pl.id;
-        return TvFocusable(
-          onTap: _isBusy || pl.id == null
-              ? null
-              : () async {
-                  await ref
-                      .read(kromaControllerProvider.notifier)
-                      .selectPlaylist(pl.id);
-                  if (context.mounted && !widget.isFirstRun) {
-                    Navigator.of(context).pop(true);
-                  }
-                },
-          builder: (context, highlighted, focused) => Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: focused
-                  ? AppColors.surfaceLift
-                  : (highlighted
-                      ? AppColors.ink.withValues(alpha: 0.04)
-                      : Colors.transparent),
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(
-                color: focused ? AppColors.focusRing : Colors.transparent,
-                width: 1.5,
-              ),
-            ),
-            child: Row(
-              children: [
-                Icon(
-                  isActive
-                      ? Icons.check_rounded
-                      : (pl.type == PlaylistType.xtream
-                          ? Icons.dns_outlined
-                          : pl.type == PlaylistType.m3uFile
-                              ? Icons.description_outlined
-                              : Icons.link_rounded),
-                  color: isActive ? AppColors.signalAmber : AppColors.inkMuted,
-                  size: 18,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        return Row(
+          children: [
+            Expanded(
+              child: TvFocusable(
+                onTap: _isBusy || pl.id == null
+                    ? null
+                    : () async {
+                        await ref
+                            .read(kromaControllerProvider.notifier)
+                            .selectPlaylist(pl.id);
+                        if (context.mounted && !widget.isFirstRun) {
+                          Navigator.of(context).pop(true);
+                        }
+                      },
+                builder: (context, highlighted, focused) => Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: focused
+                        ? AppColors.surfaceLift
+                        : (highlighted
+                            ? AppColors.ink.withValues(alpha: 0.04)
+                            : Colors.transparent),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: focused ? AppColors.focusRing : Colors.transparent,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Row(
                     children: [
-                      Text(
-                        pl.name,
-                        style: TextStyle(
-                          fontWeight:
-                              isActive ? FontWeight.w600 : FontWeight.w500,
-                          color: AppColors.ink,
-                        ),
+                      Icon(
+                        isActive
+                            ? Icons.check_rounded
+                            : (pl.type == PlaylistType.xtream
+                                ? Icons.dns_outlined
+                                : pl.type == PlaylistType.m3uFile
+                                    ? Icons.description_outlined
+                                    : Icons.link_rounded),
+                        color: isActive
+                            ? AppColors.signalAmber
+                            : AppColors.inkMuted,
+                        size: 18,
                       ),
-                      Text(
-                        pl.urlOrPath,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: AppColors.inkMuted,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              pl.name,
+                              style: TextStyle(
+                                fontWeight: isActive
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                            Text(
+                              pl.urlOrPath,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.inkMuted,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Actualizar lista y EPG',
-                  icon: const Icon(Icons.refresh_rounded, size: 19),
-                  color: AppColors.inkSecondary,
-                  onPressed: _isBusy
-                      ? null
-                      : () => _runImport(() async {
-                            return ref
-                                .read(iptvRepositoryProvider)
-                                .addAndSyncPlaylist(
-                                  pl,
-                                  onProgress: (p) {
-                                    if (mounted) {
-                                      setState(() => _progressText = p.message);
-                                    }
-                                  },
-                                );
-                          }),
-                ),
-                IconButton(
-                  tooltip: 'Eliminar lista',
-                  icon: const Icon(
-                    Icons.delete_outline_rounded,
-                    color: AppColors.onAirRed,
-                    size: 19,
-                  ),
-                  onPressed: _isBusy || pl.id == null
-                      ? null
-                      : () async {
-                          await ref
-                              .read(iptvRepositoryProvider)
-                              .deletePlaylist(pl.id!);
-                          await ref
-                              .read(kromaControllerProvider.notifier)
-                              .reloadLibrary(autoSelectFirstGroup: true);
-                        },
-                ),
-              ],
+              ),
             ),
-          ),
+            IconButton(
+              tooltip: 'Actualizar lista y EPG',
+              icon: const Icon(Icons.refresh_rounded, size: 19),
+              color: AppColors.inkSecondary,
+              onPressed: _isBusy
+                  ? null
+                  : () => _runImport(() async {
+                        return ref
+                            .read(iptvRepositoryProvider)
+                            .addAndSyncPlaylist(
+                              pl,
+                              onProgress: (p) {
+                                if (mounted) {
+                                  setState(() => _progressText = p.message);
+                                }
+                              },
+                            );
+                      }),
+            ),
+            IconButton(
+              tooltip: 'Eliminar lista',
+              icon: const Icon(
+                Icons.delete_outline_rounded,
+                color: AppColors.onAirRed,
+                size: 19,
+              ),
+              onPressed: _isBusy || pl.id == null
+                  ? null
+                  : () async {
+                      await ref
+                          .read(iptvRepositoryProvider)
+                          .deletePlaylist(pl.id!);
+                      await ref
+                          .read(kromaControllerProvider.notifier)
+                          .reloadLibrary(autoSelectFirstGroup: true);
+                    },
+            ),
+          ],
         );
       },
     );

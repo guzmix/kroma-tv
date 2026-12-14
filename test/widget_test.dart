@@ -187,6 +187,49 @@ http://provider.test/series/u/p/9002.mkv
       expect(reason.contains('SD'), isTrue);
     });
 
+    test('keeps native chroma upscaling for non-4:2:0 pixel formats', () {
+      const metrics = StreamMetrics(
+        width: 1920,
+        height: 1080,
+        fps: 25,
+        pixelFormat: 'yuv444p',
+      );
+      final (resolved, reason) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+        tierOverride: HardwareGpuTier.desktopHigh,
+      );
+
+      expect(resolved.chromaUpscaler, ChromaUpscaler.native);
+      expect(reason.contains('no identificado como 4:2:0'), isTrue);
+    });
+
+    test('waits for pixel-format metadata before enabling CfL', () {
+      final (resolved, _) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        const StreamMetrics(),
+        tierOverride: HardwareGpuTier.desktopHigh,
+      );
+
+      expect(resolved.chromaUpscaler, ChromaUpscaler.native);
+    });
+
+    test('keeps CfL chroma upscaling for 4:2:0 pixel formats', () {
+      const metrics = StreamMetrics(
+        width: 1920,
+        height: 1080,
+        fps: 25,
+        pixelFormat: 'yuv420p',
+      );
+      final (resolved, _) = engine.resolveAdaptiveProfile(
+        const VideoQualityProfile(preset: VideoQualityPreset.auto),
+        metrics,
+        tierOverride: HardwareGpuTier.desktopHigh,
+      );
+
+      expect(resolved.chromaUpscaler, ChromaUpscaler.cflFull);
+    });
+
     test('skips 2x luma upscale and activates HDR tone-mapping for 4K HDR', () {
       const metrics = StreamMetrics(
         width: 3840,

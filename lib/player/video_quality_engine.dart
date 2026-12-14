@@ -105,26 +105,39 @@ class VideoQualityEngine {
     final tier = tierOverride ?? PlatformCapabilities.defaultGpuTier;
 
     if (requested.preset == VideoQualityPreset.original) {
-      return (requested, 'Salida directa sin shaders ni filtros');
+      return _safeChromaProfile(
+        requested,
+        'Salida directa sin shaders ni filtros',
+        metrics,
+      );
     }
 
     if (tier == HardwareGpuTier.tvLite &&
         requested.preset == VideoQualityPreset.auto) {
-      return (
+      return _safeChromaProfile(
         _clampForHardwareTier(requested, tier),
         'Hardware directo Fire TV / Android (zero-copy 50/60fps)',
+        metrics,
       );
     }
 
     if (requested.preset != VideoQualityPreset.auto) {
       final adjusted = _clampForHardwareTier(requested, tier);
-      return (adjusted, 'Preset manual: ${requested.preset.label}');
+      return _safeChromaProfile(
+        adjusted,
+        'Preset manual: ${requested.preset.label}',
+        metrics,
+      );
     }
 
     // ---- AUTO INTELLIGENT STREAM-AWARE ENGINE ----
     if (!metrics.hasVideo) {
       final base = _clampForHardwareTier(requested, tier);
-      return (base, 'Auto listo — esperando metadatos del canal...');
+      return _safeChromaProfile(
+        base,
+        'Auto listo — esperando metadatos del canal...',
+        metrics,
+      );
     }
 
     // 1. Native 4K UHD stream: skip 2x luma neural upscale, focus on chroma, downscaler & HDR
@@ -151,7 +164,7 @@ class VideoQualityEngine {
       final reason = metrics.isHdr
           ? 'Auto 4K HDR → CfL Chroma + SSimDownscaler + HDR BT.2446a'
           : 'Auto 4K UHD → CfL Chroma + SSimDownscaler + CAS sutil';
-      return (_clampForHardwareTier(p, tier), reason);
+      return _safeChromaProfile(_clampForHardwareTier(p, tier), reason, metrics);
     }
 
     // 2. Heavily compressed SD (480p/576p) stream: strong pre-upscale cleanup BEFORE neural upscale
@@ -172,9 +185,10 @@ class VideoQualityEngine {
             metrics.isInterlaced ? DeinterlaceMode.force : DeinterlaceMode.auto,
         antiJudderInterpolation: tier == HardwareGpuTier.desktopHigh,
       );
-      return (
+      return _safeChromaProfile(
         _clampForHardwareTier(p, tier),
         'Auto SD (${metrics.resolutionBadge}) → Limpieza fuerte + FSRCNNX + CfL + Deband',
+        metrics,
       );
     }
 
@@ -196,9 +210,10 @@ class VideoQualityEngine {
         antiJudderInterpolation: tier == HardwareGpuTier.desktopHigh,
         vibrance: 0.18,
       );
-      return (
+      return _safeChromaProfile(
         _clampForHardwareTier(p, tier),
         'Auto Deportes/50fps (${metrics.resolutionBadge}) → Desentrelazado 50p + FSRCNNX-8 + Anti-Judder',
+        metrics,
       );
     }
 
@@ -221,9 +236,25 @@ class VideoQualityEngine {
       deinterlaceMode: DeinterlaceMode.auto,
       antiJudderInterpolation: tier == HardwareGpuTier.desktopHigh,
     );
-    return (
+    return _safeChromaProfile(
       _clampForHardwareTier(p, tier),
       'Auto ${metrics.resolutionBadge} → ${p.lumaUpscaler == LumaUpscaler.fsrcnnx16 ? "FSRCNNX-16" : "FSRCNNX-8"} + CfL + SSim + CAS',
+      metrics,
+    );
+  }
+
+  (VideoQualityProfile, String) _safeChromaProfile(
+    VideoQualityProfile profile,
+    String reason,
+    StreamMetrics metrics,
+  ) {
+    if (profile.chromaUpscaler == ChromaUpscaler.native ||
+        metrics.supports420ChromaUpscaling) {
+      return (profile, reason);
+    }
+    return (
+      profile.copyWith(chromaUpscaler: ChromaUpscaler.native),
+      '$reason — CfL desactivado: formato no identificado como 4:2:0',
     );
   }
 

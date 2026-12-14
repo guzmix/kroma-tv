@@ -57,6 +57,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
   final FocusNode _videoSurfaceNode = FocusNode(debugLabel: 'VideoSurface');
   final FocusNode _osdBarNode = FocusNode(debugLabel: 'OsdControlsBar');
+  final FocusNode _osdTitleNode = FocusNode(debugLabel: 'OsdTitle');
+  final FocusNode _osdFirstControlNode =
+      FocusNode(debugLabel: 'OsdFirstControl');
   final FocusNode _osdPlayButtonNode = FocusNode(debugLabel: 'OsdPlayButton');
   DateTime? _lastBackPressAt;
 
@@ -144,6 +147,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _vodBodyNode.dispose();
     _videoSurfaceNode.dispose();
     _osdBarNode.dispose();
+    _osdTitleNode.dispose();
+    _osdFirstControlNode.dispose();
     _osdPlayButtonNode.dispose();
     super.dispose();
   }
@@ -876,6 +881,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (key == LogicalKeyboardKey.arrowDown) {
       return KeyEventResult.handled;
     }
+    final primaryFocus = FocusManager.instance.primaryFocus;
+    if (key == LogicalKeyboardKey.arrowLeft &&
+        primaryFocus == _osdFirstControlNode) {
+      _osdTitleNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowRight &&
+        primaryFocus == _osdTitleNode) {
+      _osdFirstControlNode.requestFocus();
+      return KeyEventResult.handled;
+    }
     if (_isPlayPauseKey(key) && !isRepeat && key != LogicalKeyboardKey.space) {
       ref.read(kromaControllerProvider.notifier).togglePlayPause();
       return KeyEventResult.handled;
@@ -900,6 +916,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final key = event.logicalKey;
     final isRepeat = event is KeyRepeatEvent;
+
+    if (_osdVisible &&
+        !_osdBarNode.hasFocus &&
+        (key == LogicalKeyboardKey.arrowDown ||
+            key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight ||
+            key == LogicalKeyboardKey.arrowUp)) {
+      if (!isRepeat) _openAndFocusOsd();
+      return KeyEventResult.handled;
+    }
 
     if (key == LogicalKeyboardKey.equal ||
         key == LogicalKeyboardKey.numpadAdd) {
@@ -995,6 +1021,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    ref.listen(kromaControllerProvider, (previous, next) {
+      final enteredVideoMode = next.hasActivePlayback &&
+          !next.isGuideOpen &&
+          (previous == null ||
+              !previous.hasActivePlayback ||
+              previous.isGuideOpen);
+      if (enteredVideoMode) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+          _openAndFocusOsd();
+        });
+      }
+    });
 
     return PopScope(
       canPop: false,
@@ -1124,40 +1163,45 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     ),
                   ),
                   if (state.isBuffering && state.hasActivePlayback)
-                    Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 11,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.canvas.withValues(alpha: 0.84),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: AppColors.ink,
+                    ...[
+                      const Positioned.fill(
+                        child: ColoredBox(color: Colors.black),
+                      ),
+                      Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 11,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.canvas.withValues(alpha: 0.84),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.ink,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 12),
-                            Text(
-                              'Cargando ${state.playingVod?.cleanTitle ?? state.playingChannel?.name ?? ""}...',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w500,
-                                color: AppColors.ink,
+                              const SizedBox(width: 12),
+                              Text(
+                                'Cargando ${state.playingVod?.cleanTitle ?? state.playingChannel?.name ?? ""}...',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.ink,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   if (state.errorMessage != null)
                     Positioned(
                       top: 24,
@@ -1235,6 +1279,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       onToggleOsFullscreen: _toggleOsFullscreen,
                       onTitleTap: _handleOsdTitleTap,
                       osdBarFocusNode: _osdBarNode,
+                      titleFocusNode: _osdTitleNode,
+                      firstControlFocusNode: _osdFirstControlNode,
                       playButtonFocusNode: _osdPlayButtonNode,
                       onOsdKeyEvent: _handleOsdKeyEvent,
                     ),

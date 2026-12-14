@@ -85,15 +85,16 @@ class _TvFocusableState extends State<TvFocusable> {
       focusNode: widget.focusNode,
       autofocus: widget.autofocus,
       onFocusChange: _handleFocusChange,
-      onKeyEvent: (_, event) {
+      onKeyEvent: (node, event) {
         final key = event.logicalKey;
-        if (widget.onLongPress != null &&
+        if (node.hasPrimaryFocus &&
+            widget.onLongPress != null &&
             event is KeyDownEvent &&
             _isContextKey(key)) {
           widget.onLongPress!();
           return KeyEventResult.handled;
         }
-        if (isSelectKey(key)) {
+        if (node.hasPrimaryFocus && isSelectKey(key)) {
           if (widget.onLongPress == null) {
             if (event is KeyDownEvent) {
               widget.onTap?.call();

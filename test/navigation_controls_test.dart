@@ -19,6 +19,99 @@ import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('list controls can be reached with arrows and activated', (
+    tester,
+  ) async {
+    final titleFocusNode = FocusNode();
+    final refreshFocusNode = FocusNode();
+    final deleteFocusNode = FocusNode();
+    var parentActivated = false;
+    var childActivated = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: Row(
+            children: [
+              TvFocusable(
+                focusNode: titleFocusNode,
+                autofocus: true,
+                onTap: () => parentActivated = true,
+                builder: (_, _, _) => const SizedBox(
+                  width: 200,
+                  height: 60,
+                  child: Text('Lista'),
+                ),
+              ),
+              IconButton(
+                focusNode: refreshFocusNode,
+                onPressed: () => childActivated = true,
+                icon: const Icon(Icons.refresh),
+              ),
+              IconButton(
+                focusNode: deleteFocusNode,
+                onPressed: () {},
+                icon: const Icon(Icons.delete),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(refreshFocusNode.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(deleteFocusNode.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(childActivated, isTrue);
+    expect(parentActivated, isFalse);
+    titleFocusNode.dispose();
+    refreshFocusNode.dispose();
+    deleteFocusNode.dispose();
+  });
+
+  testWidgets('TvFocusable does not intercept a nested child control', (
+    tester,
+  ) async {
+    final childFocusNode = FocusNode();
+    var parentActivated = false;
+    var childActivated = false;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: TvFocusable(
+            onTap: () => parentActivated = true,
+            builder: (_, _, _) => IconButton(
+              focusNode: childFocusNode,
+              onPressed: () => childActivated = true,
+              icon: const Icon(Icons.refresh),
+            ),
+          ),
+        ),
+      ),
+    );
+    childFocusNode.requestFocus();
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(childActivated, isTrue);
+    expect(parentActivated, isFalse);
+    childFocusNode.dispose();
+  });
+
   testWidgets('TvTextField lets arrows pass freely without trapping focus', (
     tester,
   ) async {

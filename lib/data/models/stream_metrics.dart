@@ -33,6 +33,13 @@ class StreamMetrics {
 
   bool get hasVideo => width > 0 && height > 0;
 
+  bool get supports420ChromaUpscaling {
+    final format = pixelFormat.toLowerCase();
+    return format.contains('420') ||
+        const {'nv12', 'nv21', 'p010', 'p010le', 'p016', 'p016le'}
+            .contains(format);
+  }
+
   String get resolutionBadge {
     if (!hasVideo) return '';
     if (height >= 2000 || width >= 3500) return '4K UHD';
