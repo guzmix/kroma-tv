@@ -152,6 +152,9 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
     if (widget.itemCount == 0) return const SizedBox.shrink();
     final isAndroid = PlatformCapabilities.isAndroid;
 
+    final hasSeeAll = widget.onSeeAll != null;
+    final totalItems = widget.itemCount + (hasSeeAll ? 1 : 0);
+
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -271,10 +274,18 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                       horizontal: isAndroid ? 22 : 28,
                       vertical: 8,
                     ),
-                    itemCount: widget.itemCount,
+                    itemCount: totalItems,
                     separatorBuilder: (_, _) =>
                         SizedBox(width: isAndroid ? 11 : 12),
-                    itemBuilder: widget.itemBuilder,
+                    itemBuilder: (context, index) {
+                      if (hasSeeAll && index == widget.itemCount) {
+                        return _SeeAllEndCard(
+                          shelfTitle: widget.title,
+                          onTap: widget.onSeeAll!,
+                        );
+                      }
+                      return widget.itemBuilder(context, index);
+                    },
                   ),
                   if (!isAndroid && _hovered && _canScrollLeft)
                     Positioned(
@@ -316,6 +327,96 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
               onExit: (_) => setState(() => _hovered = false),
               child: content,
             ),
+    );
+  }
+}
+
+class _SeeAllEndCard extends StatelessWidget {
+  final String shelfTitle;
+  final VoidCallback onTap;
+
+  const _SeeAllEndCard({
+    required this.shelfTitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 132,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: TvFocusable(
+              onTap: onTap,
+              builder: (context, highlighted, focused) => AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: focused
+                      ? AppColors.surfaceLift
+                      : (highlighted
+                          ? AppColors.surfaceElevated
+                          : AppColors.surface),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: highlighted
+                        ? Colors.white
+                        : AppColors.hairlineStrong,
+                    width: highlighted ? 2.2 : 1.0,
+                  ),
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: highlighted
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.08),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.arrow_forward_rounded,
+                        size: 22,
+                        color: highlighted ? Colors.black : AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Ver todo',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: highlighted ? Colors.white : AppColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    const Text(
+                      'Explorar más',
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: AppColors.inkMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Matches poster card footer height so card aligns cleanly with posters
+          const SizedBox(height: 54),
+        ],
+      ),
     );
   }
 }

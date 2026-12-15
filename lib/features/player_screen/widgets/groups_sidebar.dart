@@ -105,9 +105,9 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
     );
 
     return Container(
-      width: MediaQuery.sizeOf(context).width < 1100 ? 200 : 236,
+      width: MediaQuery.sizeOf(context).width < 1100 ? 210 : 254,
       decoration: BoxDecoration(
-        color: AppColors.surface,
+        color: const Color(0xFF12141A),
         border: Border(
           right: BorderSide(
             color: zoneFocused ? AppColors.hairlineStrong : AppColors.hairline,
@@ -148,49 +148,52 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             ),
           ),
 
-          // Pinned Favorites & Recents
-          if (favGroup != null)
+          // Quick-access 2-column cards for Favorites & Recents
+          if (favGroup != null || recentsGroup != null)
             ExcludeFocus(
-              child: _SidebarRow(
-                icon: Icons.star_rounded,
-                iconColor: AppColors.signalAmber,
-                title: 'Favoritos',
-                count: favGroup.channelCount,
-                isSelected: state.selectedGroupKey == AppConstants.groupFavorites,
-                hasKeyboardFocus: zoneFocused &&
-                    state.selectedGroupKey == AppConstants.groupFavorites,
-                onTap: () => ctrl.selectGroup(AppConstants.groupFavorites),
-              ),
-            ),
-
-          if (recentsGroup != null)
-            ExcludeFocus(
-              child: _SidebarRow(
-                icon: Icons.history_rounded,
-                iconColor: AppColors.inkSecondary,
-                title: 'Recientes',
-                count: recentsGroup.channelCount,
-                isSelected: state.selectedGroupKey == AppConstants.groupRecents,
-                hasKeyboardFocus: zoneFocused &&
-                    state.selectedGroupKey == AppConstants.groupRecents,
-                onTap: () => ctrl.selectGroup(AppConstants.groupRecents),
-                trailingAction: recentsGroup.channelCount > 0
-                    ? IconButton(
-                        tooltip: 'Vaciar recientes',
-                        icon: const Icon(
-                          Icons.delete_outline_rounded,
-                          size: 14,
-                          color: AppColors.inkMuted,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 6),
+                child: Row(
+                  children: [
+                    if (favGroup != null)
+                      Expanded(
+                        child: _QuickAccessTile(
+                          icon: Icons.star_rounded,
+                          accent: AppColors.signalAmber,
+                          title: 'Favoritos',
+                          count: favGroup.channelCount,
+                          isSelected: state.selectedGroupKey ==
+                              AppConstants.groupFavorites,
+                          hasKeyboardFocus: zoneFocused &&
+                              state.selectedGroupKey ==
+                                  AppConstants.groupFavorites,
+                          onTap: () =>
+                              ctrl.selectGroup(AppConstants.groupFavorites),
                         ),
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 24,
-                          minHeight: 24,
+                      ),
+                    if (favGroup != null && recentsGroup != null)
+                      const SizedBox(width: 8),
+                    if (recentsGroup != null)
+                      Expanded(
+                        child: _QuickAccessTile(
+                          icon: Icons.history_rounded,
+                          accent: const Color(0xFF60A5FA),
+                          title: 'Recientes',
+                          count: recentsGroup.channelCount,
+                          isSelected: state.selectedGroupKey ==
+                              AppConstants.groupRecents,
+                          hasKeyboardFocus: zoneFocused &&
+                              state.selectedGroupKey ==
+                                  AppConstants.groupRecents,
+                          onTap: () =>
+                              ctrl.selectGroup(AppConstants.groupRecents),
+                          onClear: recentsGroup.channelCount > 0
+                              ? ctrl.clearRecents
+                              : null,
                         ),
-                        onPressed: ctrl.clearRecents,
-                      )
-                    : null,
+                      ),
+                  ],
+                ),
               ),
             ),
 
@@ -253,30 +256,93 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             ),
 
           const Padding(
-            padding: EdgeInsets.fromLTRB(16, 4, 16, 2),
+            padding: EdgeInsets.fromLTRB(16, 4, 16, 4),
             child: Divider(height: 1, color: AppColors.hairline),
+          ),
+
+          // Quiet section label with visible category count
+          ExcludeFocus(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+              child: Row(
+                children: [
+                  const Text(
+                    'CATEGORÍAS',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.9,
+                      color: AppColors.inkMuted,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${filteredGroups.length}',
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      color: AppColors.inkMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
 
           // Scrollable Real Categories
           Expanded(
             child: ExcludeFocus(
-              child: ListView.builder(
-                controller: _scrollCtrl,
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                itemCount: filteredGroups.length,
-                itemExtent: _itemHeight,
-                itemBuilder: (context, index) {
-                  final g = filteredGroups[index];
-                  final isSel = state.selectedGroupKey == g.key;
-                  return _CategoryItem(
-                    group: g,
-                    isSelected: isSel,
-                    hasKeyboardFocus: zoneFocused && isSel,
-                    onTap: () => ctrl.selectGroup(g.key),
-                    onToggleHidden: () => ctrl.toggleGroupHidden(g.key),
-                  );
-                },
-              ),
+              child: filteredGroups.isEmpty && _catQuery.isNotEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.search_off_rounded,
+                              size: 22,
+                              color: AppColors.inkMuted,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              'Sin categorías para "$_catQuery"',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.inkSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            TextButton(
+                              onPressed: () {
+                                _catSearchCtrl.clear();
+                                setState(() => _catQuery = '');
+                              },
+                              child: const Text('Limpiar filtro'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      itemCount: filteredGroups.length,
+                      itemExtent: _itemHeight,
+                      itemBuilder: (context, index) {
+                        final g = filteredGroups[index];
+                        final isSel = state.selectedGroupKey == g.key;
+                        return _CategoryItem(
+                          group: g,
+                          isSelected: isSel,
+                          hasKeyboardFocus: zoneFocused && isSel,
+                          onTap: () => ctrl.selectGroup(g.key),
+                          onToggleHidden: () => ctrl.toggleGroupHidden(g.key),
+                        );
+                      },
+                    ),
             ),
           ),
         ],
@@ -325,30 +391,41 @@ class _SidebarRowState extends State<_SidebarRow> {
       child: InkWell(
         canRequestFocus: false,
         onTap: widget.onTap,
-        child: Container(
-          height: 38,
-          padding: const EdgeInsets.only(left: 14, right: 14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          height: 36,
+          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+          padding: const EdgeInsets.only(left: 10, right: 10),
           decoration: BoxDecoration(
             color: kb
                 ? AppColors.surfaceLift
                 : (active
-                    ? AppColors.ink.withValues(alpha: 0.06)
+                    ? AppColors.ink.withValues(alpha: 0.09)
                     : (_hovered
-                        ? AppColors.ink.withValues(alpha: 0.035)
+                        ? AppColors.ink.withValues(alpha: 0.05)
                         : Colors.transparent)),
-            border: Border(
-              left: BorderSide(
-                color: kb
-                    ? AppColors.focusRing
-                    : (active
-                        ? AppColors.inkSecondary.withValues(alpha: 0.6)
-                        : Colors.transparent),
-                width: kb ? 3.0 : 2.0,
-              ),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: kb
+                  ? AppColors.focusRing
+                  : (active
+                      ? AppColors.hairlineStrong
+                      : Colors.transparent),
+              width: kb ? 1.5 : 1.0,
             ),
           ),
           child: Row(
             children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 110),
+                width: 3,
+                height: (kb || active) ? 16 : 0,
+                margin: const EdgeInsets.only(right: 8),
+                decoration: BoxDecoration(
+                  color: kb ? AppColors.focusRing : AppColors.signalAmber,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
               if (widget.icon != null) ...[
                 Icon(widget.icon, size: 15, color: widget.iconColor),
                 const SizedBox(width: 9),
@@ -430,29 +507,40 @@ class _CategoryItemState extends State<_CategoryItem> {
       child: InkWell(
         canRequestFocus: false,
         onTap: widget.onTap,
-        child: Container(
-          padding: const EdgeInsets.only(left: 14, right: 14),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 1.5),
+          padding: const EdgeInsets.only(left: 10, right: 8),
           decoration: BoxDecoration(
             color: kb
                 ? AppColors.surfaceLift
                 : (active
-                    ? AppColors.ink.withValues(alpha: 0.06)
+                    ? AppColors.ink.withValues(alpha: 0.09)
                     : (_hovered
-                        ? AppColors.ink.withValues(alpha: 0.035)
+                        ? AppColors.ink.withValues(alpha: 0.05)
                         : Colors.transparent)),
-            border: Border(
-              left: BorderSide(
-                color: kb
-                    ? AppColors.focusRing
-                    : (active
-                        ? AppColors.inkSecondary.withValues(alpha: 0.6)
-                        : Colors.transparent),
-                width: kb ? 3.0 : 2.0,
-              ),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: kb
+                  ? AppColors.focusRing
+                  : (active
+                      ? AppColors.hairlineStrong
+                      : Colors.transparent),
+              width: kb ? 1.5 : 1.0,
             ),
           ),
           child: Row(
             children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 110),
+                width: 3,
+                height: (kb || active) ? 16 : 0,
+                margin: const EdgeInsets.only(right: 8),
+                decoration: BoxDecoration(
+                  color: kb ? AppColors.focusRing : AppColors.signalAmber,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
               Expanded(
                 child: Text(
                   widget.group.title,
@@ -474,26 +562,41 @@ class _CategoryItemState extends State<_CategoryItem> {
                 ),
               ),
               if (_hovered)
-                GestureDetector(
-                  onTap: widget.onToggleHidden,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Icon(
-                      widget.group.isHidden
-                          ? Icons.visibility_rounded
-                          : Icons.visibility_off_outlined,
-                      size: 14,
-                      color: AppColors.inkMuted,
+                Tooltip(
+                  message: widget.group.isHidden
+                      ? 'Mostrar categoría'
+                      : 'Ocultar categoría',
+                  child: GestureDetector(
+                    onTap: widget.onToggleHidden,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Icon(
+                        widget.group.isHidden
+                            ? Icons.visibility_rounded
+                            : Icons.visibility_off_outlined,
+                        size: 14,
+                        color: AppColors.inkSecondary,
+                      ),
                     ),
                   ),
                 ),
-              Text(
-                '${widget.group.channelCount}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: kb ? FontWeight.w600 : FontWeight.w400,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: kb ? AppColors.ink : AppColors.inkMuted,
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: active
+                      ? AppColors.ink.withValues(alpha: 0.12)
+                      : AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${widget.group.channelCount}',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight:
+                        (kb || active) ? FontWeight.w600 : FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: (active || kb) ? AppColors.ink : AppColors.inkMuted,
+                  ),
                 ),
               ),
               if (kb) ...[
@@ -504,6 +607,124 @@ class _CategoryItemState extends State<_CategoryItem> {
                   color: AppColors.ink,
                 ),
               ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickAccessTile extends StatefulWidget {
+  final IconData icon;
+  final Color accent;
+  final String title;
+  final int count;
+  final bool isSelected;
+  final bool hasKeyboardFocus;
+  final VoidCallback onTap;
+  final VoidCallback? onClear;
+
+  const _QuickAccessTile({
+    required this.icon,
+    required this.accent,
+    required this.title,
+    required this.count,
+    required this.isSelected,
+    required this.hasKeyboardFocus,
+    required this.onTap,
+    this.onClear,
+  });
+
+  @override
+  State<_QuickAccessTile> createState() => _QuickAccessTileState();
+}
+
+class _QuickAccessTileState extends State<_QuickAccessTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.isSelected;
+    final kb = widget.hasKeyboardFocus;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          decoration: BoxDecoration(
+            color: kb
+                ? AppColors.surfaceLift
+                : (active
+                    ? AppColors.ink.withValues(alpha: 0.10)
+                    : (_hovered
+                        ? AppColors.surfaceLift
+                        : AppColors.surfaceElevated)),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: kb
+                  ? AppColors.focusRing
+                  : (active
+                      ? widget.accent.withValues(alpha: 0.42)
+                      : AppColors.hairline),
+              width: kb ? 1.6 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(4.5),
+                    decoration: BoxDecoration(
+                      color: widget.accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Icon(widget.icon, size: 13.5, color: widget.accent),
+                  ),
+                  const Spacer(),
+                  if (_hovered && widget.onClear != null)
+                    Tooltip(
+                      message: 'Vaciar recientes',
+                      child: GestureDetector(
+                        onTap: widget.onClear,
+                        child: const Icon(
+                          Icons.delete_outline_rounded,
+                          size: 14,
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    )
+                  else
+                    Text(
+                      '${widget.count}',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: active ? widget.accent : AppColors.ink,
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: active || kb ? AppColors.ink : AppColors.inkSecondary,
+                ),
+              ),
             ],
           ),
         ),
