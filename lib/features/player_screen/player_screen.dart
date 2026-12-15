@@ -785,6 +785,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     final state = ref.read(kromaControllerProvider);
     final key = event.logicalKey;
+    final primaryFocus = FocusManager.instance.primaryFocus;
+
+    if (primaryFocus == _liveTabNode ||
+        primaryFocus == _moviesTabNode ||
+        primaryFocus == _seriesTabNode) {
+      if (key == LogicalKeyboardKey.arrowLeft) {
+        if (primaryFocus == _moviesTabNode) {
+          _liveTabNode.requestFocus();
+        } else if (primaryFocus == _seriesTabNode) {
+          _moviesTabNode.requestFocus();
+        }
+        return KeyEventResult.handled;
+      }
+      if (key == LogicalKeyboardKey.arrowRight) {
+        if (primaryFocus == _liveTabNode) {
+          _moviesTabNode.requestFocus();
+        } else if (primaryFocus == _moviesTabNode) {
+          _seriesTabNode.requestFocus();
+        }
+        return KeyEventResult.handled;
+      }
+    }
 
     if (key == LogicalKeyboardKey.arrowDown && state.isGuideOpen) {
       if (state.activeSection == AppSection.live) {
@@ -799,6 +821,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  bool _handlePlaybackDirectionalKey(
+    LogicalKeyboardKey key, {
+    required bool isRepeat,
+  }) {
+    final state = ref.read(kromaControllerProvider);
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    if (state.isPlayingVod) {
+      if (key == LogicalKeyboardKey.arrowRight ||
+          key == LogicalKeyboardKey.arrowLeft) {
+        ctrl.seekRelative(
+          Duration(seconds: key == LogicalKeyboardKey.arrowRight ? 10 : -10),
+        );
+        _kickOsdTimer();
+        return true;
+      }
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.arrowUp ||
+        key == LogicalKeyboardKey.arrowDown) {
+      if (!isRepeat) {
+        ctrl.zapRelative(key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+        _kickOsdTimer();
+      }
+      return true;
+    }
+    return false;
   }
 
   /// Handles ALL Live TV 3-column guide keys (Categories | Channels | EPG) directly
@@ -873,6 +925,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final key = event.logicalKey;
     final isRepeat = event is KeyRepeatEvent;
 
+    if (_handlePlaybackDirectionalKey(key, isRepeat: isRepeat)) {
+      return KeyEventResult.handled;
+    }
+
     _kickOsdTimer(duration: const Duration(seconds: 6));
     if (key == LogicalKeyboardKey.arrowUp && !isRepeat) {
       _dismissOsdControls();
@@ -917,6 +973,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final key = event.logicalKey;
     final isRepeat = event is KeyRepeatEvent;
 
+    if (_handlePlaybackDirectionalKey(key, isRepeat: isRepeat)) {
+      return KeyEventResult.handled;
+    }
+
     if (_osdVisible &&
         !_osdBarNode.hasFocus &&
         (key == LogicalKeyboardKey.arrowDown ||
@@ -948,16 +1008,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
         return KeyEventResult.handled;
       }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        ctrl.seekRelative(const Duration(seconds: 10));
-        _kickOsdTimer();
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        ctrl.seekRelative(const Duration(seconds: -10));
-        _kickOsdTimer();
-        return KeyEventResult.handled;
-      }
       if (_isFastForward(key)) {
         ctrl.seekRelative(const Duration(seconds: 30));
         _kickOsdTimer();
@@ -980,14 +1030,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.ignored;
     }
 
-    if (key == LogicalKeyboardKey.arrowUp || _isChannelUp(key)) {
+    if (_isChannelUp(key)) {
       if (!isRepeat) {
         ctrl.zapRelative(-1);
         _kickOsdTimer();
       }
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.arrowDown || _isChannelDown(key)) {
+    if (_isChannelDown(key)) {
       if (!isRepeat) {
         ctrl.zapRelative(1);
         _kickOsdTimer();
