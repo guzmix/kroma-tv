@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
@@ -1237,7 +1238,6 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
       else if (genre != 'Otros')
         genre,
       if (year != null) '$year',
-      if (platform != 'Otros') platform,
     ];
 
     final heroBackdrop = Container(
@@ -1376,25 +1376,53 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                                 ),
                               ),
                               const SizedBox(height: 8),
-                              if (metaPieces.isNotEmpty)
+                              if (metaPieces.isNotEmpty || platform != 'Otros')
                                 Wrap(
                                   spacing: 16,
                                   runSpacing: 4,
-                                  children: metaPieces
-                                      .map(
-                                        (piece) => Text(
-                                          piece,
+                                  crossAxisAlignment:
+                                      WrapCrossAlignment.center,
+                                  children: [
+                                    ...metaPieces.map(
+                                      (piece) => Text(
+                                        piece,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                          color: AppColors.inkSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    if (platform != 'Otros')
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.black.withValues(
+                                            alpha: 0.30,
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            AppRadii.small,
+                                          ),
+                                          border: Border.all(
+                                            color: AppColors.hairlineStrong,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          platform,
                                           style: const TextStyle(
-                                            fontSize: 13,
+                                            fontSize: 11,
                                             fontWeight: FontWeight.w500,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
                                             color: AppColors.inkSecondary,
                                           ),
                                         ),
-                                      )
-                                      .toList(),
+                                      ),
+                                  ],
                                 ),
                               const SizedBox(height: 8),
                               MultiSourceRatingBreakdown(
@@ -1645,14 +1673,14 @@ class _HeroActionButton extends StatelessWidget {
                     : AppColors.ink.withValues(alpha: 0.10)));
         final fg = primary ? AppColors.canvas : AppColors.ink;
 
-        return Container(
+        final button = Container(
           padding: EdgeInsets.symmetric(
             horizontal: primary ? 20 : 16,
             vertical: 10,
           ),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(AppRadii.medium),
             border: Border.all(
               color: focused
                   ? (primary ? AppColors.signalAmber : AppColors.focusRing)
@@ -1680,6 +1708,14 @@ class _HeroActionButton extends StatelessWidget {
             ],
           ),
         );
+        if (primary) return button;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadii.medium),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+            child: button,
+          ),
+        );
       },
     );
   }
@@ -1705,30 +1741,36 @@ class _HeroIconControl extends StatelessWidget {
       child: TvFocusable(
         onTap: onTap,
         ensureVisibleOnFocus: false,
-        builder: (context, highlighted, focused) => Container(
-          width: 38,
-          height: 38,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: focused
-                ? AppColors.surfaceLift
-                : (highlighted
-                    ? AppColors.ink.withValues(alpha: 0.18)
-                    : AppColors.ink.withValues(alpha: 0.09)),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: focused
-                  ? AppColors.focusRing
-                  : AppColors.ink.withValues(alpha: 0.16),
-              width: focused ? 2.0 : 1.0,
+        builder: (context, highlighted, focused) => ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadii.medium),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+            child: Container(
+              width: 38,
+              height: 38,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: focused
+                    ? AppColors.surfaceLift
+                    : (highlighted
+                        ? AppColors.ink.withValues(alpha: 0.18)
+                        : AppColors.ink.withValues(alpha: 0.09)),
+                borderRadius: BorderRadius.circular(AppRadii.medium),
+                border: Border.all(
+                  color: focused
+                      ? AppColors.focusRing
+                      : AppColors.ink.withValues(alpha: 0.16),
+                  width: focused ? 2.0 : 1.0,
+                ),
+              ),
+              child: Icon(
+                icon,
+                size: 20,
+                color: focused
+                    ? AppColors.ink
+                    : (iconColor ?? AppColors.inkSecondary),
+              ),
             ),
-          ),
-          child: Icon(
-            icon,
-            size: 20,
-            color: focused
-                ? AppColors.ink
-                : (iconColor ?? AppColors.inkSecondary),
           ),
         ),
       ),
@@ -1755,42 +1797,50 @@ class _HeroGhostAction extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       ensureVisibleOnFocus: false,
-      builder: (context, highlighted, focused) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-        decoration: BoxDecoration(
-          color: focused
-              ? AppColors.surfaceLift
-              : (highlighted
-                  ? AppColors.canvas.withValues(alpha: 0.65)
-                  : Colors.black.withValues(alpha: 0.28)),
-          borderRadius: BorderRadius.circular(7),
-          border: Border.all(
-            color: focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.8,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 15,
-              color: (focused || highlighted)
-                  ? AppColors.ink
-                  : AppColors.ink.withValues(alpha: 0.85),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-                color: (focused || highlighted)
-                    ? AppColors.ink
-                    : AppColors.ink.withValues(alpha: 0.88),
+      builder: (context, highlighted, focused) => ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadii.small),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            decoration: BoxDecoration(
+              color: focused
+                  ? AppColors.surfaceLift
+                  : (highlighted
+                      ? AppColors.canvas.withValues(alpha: 0.65)
+                      : Colors.black.withValues(alpha: 0.28)),
+              borderRadius: BorderRadius.circular(AppRadii.small),
+              border: Border.all(
+                color: focused
+                    ? AppColors.focusRing
+                    : AppColors.hairlineStrong,
+                width: focused ? 1.8 : 1,
               ),
             ),
-          ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: (focused || highlighted)
+                      ? AppColors.ink
+                      : AppColors.ink.withValues(alpha: 0.85),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: (focused || highlighted)
+                        ? AppColors.ink
+                        : AppColors.ink.withValues(alpha: 0.88),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

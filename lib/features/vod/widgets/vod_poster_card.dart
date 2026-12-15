@@ -480,7 +480,27 @@ class _VodPosterCardState extends State<VodPosterCard> {
                             ),
                           ),
 
-                        // Editorial unboxed rank numeral (Top 25) + unboxed rating
+                        if (hasRank)
+                          const Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 44,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.transparent,
+                                    Color(0xE6000000),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+
+                        // Editorial rank and rating sit on a dedicated darkened poster footer.
                         if (hasRank || score != null || !widget.metadataFetched)
                           Positioned(
                             left: 8,
@@ -588,16 +608,73 @@ class _VodPosterCardState extends State<VodPosterCard> {
                 ),
               ),
               const SizedBox(height: 1.5),
-              Text(
-                _buildSubline(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 10.6,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkMuted,
+              if (widget.year == null &&
+                  (widget.subtitleExtra == null ||
+                      widget.subtitleExtra!.isEmpty) &&
+                  (widget.rankNumber != null ||
+                      widget.topCenterPill == null ||
+                      widget.topCenterPill!.isEmpty))
+                const SizedBox(height: 12)
+              else
+                Row(
+                  children: [
+                    if (widget.year != null)
+                      Text(
+                        '${widget.year}',
+                        style: const TextStyle(
+                          fontSize: 10.6,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    if (widget.subtitleExtra != null &&
+                        widget.subtitleExtra!.isNotEmpty) ...[
+                      if (widget.year != null) const SizedBox(width: 6),
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(AppRadii.small),
+                            border: Border.all(color: AppColors.hairline),
+                          ),
+                          child: Text(
+                            widget.subtitleExtra!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w500,
+                              color: AppColors.inkSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (widget.rankNumber == null &&
+                        widget.topCenterPill != null &&
+                        widget.topCenterPill!.isNotEmpty) ...[
+                      if (widget.year != null ||
+                          (widget.subtitleExtra != null &&
+                              widget.subtitleExtra!.isNotEmpty))
+                        const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          widget.topCenterPill!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 10.6,
+                            color: AppColors.inkMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ),
             ],
           );
 
@@ -613,19 +690,6 @@ class _VodPosterCardState extends State<VodPosterCard> {
     );
   }
 
-  String _buildSubline() {
-    final parts = <String>[];
-    if (widget.year != null) parts.add('${widget.year}');
-    if (widget.subtitleExtra != null && widget.subtitleExtra!.isNotEmpty) {
-      parts.add(widget.subtitleExtra!);
-    }
-    if (widget.rankNumber == null &&
-        widget.topCenterPill != null &&
-        widget.topCenterPill!.isNotEmpty) {
-      parts.add(widget.topCenterPill!);
-    }
-    return parts.isEmpty ? ' ' : parts.join('   ');
-  }
 }
 
 class _PosterFallback extends StatelessWidget {

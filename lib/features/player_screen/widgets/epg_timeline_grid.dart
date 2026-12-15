@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/epg_title_normalizer.dart';
 import '../../../data/db/app_database.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
@@ -639,7 +640,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                   child: Container(
                                     width: 1.5,
                                     color: AppColors.signalAmber
-                                        .withValues(alpha: 0.85),
+                                        .withValues(alpha: 0.30),
                                   ),
                                 ),
                               ],
@@ -719,6 +720,7 @@ class _SynchronizedGuideRow extends StatelessWidget {
           SizedBox(
             width: channelColWidth,
             child: MouseRegion(
+              cursor: SystemMouseCursors.click,
               onEnter: (_) => onHoverChannel(),
               child: GestureDetector(
                 onTap: onTapChannel,
@@ -749,7 +751,7 @@ class _SynchronizedGuideRow extends StatelessWidget {
                     children: [
                       _ChannelThumb(
                         logoUrl: channel.logoUrl,
-                        name: channel.name,
+                        channelNumber: channel.channelNumber,
                       ),
                       const SizedBox(width: 11),
                       Expanded(
@@ -934,6 +936,7 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
                         : AppColors.canvas))));
 
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
@@ -968,7 +971,7 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
                   ],
                   Expanded(
                     child: Text(
-                      widget.program.title,
+                      EpgTitleNormalizer.normalize(widget.program.title),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1005,37 +1008,44 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
 
 class _ChannelThumb extends StatelessWidget {
   final String? logoUrl;
-  final String name;
+  final int channelNumber;
 
-  const _ChannelThumb({required this.logoUrl, required this.name});
+  const _ChannelThumb({
+    required this.logoUrl,
+    required this.channelNumber,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final initials = name.trim().isEmpty
-        ? 'TV'
-        : name.trim().substring(0, name.trim().length >= 2 ? 2 : 1).toUpperCase();
-
-    return SizedBox(
-      width: 34,
-      height: 24,
+    return Container(
+      width: 40,
+      height: 30,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(AppRadii.small),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      alignment: Alignment.center,
       child: (logoUrl != null && logoUrl!.startsWith('http'))
           ? CachedNetworkImage(
               imageUrl: logoUrl!,
               fit: BoxFit.contain,
               memCacheWidth: 80,
-              errorWidget: (_, _, _) => _fallback(initials),
+              errorWidget: (_, _, _) => _fallback(),
             )
-          : _fallback(initials),
+          : _fallback(),
     );
   }
 
-  Widget _fallback(String initials) => Center(
+  Widget _fallback() => Center(
         child: Text(
-          initials,
+          '$channelNumber',
           style: const TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-            color: AppColors.inkMuted,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            fontFeatures: [FontFeature.tabularFigures()],
+            color: AppColors.inkSecondary,
           ),
         ),
       );

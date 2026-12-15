@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
+import 'package:kroma_tv/core/utils/epg_title_normalizer.dart';
 import 'package:kroma_tv/core/utils/platform_capabilities.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/stream_metrics.dart';
@@ -39,6 +40,30 @@ void main() {
       expect(
         ChannelNameNormalizer.extractBadgeFromName('Antena 3 (1080p)'),
         'FHD',
+      );
+    });
+  });
+
+  group('EpgTitleNormalizer', () {
+    test('removes duplicate season and episode suffixes', () {
+      expect(
+        EpgTitleNormalizer.normalize('Serie T2 Ep. 58 E58'),
+        'Serie T2 Ep. 58',
+      );
+      expect(
+        EpgTitleNormalizer.normalize('Serie T6 Ep. 16 T6 E16'),
+        'Serie T6 Ep. 16',
+      );
+    });
+
+    test('keeps distinct episode codes and titles without episode metadata', () {
+      expect(
+        EpgTitleNormalizer.normalize('Serie T2 Ep. 58 E59'),
+        'Serie T2 Ep. 58 E59',
+      );
+      expect(
+        EpgTitleNormalizer.normalize('Informativo especial'),
+        'Informativo especial',
       );
     });
   });

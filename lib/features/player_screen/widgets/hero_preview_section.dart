@@ -5,6 +5,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/channel_name_normalizer.dart';
+import '../../../core/utils/epg_title_normalizer.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
 import '../../../player/iptv_player_controller.dart';
@@ -79,32 +80,14 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                 ? Colors.black
                                 : AppColors.surface,
                             child: state.playingChannel == null
-                                ? const Center(
-                                    child: Padding(
-                                      padding: EdgeInsets.all(20),
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            'Sin reproducción activa',
-                                            style: TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: AppColors.ink,
+                                ? _LivePreviewEmptyState(
+                                    channel: channel,
+                                    onPlay: channel == null
+                                        ? null
+                                        : () => ctrl.playChannel(
+                                              channel,
+                                              keepGuideOpen: true,
                                             ),
-                                          ),
-                                          SizedBox(height: 5),
-                                          Text(
-                                            'Elige un canal en la guía inferior para comenzar.',
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                              fontSize: 12.5,
-                                              color: AppColors.inkMuted,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
                                   )
                                 : Stack(
                                     fit: StackFit.expand,
@@ -177,6 +160,106 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
           );
         },
       ),
+    );
+  }
+}
+
+class _LivePreviewEmptyState extends StatelessWidget {
+  final Channel? channel;
+  final VoidCallback? onPlay;
+
+  const _LivePreviewEmptyState({
+    required this.channel,
+    required this.onPlay,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ch = channel;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: RadialGradient(
+              center: Alignment(0, -0.15),
+              radius: 1.15,
+              colors: [Color(0xFF252832), AppColors.canvas],
+            ),
+          ),
+        ),
+        Center(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 70,
+                  height: 70,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.045),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppColors.hairlineStrong),
+                  ),
+                  child: ch != null &&
+                          ch.logoUrl != null &&
+                          ch.logoUrl!.startsWith('http')
+                      ? CachedNetworkImage(
+                          imageUrl: ch.logoUrl!,
+                          fit: BoxFit.contain,
+                          errorWidget: (_, _, _) => Icon(
+                            Icons.live_tv_rounded,
+                            color: AppColors.ink.withValues(alpha: 0.7),
+                            size: 32,
+                          ),
+                        )
+                      : Icon(
+                          Icons.live_tv_rounded,
+                          color: AppColors.ink.withValues(alpha: 0.7),
+                          size: 32,
+                        ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  ch?.name ?? 'Sin reproducción activa',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  ch == null
+                      ? 'Selecciona un canal en la guía para empezar.'
+                      : 'Canal ${ch.channelNumber} · listo para ver',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: AppColors.inkMuted,
+                  ),
+                ),
+                if (onPlay != null) ...[
+                  const SizedBox(height: 12),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: FilledButton.icon(
+                      onPressed: onPlay,
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: const Text('Ver en directo'),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -308,7 +391,7 @@ class _ProgramSynopsisPanel extends StatelessWidget {
 
           if (program != null) ...[
             Text(
-              program!.title,
+              EpgTitleNormalizer.normalize(program!.title),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
@@ -370,19 +453,43 @@ class _ProgramSynopsisPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 10),
-            Expanded(
-              child: SingleChildScrollView(
+            if (program!.category != null &&
+                program!.category!.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(AppRadii.small),
+                  border: Border.all(color: AppColors.hairline),
+                ),
                 child: Text(
-                  (program!.description != null &&
-                          program!.description!.trim().isNotEmpty)
-                      ? program!.description!.trim()
-                      : 'Sin sinopsis en la guía.',
+                  program!.category!.trim(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 13,
-                    height: 1.48,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
                     color: AppColors.inkSecondary,
                   ),
                 ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Text(
+              (program!.description != null &&
+                      program!.description!.trim().isNotEmpty)
+                  ? program!.description!.trim()
+                  : 'Sin sinopsis en la guía.',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                height: 1.48,
+                color: AppColors.inkSecondary,
               ),
             ),
           ] else ...[

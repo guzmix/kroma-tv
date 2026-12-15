@@ -156,7 +156,12 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(isAndroid ? 22 : 28, 16, isAndroid ? 22 : 28, 2),
+          padding: EdgeInsets.fromLTRB(
+            isAndroid ? 22 : 28,
+            AppSpacing.section,
+            isAndroid ? 22 : 28,
+            2,
+          ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
@@ -732,13 +737,16 @@ class StreamingPlatformCard extends StatefulWidget {
 class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
   @override
   Widget build(BuildContext context) {
-    final bgColors = _platformSurface(widget.platform);
     final isAndroid = PlatformCapabilities.isAndroid;
 
     return RepaintBoundary(
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
+          final bgColors = _platformSurface(
+            widget.platform,
+            highlighted: highlighted || focused,
+          );
           final card = Container(
             width: isAndroid ? 194 : 210,
             decoration: BoxDecoration(
@@ -747,7 +755,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
                 end: Alignment.bottomRight,
                 colors: bgColors,
               ),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(AppRadii.medium),
               border: Border.all(
                 color: focused
                     ? AppColors.focusRing
@@ -759,6 +767,22 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             ),
             child: Stack(
               children: [
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          Colors.white.withValues(
+                            alpha: highlighted ? 0.055 : 0.018,
+                          ),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
                 Center(
                   child: Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -766,15 +790,26 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
                   ),
                 ),
                 Positioned(
-                  right: 12,
-                  bottom: 9,
-                  child: Text(
-                    '${widget.count}',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: AppColors.ink.withValues(alpha: 0.55),
+                  right: 9,
+                  top: 9,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.28),
+                      borderRadius: BorderRadius.circular(AppRadii.small),
+                      border: Border.all(color: AppColors.hairline),
+                    ),
+                    child: Text(
+                      '${widget.count}',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                        color: AppColors.inkSecondary,
+                      ),
                     ),
                   ),
                 ),
@@ -915,22 +950,39 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
     }
   }
 
-  List<Color> _platformSurface(String name) {
+  List<Color> _platformSurface(
+    String name, {
+    required bool highlighted,
+  }) {
+    final intensity = highlighted ? 1.0 : 0.48;
+    Color tint(Color color) => Color.lerp(
+      AppColors.surface,
+      color,
+      intensity * 0.22,
+    )!;
+
     switch (name) {
       case 'Netflix':
-        return const [Color(0xFF1A1214), Color(0xFF131113)];
+        return [tint(const Color(0xFF641B22)), AppColors.surface];
       case 'Prime Video':
-        return const [Color(0xFF121C29), Color(0xFF10151E)];
+        return [tint(const Color(0xFF174E72)), AppColors.surface];
       case 'Disney+':
-        return const [Color(0xFF12182B), Color(0xFF101420)];
+        return [tint(const Color(0xFF253E83)), AppColors.surface];
       case 'HBO Max':
-        return const [Color(0xFF1C1429), Color(0xFF14111D)];
+        return [tint(const Color(0xFF583581)), AppColors.surface];
       case 'Apple TV+':
-        return const [Color(0xFF1E2028), Color(0xFF16181F)];
+        return [tint(const Color(0xFF444959)), AppColors.surface];
       case 'Hulu':
-        return const [Color(0xFF101F1A), Color(0xFF0E1714)];
+        return [tint(const Color(0xFF176B43)), AppColors.surface];
       default:
-        return const [AppColors.surfaceElevated, AppColors.surface];
+        return [
+          Color.lerp(
+            AppColors.surfaceElevated,
+            AppColors.surfaceLift,
+            highlighted ? 0.65 : 0.2,
+          )!,
+          AppColors.surface,
+        ];
     }
   }
 }
@@ -1122,6 +1174,21 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
               borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
               child: Stack(
                 children: [
+                  const Positioned.fill(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF292B34),
+                            AppColors.surface,
+                            AppColors.canvas,
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                   Positioned(
                     right: 12,
                     top: -8,
@@ -1136,7 +1203,7 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                         color: (highlighted
                                 ? AppColors.signalAmber
                                 : AppColors.ink)
-                            .withValues(alpha: highlighted ? 0.22 : 0.10),
+                            .withValues(alpha: highlighted ? 0.34 : 0.23),
                       ),
                     ),
                   ),

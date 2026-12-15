@@ -5,6 +5,21 @@ class AppFonts {
   static const String display = 'BarlowCondensed';
 }
 
+class AppRadii {
+  static const double small = 6;
+  static const double medium = 10;
+  static const double large = 16;
+}
+
+class AppSpacing {
+  static const double xs = 4;
+  static const double sm = 8;
+  static const double md = 12;
+  static const double lg = 16;
+  static const double xl = 24;
+  static const double section = 22;
+}
+
 class AppColors {
   // Broadcast & Cinema Quiet palette — calibrated matte charcoal, warm alabaster ink,
   // and a single disciplined tungsten-amber accent for time & merit.
