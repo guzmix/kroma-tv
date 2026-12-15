@@ -124,14 +124,22 @@ class VodLayoutMetrics {
   }
 }
 
+class VodCatalogFocusHandle {
+  bool Function()? _focusHero;
+
+  bool focusHero() => _focusHero?.call() ?? false;
+}
+
 class VodCatalogView extends ConsumerStatefulWidget {
   final bool isSeries;
   final VoidCallback onOpenPlaylists;
+  final VodCatalogFocusHandle? focusHandle;
 
   const VodCatalogView({
     super.key,
     required this.isSeries,
     required this.onOpenPlaylists,
+    this.focusHandle,
   });
 
   @override
@@ -149,8 +157,64 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       _shelfHandles.putIfAbsent(key, NuvioShelfFocusHandle.new);
 
   @override
+  void initState() {
+    super.initState();
+    widget.focusHandle?._focusHero = _focusHeroFromHeader;
+    _heroPrimaryFocusNode.addListener(_onHeroFocusChanged);
+  }
+
+  void _onHeroFocusChanged() {
+    if (_heroPrimaryFocusNode.hasFocus &&
+        _homeScrollCtrl.hasClients &&
+        _homeScrollCtrl.offset > 2) {
+      _homeScrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  bool _focusHeroFromHeader() {
+    if (!mounted) return false;
+    final state = ref.read(kromaControllerProvider);
+    final explorerOpen =
+        widget.isSeries ? state.seriesExplorerOpen : state.movieExplorerOpen;
+    if (explorerOpen) return false;
+
+    if (_homeScrollCtrl.hasClients && _homeScrollCtrl.offset > 2) {
+      // Jump immediately to top if hero sliver was scrolled out of view so its FocusNode mounts.
+      if (!_heroPrimaryFocusNode.canRequestFocus) {
+        _homeScrollCtrl.jumpTo(0);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _heroPrimaryFocusNode.canRequestFocus) {
+            _heroPrimaryFocusNode.requestFocus();
+          }
+        });
+        return true;
+      }
+      _homeScrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (_heroPrimaryFocusNode.canRequestFocus) {
+      _heroPrimaryFocusNode.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void didUpdateWidget(covariant VodCatalogView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusHandle != widget.focusHandle) {
+      if (oldWidget.focusHandle?._focusHero == _focusHeroFromHeader) {
+        oldWidget.focusHandle?._focusHero = null;
+      }
+      widget.focusHandle?._focusHero = _focusHeroFromHeader;
+    }
     if (oldWidget.isSeries != widget.isSeries) {
       final s = ref.read(kromaControllerProvider);
       _explorerSearchCtrl.text =
@@ -163,6 +227,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   @override
   void dispose() {
+    if (widget.focusHandle?._focusHero == _focusHeroFromHeader) {
+      widget.focusHandle?._focusHero = null;
+    }
+    _heroPrimaryFocusNode.removeListener(_onHeroFocusChanged);
     _searchDebounce?.cancel();
     _homeScrollCtrl.dispose();
     _heroPrimaryFocusNode.dispose();
@@ -2334,12 +2402,12 @@ class _HeroGhostAction extends StatelessWidget {
           color: focused
               ? AppColors.surfaceLift
               : (highlighted
-                  ? AppColors.canvas.withValues(alpha: 0.65)
-                  : Colors.black.withValues(alpha: 0.28)),
-          borderRadius: BorderRadius.circular(7),
+                  ? Colors.white.withValues(alpha: 0.10)
+                  : Colors.transparent),
+          borderRadius: BorderRadius.circular(999),
           border: Border.all(
             color: focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.8,
+            width: 1.6,
           ),
         ),
         child: Row(

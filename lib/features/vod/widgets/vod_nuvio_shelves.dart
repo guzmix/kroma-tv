@@ -172,26 +172,15 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
             children: [
               if (widget.eyebrowTag != null &&
                   widget.eyebrowTag!.isNotEmpty) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  margin: const EdgeInsets.only(bottom: 7),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.09),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.14),
-                    ),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
                   child: Text(
                     widget.eyebrowTag!.toUpperCase(),
                     style: const TextStyle(
-                      fontSize: 10,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                      color: AppColors.ink,
+                      letterSpacing: 1.2,
+                      color: AppColors.inkMuted,
                     ),
                   ),
                 ),

@@ -91,19 +91,12 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
       onKeyEvent: widget.onHeaderKeyEvent,
       child: FocusTraversalGroup(
         child: Container(
-          height: 58,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Color(0xFF14161D),
-                AppColors.canvas,
-              ],
-            ),
-            border: const Border(
-              bottom: BorderSide(color: AppColors.hairlineStrong),
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          decoration: const BoxDecoration(
+            color: AppColors.canvas,
+            border: Border(
+              bottom: BorderSide(color: AppColors.hairline),
             ),
           ),
           child: Row(
@@ -150,66 +143,49 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 ],
               ),
 
-              const SizedBox(width: 14),
-              Container(
-                width: 1,
-                height: 16,
-                color: AppColors.hairline,
+              const SizedBox(width: 28),
+
+              // Left-aligned clean typographic navigation tabs (no boxy borders)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _HeaderSectionTab(
+                    focusNode: widget.liveTabFocusNode,
+                    label: 'TV en directo',
+                    active: state.activeSection == AppSection.live,
+                    onTap: () => ctrl.setActiveSection(AppSection.live),
+                  ),
+                  const SizedBox(width: 4),
+                  _HeaderSectionTab(
+                    focusNode: widget.moviesTabFocusNode,
+                    label: 'Películas',
+                    active: state.activeSection == AppSection.movies,
+                    onTap: () => ctrl.setActiveSection(AppSection.movies),
+                  ),
+                  const SizedBox(width: 4),
+                  _HeaderSectionTab(
+                    focusNode: widget.seriesTabFocusNode,
+                    label: 'Series',
+                    active: state.activeSection == AppSection.series,
+                    onTap: () => ctrl.setActiveSection(AppSection.series),
+                  ),
+                ],
               ),
-              const SizedBox(width: 14),
+
+              const Spacer(),
 
               // Quiet tabular clock
               Text(
                 timeStr,
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w500,
                   fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkSecondary,
+                  color: AppColors.inkMuted,
                 ),
               ),
 
-              const Spacer(),
-
-              // Segmented capsule for main navigation sections
-              Container(
-                padding: const EdgeInsets.all(3),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(color: AppColors.hairlineStrong),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _HeaderSectionTab(
-                      focusNode: widget.liveTabFocusNode,
-                      icon: Icons.live_tv_rounded,
-                      label: 'TV en directo',
-                      active: state.activeSection == AppSection.live,
-                      onTap: () => ctrl.setActiveSection(AppSection.live),
-                    ),
-                    const SizedBox(width: 2),
-                    _HeaderSectionTab(
-                      focusNode: widget.moviesTabFocusNode,
-                      icon: Icons.movie_outlined,
-                      label: 'Películas',
-                      active: state.activeSection == AppSection.movies,
-                      onTap: () => ctrl.setActiveSection(AppSection.movies),
-                    ),
-                    const SizedBox(width: 2),
-                    _HeaderSectionTab(
-                      focusNode: widget.seriesTabFocusNode,
-                      icon: Icons.tv_rounded,
-                      label: 'Series',
-                      active: state.activeSection == AppSection.series,
-                      onTap: () => ctrl.setActiveSection(AppSection.series),
-                    ),
-                  ],
-                ),
-              ),
-
-              const Spacer(),
+              const SizedBox(width: 12),
 
               // Quick 1-click Cloudflare WARP VPN toggle switch (long-press / right-click for settings)
               _HeaderWarpSwitch(
@@ -235,10 +211,10 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
               const SizedBox(width: 6),
 
-              // Recessed playlist switcher balanced with WARP pill
+              // Clean borderless playlist switcher (hover/focus wash only)
               _FocusablePopupWrapper(
                 borderRadius: 7,
-                filledSurface: true,
+                filledSurface: false,
                 child: PopupMenuButton<int>(
                   tooltip: 'Cambiar de lista IPTV',
                   onSelected: (value) {
@@ -360,94 +336,15 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 ),
               ),
 
-              const SizedBox(width: 10),
-              Container(
-                width: 1,
-                height: 18,
-                color: AppColors.hairline,
-              ),
               const SizedBox(width: 6),
 
-              if (PlatformCapabilities.isDesktop &&
-                  MediaQuery.sizeOf(context).width >= 1120)
-                Tooltip(
-                  message: 'Búsqueda rápida (F)',
-                  child: TvFocusable(
-                    onTap: widget.onOpenSearch,
-                    ensureVisibleOnFocus: false,
-                    builder: (_, highlighted, focused) => AnimatedContainer(
-                      duration: const Duration(milliseconds: 120),
-                      height: 32,
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: focused
-                            ? AppColors.surfaceLift
-                            : (highlighted
-                                ? AppColors.surfaceElevated
-                                : AppColors.surface),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: focused
-                              ? AppColors.focusRing
-                              : (highlighted
-                                  ? AppColors.hairlineStrong
-                                  : AppColors.hairline),
-                          width: focused ? 1.5 : 1.0,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.search_rounded,
-                            size: 15,
-                            color: highlighted || focused
-                                ? AppColors.ink
-                                : AppColors.inkSecondary,
-                          ),
-                          const SizedBox(width: 7),
-                          Text(
-                            'Buscar...',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: highlighted || focused
-                                  ? AppColors.ink
-                                  : AppColors.inkMuted,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceLift,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(color: AppColors.hairline),
-                            ),
-                            child: const Text(
-                              'F',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.inkSecondary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: 'Buscar (F)',
-                  icon: const Icon(Icons.search_rounded, size: 19),
-                  color: AppColors.inkSecondary,
-                  visualDensity: VisualDensity.compact,
-                  onPressed: widget.onOpenSearch,
-                ),
+              IconButton(
+                tooltip: 'Buscar (F)',
+                icon: const Icon(Icons.search_rounded, size: 19),
+                color: AppColors.inkSecondary,
+                visualDensity: VisualDensity.compact,
+                onPressed: widget.onOpenSearch,
+              ),
 
               IconButton(
                 tooltip: 'Actualizar guía EPG',
@@ -779,14 +676,12 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
 
 class _HeaderSectionTab extends StatelessWidget {
   final FocusNode? focusNode;
-  final IconData icon;
   final String label;
   final bool active;
   final VoidCallback onTap;
 
   const _HeaderSectionTab({
     this.focusNode,
-    required this.icon,
     required this.label,
     required this.active,
     required this.onTap,
@@ -799,52 +694,32 @@ class _HeaderSectionTab extends StatelessWidget {
       onTap: onTap,
       ensureVisibleOnFocus: false,
       builder: (context, highlighted, focused) => AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
+        duration: const Duration(milliseconds: 130),
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
-          color: active
+          color: focused
               ? AppColors.surfaceLift
-              : (focused
-                  ? AppColors.surfaceElevated
+              : (active
+                  ? Colors.white.withValues(alpha: 0.11)
                   : (highlighted
-                      ? AppColors.ink.withValues(alpha: 0.06)
+                      ? Colors.white.withValues(alpha: 0.05)
                       : Colors.transparent)),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: focused
-                ? AppColors.focusRing
-                : (active
-                    ? AppColors.ink.withValues(alpha: 0.16)
-                    : Colors.transparent),
-            width: focused ? 1.6 : 1.0,
+            color: focused ? AppColors.focusRing : Colors.transparent,
+            width: 1.5,
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              icon,
-              size: 15,
-              color: active
-                  ? AppColors.ink
-                  : (focused || highlighted
-                      ? AppColors.ink
-                      : AppColors.inkMuted),
-            ),
-            const SizedBox(width: 7),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight:
-                    (active || focused) ? FontWeight.w600 : FontWeight.w500,
-                color: (active || focused || highlighted)
-                    ? AppColors.ink
-                    : AppColors.inkSecondary,
-              ),
-            ),
-          ],
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13.8,
+            fontWeight: (active || focused) ? FontWeight.w600 : FontWeight.w500,
+            color: (active || focused || highlighted)
+                ? Colors.white
+                : AppColors.inkSecondary,
+          ),
         ),
       ),
     );
@@ -894,16 +769,16 @@ class _HeaderWarpSwitch extends StatelessWidget {
                   : (connected
                       ? connectedGreen.withValues(alpha: 0.14)
                       : (highlighted
-                          ? AppColors.ink.withValues(alpha: 0.07)
-                          : AppColors.surface)),
+                          ? AppColors.ink.withValues(alpha: 0.06)
+                          : Colors.transparent)),
               borderRadius: BorderRadius.circular(7),
               border: Border.all(
                 color: focused
                     ? AppColors.focusRing
                     : (connected
-                        ? connectedGreen.withValues(alpha: 0.55)
-                        : AppColors.hairline),
-                width: focused ? 1.8 : 1.0,
+                        ? connectedGreen.withValues(alpha: 0.45)
+                        : Colors.transparent),
+                width: focused ? 1.6 : 1.0,
               ),
             ),
             child: Row(

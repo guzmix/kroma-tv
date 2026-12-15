@@ -352,26 +352,20 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
 }
 
 class _SidebarRow extends StatefulWidget {
-  final IconData? icon;
-  final Color? iconColor;
   final String title;
   final int count;
   final bool isSelected;
   final bool hasKeyboardFocus;
   final bool bold;
   final VoidCallback onTap;
-  final Widget? trailingAction;
 
   const _SidebarRow({
-    this.icon,
-    this.iconColor,
     required this.title,
     required this.count,
     required this.isSelected,
     this.hasKeyboardFocus = false,
     this.bold = false,
     required this.onTap,
-    this.trailingAction,
   });
 
   @override
@@ -426,10 +420,6 @@ class _SidebarRowState extends State<_SidebarRow> {
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              if (widget.icon != null) ...[
-                Icon(widget.icon, size: 15, color: widget.iconColor),
-                const SizedBox(width: 9),
-              ],
               Expanded(
                 child: Text(
                   widget.title,
@@ -446,10 +436,6 @@ class _SidebarRowState extends State<_SidebarRow> {
                   ),
                 ),
               ),
-              if (widget.trailingAction != null) ...[
-                widget.trailingAction!,
-                const SizedBox(width: 4),
-              ],
               Text(
                 '${widget.count}',
                 style: TextStyle(
