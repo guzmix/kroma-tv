@@ -91,11 +91,13 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
       onKeyEvent: widget.onHeaderKeyEvent,
       child: FocusTraversalGroup(
         child: Container(
-          height: 52,
-          padding: const EdgeInsets.symmetric(horizontal: 18),
+          height: 56,
+          padding: const EdgeInsets.symmetric(horizontal: 22),
           decoration: const BoxDecoration(
             color: AppColors.canvas,
-            border: Border(bottom: BorderSide(color: AppColors.hairline)),
+            border: Border(
+              bottom: BorderSide(color: AppColors.hairline),
+            ),
           ),
           child: Row(
             children: [
@@ -141,25 +143,11 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 ],
               ),
 
-              const SizedBox(width: 18),
+              const SizedBox(width: 28),
 
-              // Quiet tabular clock
-              Text(
-                timeStr,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkMuted,
-                ),
-              ),
-
-              const Spacer(),
-
-              // Pure typographic section tabs (zero pills, zero nested counts)
+              // Left-aligned clean typographic navigation tabs (no boxy borders)
               Row(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _HeaderSectionTab(
                     focusNode: widget.liveTabFocusNode,
@@ -167,14 +155,14 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     active: state.activeSection == AppSection.live,
                     onTap: () => ctrl.setActiveSection(AppSection.live),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   _HeaderSectionTab(
                     focusNode: widget.moviesTabFocusNode,
                     label: 'Películas',
                     active: state.activeSection == AppSection.movies,
                     onTap: () => ctrl.setActiveSection(AppSection.movies),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   _HeaderSectionTab(
                     focusNode: widget.seriesTabFocusNode,
                     label: 'Series',
@@ -185,6 +173,19 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
               ),
 
               const Spacer(),
+
+              // Quiet tabular clock
+              Text(
+                timeStr,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.inkMuted,
+                ),
+              ),
+
+              const SizedBox(width: 12),
 
               // Quick 1-click Cloudflare WARP VPN toggle switch (long-press / right-click for settings)
               _HeaderWarpSwitch(
@@ -210,9 +211,10 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
               const SizedBox(width: 6),
 
-              // Borderless playlist switcher (hover/focus wash only)
+              // Clean borderless playlist switcher (hover/focus wash only)
               _FocusablePopupWrapper(
                 borderRadius: 7,
+                filledSurface: false,
                 child: PopupMenuButton<int>(
                   tooltip: 'Cambiar de lista IPTV',
                   onSelected: (value) {
@@ -334,7 +336,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 ),
               ),
 
-              const SizedBox(width: 4),
+              const SizedBox(width: 6),
 
               IconButton(
                 tooltip: 'Buscar (F)',
@@ -454,7 +456,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                                 : Icons.shield_outlined,
                             size: 15,
                             color: vpnSnap.isConnected
-                                ? const Color(0xFF22C55E)
+                                ? AppColors.playingGreen
                                 : AppColors.inkSecondary,
                           ),
                           const SizedBox(width: 8),
@@ -619,10 +621,12 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 class _FocusablePopupWrapper extends StatefulWidget {
   final Widget child;
   final double borderRadius;
+  final bool filledSurface;
 
   const _FocusablePopupWrapper({
     required this.child,
     this.borderRadius = 8,
+    this.filledSurface = false,
   });
 
   @override
@@ -649,12 +653,18 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
             color: _hasFocus
                 ? AppColors.surfaceLift
                 : (_hovered
-                    ? AppColors.ink.withValues(alpha: 0.06)
-                    : Colors.transparent),
+                    ? AppColors.ink.withValues(alpha: 0.07)
+                    : (widget.filledSurface
+                        ? AppColors.surface
+                        : Colors.transparent)),
             borderRadius: BorderRadius.circular(widget.borderRadius),
             border: Border.all(
-              color: _hasFocus ? AppColors.focusRing : Colors.transparent,
-              width: 1.5,
+              color: _hasFocus
+                  ? AppColors.focusRing
+                  : (widget.filledSurface
+                      ? AppColors.hairline
+                      : Colors.transparent),
+              width: _hasFocus ? 1.5 : 1.0,
             ),
           ),
           child: widget.child,
@@ -683,47 +693,34 @@ class _HeaderSectionTab extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       ensureVisibleOnFocus: false,
-      builder: (context, highlighted, focused) => Stack(
-        alignment: Alignment.center,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-            decoration: BoxDecoration(
-              color: focused
-                  ? AppColors.surfaceLift
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: const Duration(milliseconds: 130),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (active
+                  ? Colors.white.withValues(alpha: 0.11)
                   : (highlighted
-                      ? AppColors.ink.withValues(alpha: 0.05)
-                      : Colors.transparent),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: focused ? AppColors.focusRing : Colors.transparent,
-                width: 1.5,
-              ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight:
-                    (active || focused) ? FontWeight.w600 : FontWeight.w500,
-                color: (active || focused || highlighted)
-                    ? AppColors.ink
-                    : AppColors.inkSecondary,
-              ),
-            ),
+                      ? Colors.white.withValues(alpha: 0.05)
+                      : Colors.transparent)),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: focused ? AppColors.focusRing : Colors.transparent,
+            width: 1.5,
           ),
-          if (active)
-            Positioned(
-              left: 14,
-              right: 14,
-              bottom: 0,
-              child: Container(
-                height: 2,
-                color: AppColors.ink,
-              ),
-            ),
-        ],
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13.8,
+            fontWeight: (active || focused) ? FontWeight.w600 : FontWeight.w500,
+            color: (active || focused || highlighted)
+                ? Colors.white
+                : AppColors.inkSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -744,7 +741,7 @@ class _HeaderWarpSwitch extends StatelessWidget {
   Widget build(BuildContext context) {
     final connected = snapshot.isConnected;
     final connecting = snapshot.isConnecting;
-    const connectedGreen = Color(0xFF22C55E);
+    const connectedGreen = AppColors.playingGreen;
     final accent = connected
         ? connectedGreen
         : (connecting ? AppColors.signalAmber : AppColors.inkMuted);
@@ -763,7 +760,8 @@ class _HeaderWarpSwitch extends StatelessWidget {
         child: TvFocusable(
           onTap: onToggle,
           ensureVisibleOnFocus: false,
-          builder: (context, highlighted, focused) => Container(
+          builder: (context, highlighted, focused) => AnimatedContainer(
+            duration: const Duration(milliseconds: 130),
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
               color: focused
@@ -771,16 +769,16 @@ class _HeaderWarpSwitch extends StatelessWidget {
                   : (connected
                       ? connectedGreen.withValues(alpha: 0.14)
                       : (highlighted
-                          ? AppColors.ink.withValues(alpha: 0.07)
-                          : AppColors.surface)),
+                          ? AppColors.ink.withValues(alpha: 0.06)
+                          : Colors.transparent)),
               borderRadius: BorderRadius.circular(7),
               border: Border.all(
                 color: focused
                     ? AppColors.focusRing
                     : (connected
-                        ? connectedGreen.withValues(alpha: 0.55)
-                        : AppColors.hairline),
-                width: focused ? 1.8 : 1.0,
+                        ? connectedGreen.withValues(alpha: 0.45)
+                        : Colors.transparent),
+                width: focused ? 1.6 : 1.0,
               ),
             ),
             child: Row(

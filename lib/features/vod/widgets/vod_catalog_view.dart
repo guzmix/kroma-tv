@@ -25,6 +25,39 @@ const String _kAllFilterSentinel = '__ALL__';
 /// Responsive poster-grid and horizontal-shelf sizing so cover-only views
 /// stay compact and legible (7+ columns on 960dp Fire TV / Android TV and
 /// 9-10 columns on desktop, instead of 5 oversized posters).
+enum _CuratedShelfStyle { poster, landscape, spotlight }
+
+class _CuratedShelf {
+  final String id;
+  final String title;
+  final String subtitle;
+  final String? eyebrowTag;
+  final _CuratedShelfStyle style;
+  final bool isSeries;
+  final List<VodItem> movies;
+  final List<SeriesSummary> series;
+
+  const _CuratedShelf.movies({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    this.eyebrowTag,
+    this.style = _CuratedShelfStyle.poster,
+    required this.movies,
+  })  : isSeries = false,
+        series = const [];
+
+  const _CuratedShelf.series({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    this.eyebrowTag,
+    this.style = _CuratedShelfStyle.poster,
+    required this.series,
+  })  : isSeries = true,
+        movies = const [];
+}
+
 class VodLayoutMetrics {
   final double maxCrossAxisExtent;
   final double childAspectRatio;
@@ -55,25 +88,25 @@ class VodLayoutMetrics {
     final compact = isAndroid || width <= 1080;
     if (compact) {
       return VodLayoutMetrics(
-        maxCrossAxisExtent: 126,
+        maxCrossAxisExtent: 142,
         childAspectRatio: 0.58,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 18,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 20,
         horizontalPadding: 22,
-        shelfCardWidth: 118,
-        shelfHeight: 222,
+        shelfCardWidth: 140,
+        shelfHeight: 282,
         verticalCacheExtent: isAndroid ? 260 : 560,
         gridCacheExtent: isAndroid ? 280 : 600,
       );
     }
     return const VodLayoutMetrics(
-      maxCrossAxisExtent: 140,
+      maxCrossAxisExtent: 168,
       childAspectRatio: 0.58,
-      crossAxisSpacing: 14,
-      mainAxisSpacing: 20,
+      crossAxisSpacing: 16,
+      mainAxisSpacing: 22,
       horizontalPadding: 26,
-      shelfCardWidth: 132,
-      shelfHeight: 246,
+      shelfCardWidth: 168,
+      shelfHeight: 326,
       verticalCacheExtent: 640,
       gridCacheExtent: 640,
     );
@@ -91,14 +124,22 @@ class VodLayoutMetrics {
   }
 }
 
+class VodCatalogFocusHandle {
+  bool Function()? _focusHero;
+
+  bool focusHero() => _focusHero?.call() ?? false;
+}
+
 class VodCatalogView extends ConsumerStatefulWidget {
   final bool isSeries;
   final VoidCallback onOpenPlaylists;
+  final VodCatalogFocusHandle? focusHandle;
 
   const VodCatalogView({
     super.key,
     required this.isSeries,
     required this.onOpenPlaylists,
+    this.focusHandle,
   });
 
   @override
@@ -116,8 +157,64 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       _shelfHandles.putIfAbsent(key, NuvioShelfFocusHandle.new);
 
   @override
+  void initState() {
+    super.initState();
+    widget.focusHandle?._focusHero = _focusHeroFromHeader;
+    _heroPrimaryFocusNode.addListener(_onHeroFocusChanged);
+  }
+
+  void _onHeroFocusChanged() {
+    if (_heroPrimaryFocusNode.hasFocus &&
+        _homeScrollCtrl.hasClients &&
+        _homeScrollCtrl.offset > 2) {
+      _homeScrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  bool _focusHeroFromHeader() {
+    if (!mounted) return false;
+    final state = ref.read(kromaControllerProvider);
+    final explorerOpen =
+        widget.isSeries ? state.seriesExplorerOpen : state.movieExplorerOpen;
+    if (explorerOpen) return false;
+
+    if (_homeScrollCtrl.hasClients && _homeScrollCtrl.offset > 2) {
+      // Jump immediately to top if hero sliver was scrolled out of view so its FocusNode mounts.
+      if (!_heroPrimaryFocusNode.canRequestFocus) {
+        _homeScrollCtrl.jumpTo(0);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _heroPrimaryFocusNode.canRequestFocus) {
+            _heroPrimaryFocusNode.requestFocus();
+          }
+        });
+        return true;
+      }
+      _homeScrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (_heroPrimaryFocusNode.canRequestFocus) {
+      _heroPrimaryFocusNode.requestFocus();
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void didUpdateWidget(covariant VodCatalogView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusHandle != widget.focusHandle) {
+      if (oldWidget.focusHandle?._focusHero == _focusHeroFromHeader) {
+        oldWidget.focusHandle?._focusHero = null;
+      }
+      widget.focusHandle?._focusHero = _focusHeroFromHeader;
+    }
     if (oldWidget.isSeries != widget.isSeries) {
       final s = ref.read(kromaControllerProvider);
       _explorerSearchCtrl.text =
@@ -130,6 +227,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   @override
   void dispose() {
+    if (widget.focusHandle?._focusHero == _focusHeroFromHeader) {
+      widget.focusHandle?._focusHero = null;
+    }
+    _heroPrimaryFocusNode.removeListener(_onHeroFocusChanged);
     _searchDebounce?.cancel();
     _homeScrollCtrl.dispose();
     _heroPrimaryFocusNode.dispose();
@@ -226,21 +327,21 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         : VodTaxonomy.decades
             .where((d) => (home.decadeCounts[d.$1] ?? 0) > 0)
             .toList();
-    final genreRowKeys = widget.isSeries
-        ? home.seriesGenreRows.keys.toList()
-        : home.movieGenreRows.keys.toList();
+    final curatedShelves = widget.isSeries
+        ? _buildCuratedSeriesShelves(home, ctrl)
+        : _buildCuratedMovieShelves(home, ctrl);
 
     // Deterministic vertical shelf order so every ↓ / ↑ lands on index 0 (leftmost item)
     final shelfOrder = <String>[
       if (home.continueWatching.isNotEmpty) 'continue',
       if ((widget.isSeries ? home.topSeries.length : home.topMovies.length) > 0)
         'top25',
+      for (final s in curatedShelves) s.id,
       if (platforms.isNotEmpty) 'platforms',
       if (home.genreCards.isNotEmpty) 'genres',
       if (activeDecades.isNotEmpty) 'decades',
       if (home.directorCards.isNotEmpty) 'directors',
       if (home.actorCards.isNotEmpty) 'actors',
-      for (final g in genreRowKeys) 'genre_$g',
     ];
 
     VoidCallback? moveUpFor(String id) {
@@ -323,35 +424,44 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 3. Daily Rotating Top 25
+        // 3. Daily Rotating Top 25 (Netflix-inspired outlined rank numerals)
         SliverToBoxAdapter(
           child: widget.isSeries
               ? NuvioHorizontalShelf(
-                  title: 'Top 25 series del día',
+                  title: 'Top 25 series de hoy',
+                  badgeText: 'Lo más destacado del día',
                   height: metrics.shelfHeight,
-                  itemScrollStep: metrics.shelfCardWidth * 3.5,
+                  itemScrollStep: metrics.shelfCardWidth * 3.2,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
                   onMoveDown: moveDownFor('top25'),
-                  onSeeAll: () => ctrl.openSeriesExplorer(
-                    sortMode: VodSortMode.acclaimed,
-                  ),
                   itemCount: home.topSeries.length,
                   itemBuilder: (_, idx) {
                     final s = home.topSeries[idx];
-                    return SizedBox(
-                      width: metrics.shelfCardWidth,
-                      child: VodPosterCard(
+                    return RankedPosterCard(
+                      rank: idx + 1,
+                      posterCard: VodPosterCard(
                         title: s.seriesName,
                         posterUrl: s.posterUrl,
+                        backdropUrl: s.backdropUrl,
+                        plot: s.plot,
+                        genres: s.genres ??
+                            (s.canonicalGenre != 'Otros'
+                                ? s.canonicalGenre
+                                : null),
                         year: s.year,
                         rating: s.rating,
                         metadataFetched: s.metadataFetched &&
                             (s.castNames != null && s.castNames!.isNotEmpty),
-                        rankNumber: idx + 1,
+                        topCenterPill: s.seasonCount > 1
+                            ? '${s.seasonCount} temp.'
+                            : null,
                         subtitleExtra:
                             s.platform != 'Otros' ? s.platform : null,
                         isFavorite: s.isFavorite,
+                        collapsedWidth: metrics.shelfCardWidth,
+                        expandedWidth:
+                            (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
                         onTap: () => _openSeriesDetail(s),
                         onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
                         onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(
@@ -363,32 +473,38 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   },
                 )
               : NuvioHorizontalShelf(
-                  title: 'Top 25 películas del día',
+                  title: 'Top 25 películas de hoy',
+                  badgeText: 'Lo más destacado del día',
                   height: metrics.shelfHeight,
-                  itemScrollStep: metrics.shelfCardWidth * 3.5,
+                  itemScrollStep: metrics.shelfCardWidth * 3.2,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
                   onMoveDown: moveDownFor('top25'),
-                  onSeeAll: () => ctrl.openMovieExplorer(
-                    sortMode: VodSortMode.acclaimed,
-                  ),
                   itemCount: home.topMovies.length,
                   itemBuilder: (_, idx) {
                     final m = home.topMovies[idx];
-                    return SizedBox(
-                      width: metrics.shelfCardWidth,
-                      child: VodPosterCard(
+                    return RankedPosterCard(
+                      rank: idx + 1,
+                      posterCard: VodPosterCard(
                         title: m.cleanTitle,
                         posterUrl: m.posterUrl,
+                        backdropUrl: m.backdropUrl,
+                        plot: m.plot,
+                        genres: m.genres ??
+                            (m.canonicalGenre != 'Otros'
+                                ? m.canonicalGenre
+                                : null),
                         year: m.year,
                         rating: m.rating,
                         metadataFetched: m.metadataFetched &&
                             (m.castNames != null && m.castNames!.isNotEmpty),
-                        rankNumber: idx + 1,
                         subtitleExtra:
                             m.platform != 'Otros' ? m.platform : null,
                         watchProgress: m.watchProgress,
                         isFavorite: m.isFavorite,
+                        collapsedWidth: metrics.shelfCardWidth,
+                        expandedWidth:
+                            (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
                         onTap: () => _openMovieDetail(m),
                         onToggleFavorite: () => ctrl.toggleVodFavorite(m),
                         onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
@@ -398,13 +514,140 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                 ),
         ),
 
-        // 4. Streaming Platforms
+        // 4. Playful Editorial Mood & Discovery Shelves (rotating daily/weekly with varied styles)
+        ...curatedShelves.map(
+          (shelf) {
+            final isLandscape = shelf.style == _CuratedShelfStyle.landscape;
+            final isSpotlight = shelf.style == _CuratedShelfStyle.spotlight;
+            final shelfHeight = isLandscape
+                ? (PlatformCapabilities.isAndroid ? 216.0 : 238.0)
+                : (isSpotlight
+                    ? metrics.shelfHeight + 14
+                    : metrics.shelfHeight);
+
+            return SliverToBoxAdapter(
+              child: NuvioHorizontalShelf(
+                title: shelf.title,
+                badgeText: shelf.subtitle,
+                eyebrowTag: shelf.eyebrowTag,
+                spotlightSurface: isSpotlight,
+                height: shelfHeight,
+                itemScrollStep: isLandscape ? 640 : metrics.shelfCardWidth * 3.2,
+                focusHandle: _handleFor(shelf.id),
+                onMoveUp: moveUpFor(shelf.id),
+                onMoveDown: moveDownFor(shelf.id),
+                itemCount: shelf.isSeries
+                    ? shelf.series.length
+                    : shelf.movies.length,
+                itemBuilder: (_, idx) {
+                  if (shelf.isSeries) {
+                    final s = shelf.series[idx];
+                    if (isLandscape) {
+                      return LandscapeShowcaseCard(
+                        title: s.seriesName,
+                        backdropUrl: s.backdropUrl,
+                        posterUrl: s.posterUrl,
+                        year: s.year,
+                        rating: s.rating,
+                        subtitle: s.genres ??
+                            (s.canonicalGenre != 'Otros'
+                                ? s.canonicalGenre
+                                : null),
+                        plot: s.plot,
+                        isFavorite: s.isFavorite,
+                        metadataFetched: s.metadataFetched,
+                        width: PlatformCapabilities.isAndroid ? 276 : 320,
+                        onTap: () => _openSeriesDetail(s),
+                        onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                        onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
+                      );
+                    }
+                    return VodPosterCard(
+                      title: s.seriesName,
+                      posterUrl: s.posterUrl,
+                      backdropUrl: s.backdropUrl,
+                      plot: s.plot,
+                      genres: s.genres ??
+                          (s.canonicalGenre != 'Otros'
+                              ? s.canonicalGenre
+                              : null),
+                      year: s.year,
+                      rating: s.rating,
+                      metadataFetched: s.metadataFetched,
+                      topCenterPill: s.seasonCount > 1
+                          ? '${s.seasonCount} temp.'
+                          : null,
+                      subtitleExtra: s.platform != 'Otros' ? s.platform : null,
+                      isFavorite: s.isFavorite,
+                      collapsedWidth: metrics.shelfCardWidth,
+                      expandedWidth:
+                          (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                      onTap: () => _openSeriesDetail(s),
+                      onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                      onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
+                    );
+                  } else {
+                    final m = shelf.movies[idx];
+                    if (isLandscape) {
+                      return LandscapeShowcaseCard(
+                        title: m.cleanTitle,
+                        backdropUrl: m.backdropUrl,
+                        posterUrl: m.posterUrl,
+                        year: m.year,
+                        rating: m.rating,
+                        subtitle: m.genres ??
+                            (m.canonicalGenre != 'Otros'
+                                ? m.canonicalGenre
+                                : null),
+                        plot: m.plot,
+                        isFavorite: m.isFavorite,
+                        metadataFetched: m.metadataFetched,
+                        width: PlatformCapabilities.isAndroid ? 276 : 320,
+                        onTap: () => _openMovieDetail(m),
+                        onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                        onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
+                      );
+                    }
+                    final qBadge = ChannelNameNormalizer.extractBadgeFromName(
+                      m.title,
+                    );
+                    return VodPosterCard(
+                      title: m.cleanTitle,
+                      posterUrl: m.posterUrl,
+                      backdropUrl: m.backdropUrl,
+                      plot: m.plot,
+                      genres: m.genres ??
+                          (m.canonicalGenre != 'Otros'
+                              ? m.canonicalGenre
+                              : null),
+                      year: m.year,
+                      rating: m.rating,
+                      metadataFetched: m.metadataFetched,
+                      topCenterPill: qBadge,
+                      subtitleExtra: m.platform != 'Otros' ? m.platform : null,
+                      watchProgress: m.watchProgress,
+                      isFavorite: m.isFavorite,
+                      collapsedWidth: metrics.shelfCardWidth,
+                      expandedWidth:
+                          (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                      onTap: () => _openMovieDetail(m),
+                      onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                      onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
+                    );
+                  }
+                },
+              ),
+            );
+          },
+        ),
+
+        // 5. Explore by Platform, Genre, Decade & People (proportioned to match larger cards)
         if (platforms.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Plataformas',
-              height: 108,
-              itemScrollStep: 520,
+              height: PlatformCapabilities.isAndroid ? 122 : 138,
+              itemScrollStep: 560,
               focusHandle: _handleFor('platforms'),
               onMoveUp: moveUpFor('platforms'),
               onMoveDown: moveDownFor('platforms'),
@@ -422,13 +665,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 5. Unified Genres
         if (home.genreCards.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
-              title: 'Géneros',
-              height: 118,
-              itemScrollStep: 520,
+              title: 'Explorar por género',
+              height: PlatformCapabilities.isAndroid ? 132 : 150,
+              itemScrollStep: 560,
               focusHandle: _handleFor('genres'),
               onMoveUp: moveUpFor('genres'),
               onMoveDown: moveDownFor('genres'),
@@ -445,13 +687,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 6. Decades
         if (activeDecades.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
-              title: 'Décadas',
-              height: 108,
-              itemScrollStep: 480,
+              title: 'Viaje por décadas',
+              height: PlatformCapabilities.isAndroid ? 122 : 138,
+              itemScrollStep: 520,
               focusHandle: _handleFor('decades'),
               onMoveUp: moveUpFor('decades'),
               onMoveDown: moveDownFor('decades'),
@@ -470,13 +711,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 6b. Directors shelf (populated automatically from catalog metadata)
         if (home.directorCards.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Directores',
-              height: 108,
-              itemScrollStep: 480,
+              height: PlatformCapabilities.isAndroid ? 126 : 142,
+              itemScrollStep: 540,
               focusHandle: _handleFor('directors'),
               onMoveUp: moveUpFor('directors'),
               onMoveDown: moveDownFor('directors'),
@@ -493,13 +733,12 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 6c. Actors / Cast shelf (populated automatically from catalog metadata)
         if (home.actorCards.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Actores',
-              height: 108,
-              itemScrollStep: 480,
+              height: PlatformCapabilities.isAndroid ? 126 : 142,
+              itemScrollStep: 540,
               focusHandle: _handleFor('actors'),
               onMoveUp: moveUpFor('actors'),
               onMoveDown: moveDownFor('actors'),
@@ -516,85 +755,450 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 7. Curated Unified Genre Poster Rows
-        if (!widget.isSeries)
-          ...home.movieGenreRows.entries.map(
-            (entry) => SliverToBoxAdapter(
-              child: NuvioHorizontalShelf(
-                title: entry.key,
-                height: metrics.shelfHeight,
-                itemScrollStep: metrics.shelfCardWidth * 3.5,
-                focusHandle: _handleFor('genre_${entry.key}'),
-                onMoveUp: moveUpFor('genre_${entry.key}'),
-                onMoveDown: moveDownFor('genre_${entry.key}'),
-                onSeeAll: () => ctrl.openMovieExplorer(genre: entry.key),
-                itemCount: entry.value.length,
-                itemBuilder: (_, idx) {
-                  final m = entry.value[idx];
-                  final qBadge = ChannelNameNormalizer.extractBadgeFromName(
-                    m.title,
-                  );
-                  return SizedBox(
-                    width: metrics.shelfCardWidth,
-                    child: VodPosterCard(
-                      title: m.cleanTitle,
-                      posterUrl: m.posterUrl,
-                      year: m.year,
-                      rating: m.rating,
-                      metadataFetched: m.metadataFetched,
-                      topCenterPill: qBadge,
-                      subtitleExtra: m.platform != 'Otros' ? m.platform : null,
-                      watchProgress: m.watchProgress,
-                      isFavorite: m.isFavorite,
-                      onTap: () => _openMovieDetail(m),
-                      onToggleFavorite: () => ctrl.toggleVodFavorite(m),
-                      onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
-                    ),
-                  );
-                },
-              ),
-            ),
-          )
-        else
-          ...home.seriesGenreRows.entries.map(
-            (entry) => SliverToBoxAdapter(
-              child: NuvioHorizontalShelf(
-                title: entry.key,
-                height: metrics.shelfHeight,
-                itemScrollStep: metrics.shelfCardWidth * 3.5,
-                focusHandle: _handleFor('genre_${entry.key}'),
-                onMoveUp: moveUpFor('genre_${entry.key}'),
-                onMoveDown: moveDownFor('genre_${entry.key}'),
-                onSeeAll: () => ctrl.openSeriesExplorer(genre: entry.key),
-                itemCount: entry.value.length,
-                itemBuilder: (_, idx) {
-                  final s = entry.value[idx];
-                  return SizedBox(
-                    width: metrics.shelfCardWidth,
-                    child: VodPosterCard(
-                      title: s.seriesName,
-                      posterUrl: s.posterUrl,
-                      year: s.year,
-                      rating: s.rating,
-                      metadataFetched: s.metadataFetched,
-                      topCenterPill: s.seasonCount > 1
-                          ? '${s.seasonCount} temp.'
-                          : null,
-                      subtitleExtra: s.platform != 'Otros' ? s.platform : null,
-                      isFavorite: s.isFavorite,
-                      onTap: () => _openSeriesDetail(s),
-                      onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
-                      onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ),
-
         const SliverToBoxAdapter(child: SizedBox(height: 44)),
       ],
     );
+  }
+
+  int _dailySeed(int salt) {
+    final now = DateTime.now();
+    return now.year * 10000 + now.month * 100 + now.day + salt * 97;
+  }
+
+  int _weeklySeed(int salt) {
+    final now = DateTime.now();
+    final weekOfYear = (now.difference(DateTime(now.year, 1, 1)).inDays ~/ 7);
+    return now.year * 100 + weekOfYear + salt * 53;
+  }
+
+  List<T> _seededPick<T>(List<T> source, int seed, {int limit = 18}) {
+    if (source.isEmpty) return const [];
+    final copy = List<T>.from(source);
+    var state = seed & 0x7fffffff;
+    for (var i = copy.length - 1; i > 0; i--) {
+      state = (state * 1103515245 + 12345) & 0x7fffffff;
+      final j = state % (i + 1);
+      final tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy.take(limit).toList();
+  }
+
+  List<T> _dailyPick<T>(List<T> source, int salt, {int limit = 18}) =>
+      _seededPick(source, _dailySeed(salt), limit: limit);
+
+  bool _matchesAnyGenre(String? genres, String canonical, Set<String> targets) {
+    final c = canonical.toLowerCase();
+    for (final t in targets) {
+      if (c.contains(t)) return true;
+    }
+    if (genres != null && genres.isNotEmpty) {
+      final g = genres.toLowerCase();
+      for (final t in targets) {
+        if (g.contains(t)) return true;
+      }
+    }
+    return false;
+  }
+
+  /// Picks a rotating subset of 5 varied shelves per day/week and assigns
+  /// contrasting visual rhythms (landscape -> spotlight -> poster -> landscape -> poster).
+  List<_CuratedShelf> _selectRotatingShelves(
+    List<_CuratedShelf> candidates, {
+    required int seedSalt,
+    int maxShelves = 5,
+  }) {
+    if (candidates.isEmpty) return const [];
+    final rotated = _seededPick(
+      candidates,
+      _dailySeed(seedSalt),
+      limit: maxShelves,
+    );
+    const rhythm = <_CuratedShelfStyle>[
+      _CuratedShelfStyle.landscape,
+      _CuratedShelfStyle.spotlight,
+      _CuratedShelfStyle.poster,
+      _CuratedShelfStyle.landscape,
+      _CuratedShelfStyle.poster,
+    ];
+    final result = <_CuratedShelf>[];
+    for (var i = 0; i < rotated.length; i++) {
+      final s = rotated[i];
+      final style = rhythm[i % rhythm.length];
+      final eyebrow = style == _CuratedShelfStyle.spotlight
+          ? (s.eyebrowTag ?? 'Selección de la semana')
+          : null;
+      result.add(
+        s.isSeries
+            ? _CuratedShelf.series(
+                id: s.id,
+                title: s.title,
+                subtitle: s.subtitle,
+                eyebrowTag: eyebrow,
+                style: style,
+                series: s.series,
+              )
+            : _CuratedShelf.movies(
+                id: s.id,
+                title: s.title,
+                subtitle: s.subtitle,
+                eyebrowTag: eyebrow,
+                style: style,
+                movies: s.movies,
+              ),
+      );
+    }
+    return result;
+  }
+
+  List<_CuratedShelf> _buildCuratedMovieShelves(
+    VodHomeData home,
+    KromaController ctrl,
+  ) {
+    final seen = <String>{};
+    final pool = <VodItem>[];
+    for (final m in home.topMovies) {
+      final k = m.cleanTitle.toLowerCase();
+      if (seen.add(k)) pool.add(m);
+    }
+    for (final list in home.movieGenreRows.values) {
+      for (final m in list) {
+        final k = m.cleanTitle.toLowerCase();
+        if (seen.add(k)) pool.add(m);
+      }
+    }
+    if (pool.isEmpty) return const [];
+
+    final top10Keys = home.topMovies
+        .take(10)
+        .map((m) => m.cleanTitle.toLowerCase())
+        .toSet();
+    final curYear = DateTime.now().year;
+    final candidates = <_CuratedShelf>[];
+
+    void addIfEnough(
+      String id,
+      String title,
+      String subtitle,
+      List<VodItem> items,
+      int salt, {
+      String? eyebrowTag,
+      bool weekly = false,
+    }) {
+      if (items.length < 4) return;
+      candidates.add(
+        _CuratedShelf.movies(
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          eyebrowTag: eyebrowTag,
+          movies: weekly
+              ? _seededPick(items, _weeklySeed(salt))
+              : _dailyPick(items, salt),
+        ),
+      );
+    }
+
+    addIfEnough(
+      'mood_adrenaline',
+      'Para no soltar el sofá hoy',
+      'Acción, thriller y ritmo sin tregua',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'acción',
+              'accion',
+              'thriller',
+              'suspense',
+              'crimen',
+              'aventura',
+            }),
+          )
+          .toList(),
+      1,
+      eyebrowTag: 'Dosis de adrenalina',
+    );
+
+    addIfEnough(
+      'mood_gems',
+      'Joyas con nota alta que quizás te perdiste',
+      'Mejor valoradas fuera del Top 10',
+      pool
+          .where(
+            (m) =>
+                (m.rating ?? 0) >= 7.2 &&
+                !top10Keys.contains(m.cleanTitle.toLowerCase()),
+          )
+          .toList(),
+      2,
+      eyebrowTag: 'Joyas ocultas',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_feelgood',
+      'Noche de palomitas y buen rollo',
+      'Comedia, animación y cine ligero',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'comedia',
+              'animación',
+              'animacion',
+              'familia',
+            }),
+          )
+          .toList(),
+      3,
+      eyebrowTag: 'Plan ligero',
+    );
+
+    addIfEnough(
+      'mood_fresh',
+      'Recién salidas del horno',
+      'Estrenos recientes para descubrir hoy',
+      pool.where((m) => m.year != null && m.year! >= curYear - 2).toList(),
+      4,
+      eyebrowTag: 'Recién llegadas',
+    );
+
+    addIfEnough(
+      'mood_dark',
+      'Para ver con las luces apagadas',
+      'Ciencia ficción, misterio y terror',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'terror',
+              'misterio',
+              'ciencia ficción',
+              'ciencia ficcion',
+              'fantasía',
+              'fantasia',
+            }),
+          )
+          .toList(),
+      5,
+      eyebrowTag: 'Sesión nocturna',
+    );
+
+    addIfEnough(
+      'mood_classics',
+      'Clásicos que nunca fallan',
+      'Cine imprescindible anterior a 2010',
+      pool.where((m) => m.year != null && m.year! <= 2009).toList(),
+      6,
+      eyebrowTag: 'Imprescindibles',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_stories',
+      'Historias que dejan huella',
+      'Drama intenso y cine para recordar',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'drama',
+              'romance',
+              'historia',
+              'documental',
+              'biografía',
+            }),
+          )
+          .toList(),
+      7,
+      eyebrowTag: 'Cine con alma',
+    );
+
+    addIfEnough(
+      'mood_90s2000s',
+      'Nostalgia de los 90 y 2000',
+      'Dos décadas doradas del cine',
+      pool
+          .where((m) => m.year != null && m.year! >= 1990 && m.year! <= 2009)
+          .toList(),
+      8,
+      eyebrowTag: 'Viaje en el tiempo',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_mindbender',
+      'Te van a volar la cabeza',
+      'Giros, ciencia ficción y suspense inteligente',
+      pool
+          .where(
+            (m) =>
+                (m.rating ?? 0) >= 6.8 &&
+                _matchesAnyGenre(m.genres, m.canonicalGenre, {
+                  'ciencia ficción',
+                  'ciencia ficcion',
+                  'misterio',
+                  'thriller',
+                }),
+          )
+          .toList(),
+      9,
+      eyebrowTag: 'Para darle vueltas',
+    );
+
+    return _selectRotatingShelves(candidates, seedSalt: 101);
+  }
+
+  List<_CuratedShelf> _buildCuratedSeriesShelves(
+    VodHomeData home,
+    KromaController ctrl,
+  ) {
+    final seen = <String>{};
+    final pool = <SeriesSummary>[];
+    for (final s in home.topSeries) {
+      final k = s.seriesName.toLowerCase();
+      if (seen.add(k)) pool.add(s);
+    }
+    for (final list in home.seriesGenreRows.values) {
+      for (final s in list) {
+        final k = s.seriesName.toLowerCase();
+        if (seen.add(k)) pool.add(s);
+      }
+    }
+    if (pool.isEmpty) return const [];
+
+    final top10Keys = home.topSeries
+        .take(10)
+        .map((s) => s.seriesName.toLowerCase())
+        .toSet();
+    final curYear = DateTime.now().year;
+    final candidates = <_CuratedShelf>[];
+
+    void addIfEnough(
+      String id,
+      String title,
+      String subtitle,
+      List<SeriesSummary> items,
+      int salt, {
+      String? eyebrowTag,
+      bool weekly = false,
+    }) {
+      if (items.length < 4) return;
+      candidates.add(
+        _CuratedShelf.series(
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          eyebrowTag: eyebrowTag,
+          series: weekly
+              ? _seededPick(items, _weeklySeed(salt))
+              : _dailyPick(items, salt),
+        ),
+      );
+    }
+
+    addIfEnough(
+      'mood_express',
+      'Maratón exprés de fin de semana',
+      'Miniseries y 1 temporada para devorar del tirón',
+      pool.where((s) => s.seasonCount <= 1).toList(),
+      11,
+      eyebrowTag: 'Finde perfecto',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_longrun',
+      'Para engancharse durante semanas',
+      '3 o más temporadas con historia para rato',
+      pool.where((s) => s.seasonCount >= 3).toList(),
+      12,
+      eyebrowTag: 'Larga duración',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_thriller',
+      'Solo un episodio más y a dormir',
+      'Thriller, crimen y giros inesperados',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'thriller',
+              'crimen',
+              'acción',
+              'accion',
+              'misterio',
+              'ciencia ficción',
+              'ciencia ficcion',
+            }),
+          )
+          .toList(),
+      13,
+      eyebrowTag: 'Alta tensión',
+    );
+
+    addIfEnough(
+      'mood_light',
+      'Para desconectar sin pensar',
+      'Comedia, animación y episodios ligeros',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'comedia',
+              'animación',
+              'animacion',
+              'familia',
+            }),
+          )
+          .toList(),
+      14,
+      eyebrowTag: 'Modo relax',
+    );
+
+    addIfEnough(
+      'mood_fresh_series',
+      'Lo más nuevo para empezar hoy',
+      'Estrenos recientes de tu catálogo',
+      pool.where((s) => s.year != null && s.year! >= curYear - 2).toList(),
+      15,
+      eyebrowTag: 'Estrenos',
+    );
+
+    addIfEnough(
+      'mood_gems_series',
+      'Joyas con nota alta que quizás te perdiste',
+      'Imprescindibles fuera del Top 10',
+      pool
+          .where(
+            (s) =>
+                (s.rating ?? 0) >= 7.2 &&
+                !top10Keys.contains(s.seriesName.toLowerCase()),
+          )
+          .toList(),
+      16,
+      eyebrowTag: 'Joyas ocultas',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_worlds',
+      'Universos para perderse',
+      'Fantasía, ciencia ficción y aventura',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'ciencia ficción',
+              'ciencia ficcion',
+              'fantasía',
+              'fantasia',
+              'aventura',
+            }),
+          )
+          .toList(),
+      17,
+      eyebrowTag: 'Otros mundos',
+    );
+
+    return _selectRotatingShelves(candidates, seedSalt: 202);
   }
 
   // =========================================================================
@@ -1262,60 +1866,89 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
           : null,
     );
 
-    final compactHeight = MediaQuery.sizeOf(context).height < 640;
+    final viewportH = MediaQuery.sizeOf(context).height;
+    final compactHeight = viewportH < 640;
+    final heroHeight = compactHeight
+        ? 360.0
+        : (viewportH * 0.56).clamp(440.0, 560.0);
 
     return RepaintBoundary(
       child: MouseRegion(
         onEnter: (_) => _hovered = true,
         onExit: (_) => _hovered = false,
-        child: SizedBox(
-          height: compactHeight ? 308 : 412,
-          width: double.infinity,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // Cinema backdrop (lightweight instant swap on Android TV, smooth fade on desktop)
-              if (isAndroid)
-                heroBackdrop
-              else
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 460),
-                  child: heroBackdrop,
-                ),
-
-              // Left-to-right matte theater scrim
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    stops: [0.0, 0.38, 0.72, 1.0],
-                    colors: [
-                      Color(0xFA0E0F12),
-                      Color(0xDF0E0F12),
-                      Color(0x520E0F12),
-                      Color(0x180E0F12),
-                    ],
-                  ),
-                ),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            isAndroid ? 20 : 28,
+            12,
+            isAndroid ? 20 : 28,
+            6,
+          ),
+          child: Container(
+            height: heroHeight,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.10),
+                width: 1.0,
               ),
-
-              // Bottom seamless melt into canvas
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    stops: [0.0, 0.52, 0.85, 1.0],
-                    colors: [
-                      Color(0x560E0F12),
-                      Colors.transparent,
-                      Color(0xCC0E0F12),
-                      Color(0xFF0E0F12),
+              boxShadow: isAndroid
+                  ? null
+                  : [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        blurRadius: 28,
+                        offset: const Offset(0, 12),
+                      ),
                     ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(17),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  // Cinema backdrop (lightweight instant swap on Android TV, smooth fade on desktop)
+                  if (isAndroid)
+                    heroBackdrop
+                  else
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 460),
+                      child: heroBackdrop,
+                    ),
+
+                  // Netflix / Apple TV style left-side readable scrim (keeps right artwork bright & visual)
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        stops: [0.0, 0.34, 0.62, 1.0],
+                        colors: [
+                          Color(0xE80A0B0E),
+                          Color(0xA60A0B0E),
+                          Color(0x260A0B0E),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
                   ),
-                ),
-              ),
+
+                  // Bottom cinema gradient for pill buttons & metadata legibility
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0.0, 0.48, 0.80, 1.0],
+                        colors: [
+                          Color(0x420A0B0E),
+                          Colors.transparent,
+                          Color(0xB80A0B0E),
+                          Color(0xF00A0B0E),
+                        ],
+                      ),
+                    ),
+                  ),
 
               // Main Editorial Content & Unified Focusable Action Row
               // (placed FIRST in widget tree so ↓ from TopHeaderBar always lands on "Ver detalles")
@@ -1360,41 +1993,35 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontFamily: AppFonts.display,
-                                  fontSize: compactHeight ? 36 : 44,
+                                  fontSize: compactHeight ? 42 : 56,
                                   fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.2,
-                                  height: 1.02,
-                                  color: AppColors.ink,
+                                  letterSpacing: 0.6,
+                                  height: 0.98,
+                                  color: Colors.white,
                                   shadows: isAndroid
                                       ? null
                                       : const [
                                           Shadow(
                                             color: Colors.black87,
-                                            blurRadius: 20,
+                                            blurRadius: 24,
                                           ),
                                         ],
                                 ),
                               ),
-                              const SizedBox(height: 8),
+                              const SizedBox(height: 10),
                               if (metaPieces.isNotEmpty)
-                                Wrap(
-                                  spacing: 16,
-                                  runSpacing: 4,
-                                  children: metaPieces
-                                      .map(
-                                        (piece) => Text(
-                                          piece,
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w500,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                            color: AppColors.inkSecondary,
-                                          ),
-                                        ),
-                                      )
-                                      .toList(),
+                                Text(
+                                  metaPieces.join('  •  '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    fontFeatures: const [
+                                      FontFeature.tabularFigures(),
+                                    ],
+                                    color: Colors.white.withValues(alpha: 0.88),
+                                  ),
                                 ),
                               const SizedBox(height: 8),
                               MultiSourceRatingBreakdown(
@@ -1407,24 +2034,24 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                                 compact: true,
                               ),
                               if (plot != null && plot.trim().isNotEmpty) ...[
-                                const SizedBox(height: 10),
+                                const SizedBox(height: 12),
                                 Text(
                                   plot.trim(),
                                   maxLines: compactHeight ? 2 : 3,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    height: 1.44,
-                                    color: Color(0xFFB5B9C4),
+                                  style: TextStyle(
+                                    fontSize: 13.8,
+                                    height: 1.46,
+                                    color: Colors.white.withValues(alpha: 0.82),
                                   ),
                                 ),
                               ],
                             ],
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 20),
 
-                        // Unified focusable row: Primary CTAs + Favorite + Carousel Prev/Dots/Next
+                        // Unified focusable row: Netflix/Apple TV Pill CTAs + Carousel Dots
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.center,
                           children: [
@@ -1434,26 +2061,36 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                                 runSpacing: 8,
                                 crossAxisAlignment: WrapCrossAlignment.center,
                                 children: [
-                                  _HeroActionButton(
-                                    focusNode: widget.primaryCtaFocusNode,
-                                    label: 'Ver detalles',
-                                    primary: true,
-                                    onTap: () {
-                                      if (movie != null) {
-                                        widget.onOpenMovieDetail(movie);
-                                      } else if (series != null) {
-                                        widget.onOpenSeriesDetail(series);
-                                      }
-                                    },
-                                  ),
-                                  if (movie != null)
+                                  if (movie != null) ...[
                                     _HeroActionButton(
+                                      focusNode: widget.primaryCtaFocusNode,
                                       icon: Icons.play_arrow_rounded,
                                       label: movie.hasResume
                                           ? 'Continuar'
                                           : 'Reproducir',
+                                      primary: true,
                                       onTap: () => widget.onPlayMovie(movie),
                                     ),
+                                    _HeroActionButton(
+                                      label: 'Más información',
+                                      onTap: () =>
+                                          widget.onOpenMovieDetail(movie),
+                                    ),
+                                  ] else if (series != null) ...[
+                                    _HeroActionButton(
+                                      focusNode: widget.primaryCtaFocusNode,
+                                      icon: Icons.play_arrow_rounded,
+                                      label: 'Ver episodios',
+                                      primary: true,
+                                      onTap: () =>
+                                          widget.onOpenSeriesDetail(series),
+                                    ),
+                                    _HeroActionButton(
+                                      label: 'Más información',
+                                      onTap: () =>
+                                          widget.onOpenSeriesDetail(series),
+                                    ),
+                                  ],
                                   _HeroIconControl(
                                     icon: isFav
                                         ? Icons.favorite_rounded
@@ -1606,6 +2243,8 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
           ),
         ),
       ),
+        ),
+      ),
     );
   }
 }
@@ -1636,29 +2275,30 @@ class _HeroActionButton extends StatelessWidget {
             ? (focused
                 ? Colors.white
                 : (highlighted
-                    ? AppColors.ink.withValues(alpha: 0.92)
-                    : AppColors.ink))
+                    ? Colors.white.withValues(alpha: 0.90)
+                    : Colors.white))
             : (focused
-                ? AppColors.surfaceLift
+                ? Colors.white.withValues(alpha: 0.28)
                 : (highlighted
-                    ? AppColors.ink.withValues(alpha: 0.18)
-                    : AppColors.ink.withValues(alpha: 0.10)));
-        final fg = primary ? AppColors.canvas : AppColors.ink;
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : Colors.white.withValues(alpha: 0.14)));
+        final fg = primary ? Colors.black : Colors.white;
 
-        return Container(
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
           padding: EdgeInsets.symmetric(
-            horizontal: primary ? 20 : 16,
-            vertical: 10,
+            horizontal: primary ? 26 : 22,
+            vertical: 11.5,
           ),
           decoration: BoxDecoration(
             color: bg,
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: focused
-                  ? (primary ? AppColors.signalAmber : AppColors.focusRing)
+                  ? AppColors.focusRing
                   : (primary
                       ? Colors.transparent
-                      : AppColors.ink.withValues(alpha: 0.22)),
+                      : Colors.white.withValues(alpha: 0.16)),
               width: focused ? 2.2 : 1.0,
             ),
           ),
@@ -1666,14 +2306,14 @@ class _HeroActionButton extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon, size: 18, color: fg),
+                Icon(icon, size: 20, color: fg),
                 const SizedBox(width: 6),
               ],
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
                   color: fg,
                 ),
               ),
@@ -1705,21 +2345,22 @@ class _HeroIconControl extends StatelessWidget {
       child: TvFocusable(
         onTap: onTap,
         ensureVisibleOnFocus: false,
-        builder: (context, highlighted, focused) => Container(
-          width: 38,
-          height: 38,
+        builder: (context, highlighted, focused) => AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          width: 40,
+          height: 40,
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: focused
-                ? AppColors.surfaceLift
+                ? Colors.white.withValues(alpha: 0.28)
                 : (highlighted
-                    ? AppColors.ink.withValues(alpha: 0.18)
-                    : AppColors.ink.withValues(alpha: 0.09)),
-            borderRadius: BorderRadius.circular(8),
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : Colors.white.withValues(alpha: 0.14)),
+            shape: BoxShape.circle,
             border: Border.all(
               color: focused
                   ? AppColors.focusRing
-                  : AppColors.ink.withValues(alpha: 0.16),
+                  : Colors.white.withValues(alpha: 0.16),
               width: focused ? 2.0 : 1.0,
             ),
           ),
@@ -1761,12 +2402,12 @@ class _HeroGhostAction extends StatelessWidget {
           color: focused
               ? AppColors.surfaceLift
               : (highlighted
-                  ? AppColors.canvas.withValues(alpha: 0.65)
-                  : Colors.black.withValues(alpha: 0.28)),
-          borderRadius: BorderRadius.circular(7),
+                  ? Colors.white.withValues(alpha: 0.10)
+                  : Colors.transparent),
+          borderRadius: BorderRadius.circular(999),
           border: Border.all(
             color: focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.8,
+            width: 1.6,
           ),
         ),
         child: Row(

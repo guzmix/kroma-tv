@@ -22,6 +22,8 @@ class NuvioShelfFocusHandle {
 class NuvioHorizontalShelf extends StatefulWidget {
   final String title;
   final String? badgeText;
+  final String? eyebrowTag;
+  final bool spotlightSurface;
   final VoidCallback? onSeeAll;
   final double height;
   final int itemCount;
@@ -35,6 +37,8 @@ class NuvioHorizontalShelf extends StatefulWidget {
     super.key,
     required this.title,
     this.badgeText,
+    this.eyebrowTag,
+    this.spotlightSurface = false,
     this.onSeeAll,
     required this.height,
     required this.itemCount,
@@ -156,81 +160,67 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: EdgeInsets.fromLTRB(isAndroid ? 22 : 28, 16, isAndroid ? 22 : 28, 2),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+          padding: EdgeInsets.fromLTRB(
+            widget.spotlightSurface ? 22 : (isAndroid ? 22 : 28),
+            widget.spotlightSurface ? 18 : 20,
+            widget.spotlightSurface ? 22 : (isAndroid ? 22 : 28),
+            4,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                widget.title,
-                style: TextStyle(
-                  fontSize: isAndroid ? 16.5 : 17.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -0.25,
-                  color: AppColors.ink,
-                ),
-              ),
-              if (widget.badgeText != null &&
-                  widget.badgeText!.isNotEmpty) ...[
-                const SizedBox(width: 12),
-                Text(
-                  widget.badgeText!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.inkMuted,
-                  ),
-                ),
-              ],
-              const Spacer(),
-              if (widget.onSeeAll != null)
-                ExcludeFocus(
-                  child: TvFocusable(
-                    onTap: widget.onSeeAll,
-                    builder: (context, highlighted, focused) => Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: focused
-                            ? AppColors.surfaceLift
-                            : (highlighted
-                                ? AppColors.ink.withValues(alpha: 0.06)
-                                : Colors.transparent),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(
-                          color: focused
-                              ? AppColors.focusRing
-                              : Colors.transparent,
-                          width: 1.5,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Ver todo',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
-                              color: (focused || highlighted)
-                                  ? AppColors.ink
-                                  : AppColors.inkSecondary,
-                            ),
-                          ),
-                          const SizedBox(width: 2),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 16,
-                            color: (focused || highlighted)
-                                ? AppColors.ink
-                                : AppColors.inkMuted,
-                          ),
-                        ],
-                      ),
+              if (widget.eyebrowTag != null &&
+                  widget.eyebrowTag!.isNotEmpty) ...[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    widget.eyebrowTag!.toUpperCase(),
+                    style: const TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 1.2,
+                      color: AppColors.inkMuted,
                     ),
                   ),
                 ),
+              ],
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: Text(
+                      widget.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: widget.spotlightSurface
+                            ? (isAndroid ? 18.5 : 20.5)
+                            : (isAndroid ? 17 : 18.5),
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.25,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                  ),
+                  if (widget.badgeText != null &&
+                      widget.badgeText!.isNotEmpty) ...[
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Text(
+                        widget.badgeText!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppColors.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ],
           ),
         ),
@@ -268,12 +258,13 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                       isAndroid ? 220 : 480,
                     ),
                     padding: EdgeInsets.symmetric(
-                      horizontal: isAndroid ? 22 : 28,
+                      horizontal:
+                          widget.spotlightSurface ? 22 : (isAndroid ? 22 : 28),
                       vertical: 8,
                     ),
                     itemCount: widget.itemCount,
                     separatorBuilder: (_, _) =>
-                        SizedBox(width: isAndroid ? 11 : 12),
+                        SizedBox(width: isAndroid ? 12 : 14),
                     itemBuilder: widget.itemBuilder,
                   ),
                   if (!isAndroid && _hovered && _canScrollLeft)
@@ -308,14 +299,415 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       ],
     );
 
+    final wrapped = widget.spotlightSurface
+        ? Container(
+            margin: EdgeInsets.fromLTRB(
+              isAndroid ? 16 : 24,
+              12,
+              isAndroid ? 16 : 24,
+              6,
+            ),
+            padding: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF171A23),
+                  Color(0xFF12141B),
+                ],
+              ),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.08),
+              ),
+            ),
+            child: content,
+          )
+        : content;
+
     return RepaintBoundary(
       child: isAndroid
-          ? content
+          ? wrapped
           : MouseRegion(
               onEnter: (_) => setState(() => _hovered = true),
               onExit: (_) => setState(() => _hovered = false),
-              child: content,
+              child: wrapped,
             ),
+    );
+  }
+}
+
+/// Netflix-style outlined rank numeral tucked cleanly to the left of a poster card.
+class RankedPosterCard extends StatelessWidget {
+  final int rank;
+  final Widget posterCard;
+
+  const RankedPosterCard({
+    super.key,
+    required this.rank,
+    required this.posterCard,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final rankStr = '$rank';
+    final isDoubleDigit = rank >= 10;
+    final numeralWidth = isDoubleDigit ? 78.0 : 54.0;
+    final fontSize = isDoubleDigit ? 102.0 : 122.0;
+    final strokeColor = rank <= 3
+        ? AppColors.signalAmber.withValues(alpha: 0.80)
+        : const Color(0xFF5D6475);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        SizedBox(
+          width: numeralWidth,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 52),
+            child: Align(
+              alignment: Alignment.bottomRight,
+              child: Transform.translate(
+                offset: const Offset(10, 4),
+                child: Stack(
+                  children: [
+                    Text(
+                      rankStr,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontFamily: AppFonts.display,
+                        fontSize: fontSize,
+                        fontWeight: FontWeight.w800,
+                        height: 0.82,
+                        letterSpacing: isDoubleDigit ? -4.5 : -2.0,
+                        foreground: Paint()
+                          ..style = PaintingStyle.stroke
+                          ..strokeWidth = 2.6
+                          ..color = strokeColor,
+                      ),
+                    ),
+                    Text(
+                      rankStr,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontFamily: AppFonts.display,
+                        fontSize: fontSize,
+                        fontWeight: FontWeight.w800,
+                        height: 0.82,
+                        letterSpacing: isDoubleDigit ? -4.5 : -2.0,
+                        color: const Color(0xFF0E0F12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        posterCard,
+      ],
+    );
+  }
+}
+
+/// Wide 16:9 cinema backdrop card for atmospheric curated shelves.
+class LandscapeShowcaseCard extends StatefulWidget {
+  final String title;
+  final String? backdropUrl;
+  final String? posterUrl;
+  final int? year;
+  final double? rating;
+  final String? subtitle;
+  final String? plot;
+  final bool isFavorite;
+  final double width;
+  final VoidCallback onTap;
+  final VoidCallback onToggleFavorite;
+  final VoidCallback? onNeedMetadata;
+  final bool metadataFetched;
+
+  const LandscapeShowcaseCard({
+    super.key,
+    required this.title,
+    required this.backdropUrl,
+    required this.posterUrl,
+    required this.year,
+    required this.rating,
+    this.subtitle,
+    this.plot,
+    required this.isFavorite,
+    this.width = 316,
+    required this.onTap,
+    required this.onToggleFavorite,
+    this.onNeedMetadata,
+    required this.metadataFetched,
+  });
+
+  @override
+  State<LandscapeShowcaseCard> createState() => _LandscapeShowcaseCardState();
+}
+
+class _LandscapeShowcaseCardState extends State<LandscapeShowcaseCard> {
+  bool _requestedMeta = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!PlatformCapabilities.isAndroid) {
+      _triggerLazyEnrichment();
+    }
+  }
+
+  void _triggerLazyEnrichment() {
+    if (!_requestedMeta &&
+        !widget.metadataFetched &&
+        widget.onNeedMetadata != null) {
+      _requestedMeta = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onNeedMetadata!();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isAndroid = PlatformCapabilities.isAndroid;
+    final imgUrl = (widget.backdropUrl != null &&
+            widget.backdropUrl!.startsWith('http'))
+        ? widget.backdropUrl
+        : widget.posterUrl;
+    final metaParts = <String>[
+      if (widget.subtitle != null && widget.subtitle!.isNotEmpty)
+        widget.subtitle!,
+      if (widget.year != null) '${widget.year}',
+    ];
+
+    return RepaintBoundary(
+      child: SizedBox(
+        width: widget.width,
+        child: TvFocusable(
+          onTap: widget.onTap,
+          builder: (context, highlighted, focused) {
+            if (isAndroid && focused) _triggerLazyEnrichment();
+
+            final card = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: highlighted
+                            ? Colors.white
+                            : Colors.white.withValues(alpha: 0.08),
+                        width: highlighted ? 2.4 : 1.0,
+                      ),
+                      boxShadow: (!isAndroid && highlighted)
+                          ? [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.60),
+                                blurRadius: 20,
+                                offset: const Offset(0, 8),
+                              ),
+                            ]
+                          : null,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(highlighted ? 9.6 : 11),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (imgUrl != null && imgUrl.startsWith('http'))
+                            CachedNetworkImage(
+                              imageUrl: imgUrl,
+                              fit: BoxFit.cover,
+                              alignment: const Alignment(0, -0.22),
+                              memCacheWidth: isAndroid ? 480 : 680,
+                              filterQuality: isAndroid
+                                  ? FilterQuality.low
+                                  : FilterQuality.medium,
+                              fadeInDuration: isAndroid
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 140),
+                              fadeOutDuration: Duration.zero,
+                              errorWidget: (_, _, _) => Container(
+                                color: AppColors.surfaceElevated,
+                                alignment: Alignment.center,
+                                child: const Icon(
+                                  Icons.movie_outlined,
+                                  color: AppColors.inkMuted,
+                                ),
+                              ),
+                            )
+                          else
+                            Container(color: AppColors.surfaceElevated),
+
+                          // Bottom cinema vignette
+                          Positioned.fill(
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  stops: const [0.0, 0.38, 1.0],
+                                  colors: [
+                                    Colors.transparent,
+                                    Colors.transparent,
+                                    Colors.black.withValues(alpha: 0.88),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          if (highlighted || widget.isFavorite)
+                            Positioned(
+                              right: 8,
+                              top: 8,
+                              child: GestureDetector(
+                                onTap: widget.onToggleFavorite,
+                                child: Container(
+                                  padding: const EdgeInsets.all(5.5),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.62),
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Colors.white.withValues(alpha: 0.16),
+                                    ),
+                                  ),
+                                  child: Icon(
+                                    widget.isFavorite
+                                        ? Icons.favorite_rounded
+                                        : Icons.favorite_border_rounded,
+                                    size: 14,
+                                    color: widget.isFavorite
+                                        ? AppColors.onAirRed
+                                        : Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                          Positioned(
+                            left: 12,
+                            right: 12,
+                            bottom: 10,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    widget.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: AppFonts.display,
+                                      fontSize: 21,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.3,
+                                      height: 1.0,
+                                      color: Colors.white,
+                                      shadows: [
+                                        Shadow(
+                                          color: Colors.black87,
+                                          blurRadius: 10,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (widget.rating != null) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.65),
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.14),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.star_rounded,
+                                          size: 11.5,
+                                          color: AppColors.signalAmber,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          widget.rating!.toStringAsFixed(1),
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 7),
+                if (metaParts.isNotEmpty)
+                  Text(
+                    metaParts.join('  •  '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: highlighted
+                          ? Colors.white
+                          : AppColors.inkSecondary,
+                    ),
+                  ),
+                if (widget.plot != null && widget.plot!.trim().isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.plot!.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.inkMuted,
+                    ),
+                  ),
+                ],
+              ],
+            );
+
+            if (isAndroid) return card;
+            return AnimatedScale(
+              scale: highlighted ? 1.025 : 1.0,
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              child: card,
+            );
+          },
+        ),
+      ),
     );
   }
 }
@@ -739,22 +1131,21 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 194 : 210,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 224 : 256,
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: bgColors,
               ),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.4)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: Stack(
@@ -799,9 +1190,9 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
           'NETFLIX',
           style: TextStyle(
             fontFamily: AppFonts.display,
-            fontSize: 32,
+            fontSize: 38,
             fontWeight: FontWeight.w700,
-            letterSpacing: 2.2,
+            letterSpacing: 2.4,
             color: Color(0xFFE50914),
           ),
         );
@@ -812,16 +1203,16 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'prime video',
               style: TextStyle(
-                fontSize: 21,
+                fontSize: 24,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.5,
                 color: AppColors.ink,
               ),
             ),
-            SizedBox(height: 3),
+            SizedBox(height: 4),
             SizedBox(
-              width: 52,
-              height: 2.5,
+              width: 60,
+              height: 3,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: Color(0xFF00A8E1),
@@ -839,7 +1230,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'Disney',
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 30,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.4,
                 fontStyle: FontStyle.italic,
@@ -849,7 +1240,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               '+',
               style: TextStyle(
-                fontSize: 25,
+                fontSize: 29,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF56C2F0),
               ),
@@ -865,7 +1256,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'HBO',
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 30,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.4,
                 color: AppColors.ink,
@@ -875,7 +1266,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'max',
               style: TextStyle(
-                fontSize: 22,
+                fontSize: 25,
                 fontWeight: FontWeight.w400,
                 letterSpacing: -0.4,
                 color: Color(0xFFD9C9F2),
@@ -887,7 +1278,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return const Text(
           'Apple TV+',
           style: TextStyle(
-            fontSize: 21,
+            fontSize: 24,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.5,
             color: AppColors.ink,
@@ -897,7 +1288,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return const Text(
           'hulu',
           style: TextStyle(
-            fontSize: 29,
+            fontSize: 34,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.6,
             color: Color(0xFF1CE783),
@@ -907,7 +1298,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return Text(
           name,
           style: const TextStyle(
-            fontSize: 20,
+            fontSize: 22,
             fontWeight: FontWeight.w600,
             color: AppColors.ink,
           ),
@@ -961,22 +1352,21 @@ class _UnifiedGenreCardState extends State<UnifiedGenreCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 198 : 216,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 232 : 268,
             decoration: BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.45)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1023,8 +1413,8 @@ class _UnifiedGenreCardState extends State<UnifiedGenreCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.ink,
                             ),
                           ),
@@ -1104,32 +1494,31 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 182 : 196,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 214 : 244,
             decoration: BoxDecoration(
               color: highlighted ? AppColors.surfaceElevated : AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.4)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 children: [
                   Positioned(
                     right: 12,
-                    top: -8,
+                    top: -10,
                     child: Text(
                       bigText,
                       style: TextStyle(
                         fontFamily: AppFonts.display,
-                        fontSize: 72,
+                        fontSize: 88,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -1.5,
                         height: 0.95,
@@ -1141,9 +1530,9 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                     ),
                   ),
                   Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: 12,
+                    left: 16,
+                    right: 16,
+                    bottom: 14,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
@@ -1154,8 +1543,8 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.ink,
                             ),
                           ),
@@ -1219,22 +1608,21 @@ class PersonShelfCardTile extends StatelessWidget {
       child: TvFocusable(
         onTap: onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 198 : 216,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 228 : 260,
             decoration: BoxDecoration(
               color: highlighted ? AppColors.surfaceElevated : AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.42)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1294,8 +1682,8 @@ class PersonShelfCardTile extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 14.2,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
                             color: AppColors.ink,
                           ),
                         ),

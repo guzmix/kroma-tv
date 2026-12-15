@@ -56,6 +56,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _seriesTabNode = FocusNode(debugLabel: 'SeriesTab');
   final FocusNode _liveGuideNode = FocusNode(debugLabel: 'LiveGuideSurface');
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
+  final VodCatalogFocusHandle _vodFocusHandle = VodCatalogFocusHandle();
   final FocusNode _videoSurfaceNode = FocusNode(debugLabel: 'VideoSurface');
   final FocusNode _osdBarNode = FocusNode(debugLabel: 'OsdControlsBar');
   final FocusNode _osdTitleNode = FocusNode(debugLabel: 'OsdTitle');
@@ -804,7 +805,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _focusLiveGuide();
         return KeyEventResult.handled;
       }
-      if (_focusFirstVodChild()) {
+      if (_vodFocusHandle.focusHero() || _focusFirstVodChild()) {
         return KeyEventResult.handled;
       }
     }
@@ -1155,6 +1156,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         skipTraversal: true,
                         child: VodCatalogView(
                           isSeries: false,
+                          focusHandle: _vodFocusHandle,
                           onOpenPlaylists: _openPlaylistDialog,
                         ),
                       ),
@@ -1164,6 +1166,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         skipTraversal: true,
                         child: VodCatalogView(
                           isSeries: true,
+                          focusHandle: _vodFocusHandle,
                           onOpenPlaylists: _openPlaylistDialog,
                         ),
                       ),

@@ -302,6 +302,9 @@ class _LetterboxdDots extends StatelessWidget {
 class VodPosterCard extends StatefulWidget {
   final String title;
   final String? posterUrl;
+  final String? backdropUrl;
+  final String? plot;
+  final String? genres;
   final int? year;
   final double? rating;
   final bool metadataFetched;
@@ -310,6 +313,8 @@ class VodPosterCard extends StatefulWidget {
   final String? subtitleExtra;
   final double watchProgress;
   final bool isFavorite;
+  final double? collapsedWidth;
+  final double? expandedWidth;
   final VoidCallback onTap;
   final VoidCallback onToggleFavorite;
   final VoidCallback? onNeedMetadata;
@@ -318,6 +323,9 @@ class VodPosterCard extends StatefulWidget {
     super.key,
     required this.title,
     required this.posterUrl,
+    this.backdropUrl,
+    this.plot,
+    this.genres,
     required this.year,
     required this.rating,
     required this.metadataFetched,
@@ -326,6 +334,8 @@ class VodPosterCard extends StatefulWidget {
     this.subtitleExtra,
     this.watchProgress = 0.0,
     required this.isFavorite,
+    this.collapsedWidth,
+    this.expandedWidth,
     required this.onTap,
     required this.onToggleFavorite,
     this.onNeedMetadata,
@@ -384,43 +394,60 @@ class _VodPosterCardState extends State<VodPosterCard> {
             _triggerLazyEnrichment();
           }
 
+          final canExpand = widget.collapsedWidth != null &&
+              widget.expandedWidth != null;
+          final isExpanded = canExpand && highlighted;
+          final hasBackdrop = widget.backdropUrl != null &&
+              widget.backdropUrl!.startsWith('http');
+          final activeImageUrl = isExpanded && hasBackdrop
+              ? widget.backdropUrl
+              : widget.posterUrl;
+          final expandedMeta = _buildExpandedMetaLine();
+          final cleanPlot = widget.plot?.trim();
+
           final cardContent = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
-                child: Container(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
                   decoration: BoxDecoration(
                     color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(7),
+                    borderRadius: BorderRadius.circular(isExpanded ? 11 : 8),
                     border: Border.all(
-                      color: focused
-                          ? AppColors.focusRing
-                          : (highlighted
-                              ? AppColors.ink.withValues(alpha: 0.45)
-                              : Colors.transparent),
-                      width: focused ? 2.0 : 1.2,
+                      color: highlighted
+                          ? Colors.white
+                          : Colors.white.withValues(alpha: 0.06),
+                      width: highlighted ? 2.4 : 1.0,
                     ),
                     boxShadow: (!isAndroid && highlighted)
                         ? [
                             BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.48),
-                              blurRadius: 14,
-                              offset: const Offset(0, 6),
+                              color: Colors.black.withValues(alpha: 0.65),
+                              blurRadius: 20,
+                              offset: const Offset(0, 8),
                             ),
                           ]
                         : null,
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(focused ? 5.5 : 7),
+                    borderRadius: BorderRadius.circular(
+                      isExpanded ? 8.8 : (highlighted ? 6.0 : 7.0),
+                    ),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        if (widget.posterUrl != null &&
-                            widget.posterUrl!.startsWith('http'))
+                        if (activeImageUrl != null &&
+                            activeImageUrl.startsWith('http'))
                           CachedNetworkImage(
-                            imageUrl: widget.posterUrl!,
+                            imageUrl: activeImageUrl,
                             fit: BoxFit.cover,
-                            memCacheWidth: isAndroid ? 200 : 300,
+                            alignment: isExpanded
+                                ? const Alignment(0, -0.2)
+                                : Alignment.center,
+                            memCacheWidth: isExpanded
+                                ? (isAndroid ? 480 : 640)
+                                : (isAndroid ? 200 : 300),
                             filterQuality: isAndroid
                                 ? FilterQuality.low
                                 : FilterQuality.medium,
@@ -436,18 +463,22 @@ class _VodPosterCardState extends State<VodPosterCard> {
                         else
                           _PosterFallback(title: widget.title),
 
-                        // Subtle bottom vignette for unboxed rating & rank legibility
+                        // Bottom vignette for title / rating / rank legibility
                         Positioned.fill(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.topCenter,
                                 end: Alignment.bottomCenter,
-                                stops: const [0.0, 0.60, 1.0],
+                                stops: isExpanded
+                                    ? const [0.0, 0.35, 1.0]
+                                    : const [0.0, 0.58, 1.0],
                                 colors: [
                                   Colors.transparent,
                                   Colors.transparent,
-                                  Colors.black.withValues(alpha: 0.86),
+                                  Colors.black.withValues(
+                                    alpha: isExpanded ? 0.90 : 0.86,
+                                  ),
                                 ],
                               ),
                             ),
@@ -457,21 +488,24 @@ class _VodPosterCardState extends State<VodPosterCard> {
                         // Subtle favorite button only on hover/focus or if saved
                         if (highlighted || widget.isFavorite)
                           Positioned(
-                            right: 5,
-                            top: 5,
+                            right: 7,
+                            top: 7,
                             child: GestureDetector(
                               onTap: widget.onToggleFavorite,
                               child: Container(
-                                padding: const EdgeInsets.all(4.5),
+                                padding: const EdgeInsets.all(5),
                                 decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.56),
+                                  color: Colors.black.withValues(alpha: 0.62),
                                   shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.16),
+                                  ),
                                 ),
                                 child: Icon(
                                   widget.isFavorite
                                       ? Icons.favorite_rounded
                                       : Icons.favorite_border_rounded,
-                                  size: 13.5,
+                                  size: 14,
                                   color: widget.isFavorite
                                       ? AppColors.onAirRed
                                       : AppColors.ink,
@@ -480,8 +514,95 @@ class _VodPosterCardState extends State<VodPosterCard> {
                             ),
                           ),
 
-                        // Editorial unboxed rank numeral (Top 25) + unboxed rating
-                        if (hasRank || score != null || !widget.metadataFetched)
+                        // Expanded showcase title + rating inside bottom of card (Netflix TV style)
+                        if (isExpanded)
+                          Positioned(
+                            left: 12,
+                            right: 12,
+                            bottom: widget.watchProgress > 0 ? 11 : 10,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (hasRank) ...[
+                                  Text(
+                                    '#${widget.rankNumber}',
+                                    style: TextStyle(
+                                      fontFamily: AppFonts.display,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      height: 0.95,
+                                      color: widget.rankNumber! <= 3
+                                          ? AppColors.signalAmber
+                                          : AppColors.ink,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    widget.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: AppFonts.display,
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w700,
+                                      letterSpacing: 0.3,
+                                      height: 1.0,
+                                      color: Colors.white,
+                                      shadows: [
+                                        Shadow(
+                                          color: Colors.black87,
+                                          blurRadius: 10,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                if (score != null) ...[
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 2.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.65),
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(alpha: 0.16),
+                                      ),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.star_rounded,
+                                          size: 11.5,
+                                          color: AppColors.signalAmber,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          score.toStringAsFixed(1),
+                                          style: const TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          )
+                        else if (hasRank ||
+                            score != null ||
+                            !widget.metadataFetched)
                           Positioned(
                             left: 8,
                             right: 8,
@@ -574,36 +695,90 @@ class _VodPosterCardState extends State<VodPosterCard> {
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                widget.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.2,
-                  fontWeight: highlighted ? FontWeight.w600 : FontWeight.w500,
-                  color: highlighted
-                      ? AppColors.ink
-                      : AppColors.ink.withValues(alpha: 0.9),
+              const SizedBox(height: 8),
+              if (isExpanded)
+                SizedBox(
+                  height: 46,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        expandedMeta.isNotEmpty ? expandedMeta : widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 2.5),
+                      Text(
+                        (cleanPlot != null && cleanPlot.isNotEmpty)
+                            ? cleanPlot
+                            : _buildSubline(),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10.8,
+                          height: 1.25,
+                          color: AppColors.inkSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                SizedBox(
+                  height: canExpand ? 46 : null,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.2,
+                          fontWeight:
+                              highlighted ? FontWeight.w600 : FontWeight.w500,
+                          color: highlighted
+                              ? AppColors.ink
+                              : AppColors.ink.withValues(alpha: 0.9),
+                        ),
+                      ),
+                      const SizedBox(height: 1.5),
+                      Text(
+                        _buildSubline(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10.6,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 1.5),
-              Text(
-                _buildSubline(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 10.6,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkMuted,
-                ),
-              ),
             ],
           );
 
+          if (canExpand) {
+            return AnimatedContainer(
+              duration: Duration(milliseconds: isAndroid ? 180 : 230),
+              curve: Curves.easeOutCubic,
+              width: isExpanded ? widget.expandedWidth! : widget.collapsedWidth!,
+              child: cardContent,
+            );
+          }
+
           if (isAndroid) return cardContent;
           return AnimatedScale(
-            scale: highlighted ? 1.018 : 1.0,
+            scale: highlighted ? 1.03 : 1.0,
             duration: const Duration(milliseconds: 130),
             curve: Curves.easeOutCubic,
             child: cardContent,
@@ -611,6 +786,23 @@ class _VodPosterCardState extends State<VodPosterCard> {
         },
       ),
     );
+  }
+
+  String _buildExpandedMetaLine() {
+    final parts = <String>[];
+    if (widget.genres != null && widget.genres!.isNotEmpty) {
+      parts.add(
+        widget.genres!.split(',').take(2).map((e) => e.trim()).join(', '),
+      );
+    }
+    if (widget.year != null) parts.add('${widget.year}');
+    if (widget.topCenterPill != null && widget.topCenterPill!.isNotEmpty) {
+      parts.add(widget.topCenterPill!);
+    }
+    if (widget.subtitleExtra != null && widget.subtitleExtra!.isNotEmpty) {
+      parts.add(widget.subtitleExtra!);
+    }
+    return parts.join('  •  ');
   }
 
   String _buildSubline() {
