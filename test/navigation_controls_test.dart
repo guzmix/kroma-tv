@@ -9,6 +9,7 @@ import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/player_screen/widgets/channel_epg_guide_dialog.dart';
 import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
@@ -188,14 +189,17 @@ void main() {
   });
 
   testWidgets(
-    'Header bar without FocusScope lets arrowDown enter shelves and arrowRight move across cards',
+    'Header navigation reaches Ajustes and arrowDown enters shelves',
     (tester) async {
       final headerNode = FocusNode(debugLabel: 'Header');
       final tab1 = FocusNode(debugLabel: 'LiveTab');
       final tab2 = FocusNode(debugLabel: 'MoviesTab');
+      final tab3 = FocusNode(debugLabel: 'SeriesTab');
+      final settings = FocusNode(debugLabel: 'Settings');
       final card1 = FocusNode(debugLabel: 'Card1');
       final card2 = FocusNode(debugLabel: 'Card2');
       final cardRow2 = FocusNode(debugLabel: 'CardRow2');
+      var settingsActivated = false;
 
       await tester.pumpWidget(
         MaterialApp(
@@ -207,6 +211,15 @@ void main() {
                   focusNode: headerNode,
                   canRequestFocus: false,
                   skipTraversal: true,
+                  onKeyEvent: (_, event) {
+                    return handleHeaderSectionTabKeyEvent(
+                      event,
+                      primaryFocus: FocusManager.instance.primaryFocus,
+                      liveTabNode: tab1,
+                      moviesTabNode: tab2,
+                      seriesTabNode: tab3,
+                    );
+                  },
                   child: FocusTraversalGroup(
                     child: SizedBox(
                       height: 54,
@@ -230,6 +243,26 @@ void main() {
                               width: 120,
                               height: 36,
                               child: Text('Películas'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          TvFocusable(
+                            focusNode: tab3,
+                            onTap: () {},
+                            builder: (_, _, _) => const SizedBox(
+                              width: 120,
+                              height: 36,
+                              child: Text('Series'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          TvFocusable(
+                            focusNode: settings,
+                            onTap: () => settingsActivated = true,
+                            builder: (_, _, _) => const SizedBox(
+                              width: 120,
+                              height: 36,
+                              child: Text('Ajustes'),
                             ),
                           ),
                         ],
@@ -295,6 +328,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(tab2.hasFocus, isTrue);
 
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(tab3.hasFocus, isTrue);
+
+      // The end of the section tabs must not trap focus before Ajustes.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(settings.hasFocus, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(settingsActivated, isTrue);
+
       // Down escapes header into VOD cards!
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
       await tester.pumpAndSettle();
@@ -324,6 +369,8 @@ void main() {
       headerNode.dispose();
       tab1.dispose();
       tab2.dispose();
+      tab3.dispose();
+      settings.dispose();
       card1.dispose();
       card2.dispose();
       cardRow2.dispose();

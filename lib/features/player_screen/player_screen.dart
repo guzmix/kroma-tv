@@ -16,6 +16,7 @@ import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
 import '../vpn/vpn_control_dialog.dart';
+import 'header_navigation.dart';
 import 'widgets/channel_epg_guide_dialog.dart';
 import 'widgets/epg_timeline_grid.dart';
 import 'widgets/groups_sidebar.dart';
@@ -787,25 +788,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final key = event.logicalKey;
     final primaryFocus = FocusManager.instance.primaryFocus;
 
-    if (primaryFocus == _liveTabNode ||
-        primaryFocus == _moviesTabNode ||
-        primaryFocus == _seriesTabNode) {
-      if (key == LogicalKeyboardKey.arrowLeft) {
-        if (primaryFocus == _moviesTabNode) {
-          _liveTabNode.requestFocus();
-        } else if (primaryFocus == _seriesTabNode) {
-          _moviesTabNode.requestFocus();
-        }
-        return KeyEventResult.handled;
-      }
-      if (key == LogicalKeyboardKey.arrowRight) {
-        if (primaryFocus == _liveTabNode) {
-          _moviesTabNode.requestFocus();
-        } else if (primaryFocus == _moviesTabNode) {
-          _seriesTabNode.requestFocus();
-        }
-        return KeyEventResult.handled;
-      }
+    final sectionTabResult = handleHeaderSectionTabKeyEvent(
+      event,
+      primaryFocus: primaryFocus,
+      liveTabNode: _liveTabNode,
+      moviesTabNode: _moviesTabNode,
+      seriesTabNode: _seriesTabNode,
+    );
+    if (sectionTabResult == KeyEventResult.handled) {
+      return sectionTabResult;
     }
 
     if (key == LogicalKeyboardKey.arrowDown && state.isGuideOpen) {
