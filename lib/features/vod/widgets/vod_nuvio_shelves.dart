@@ -1142,22 +1142,21 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 194 : 210,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 224 : 256,
             decoration: BoxDecoration(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: bgColors,
               ),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.4)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: Stack(
@@ -1202,9 +1201,9 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
           'NETFLIX',
           style: TextStyle(
             fontFamily: AppFonts.display,
-            fontSize: 32,
+            fontSize: 38,
             fontWeight: FontWeight.w700,
-            letterSpacing: 2.2,
+            letterSpacing: 2.4,
             color: Color(0xFFE50914),
           ),
         );
@@ -1215,16 +1214,16 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'prime video',
               style: TextStyle(
-                fontSize: 21,
+                fontSize: 24,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.5,
                 color: AppColors.ink,
               ),
             ),
-            SizedBox(height: 3),
+            SizedBox(height: 4),
             SizedBox(
-              width: 52,
-              height: 2.5,
+              width: 60,
+              height: 3,
               child: DecoratedBox(
                 decoration: BoxDecoration(
                   color: Color(0xFF00A8E1),
@@ -1242,7 +1241,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'Disney',
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 30,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.4,
                 fontStyle: FontStyle.italic,
@@ -1252,7 +1251,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               '+',
               style: TextStyle(
-                fontSize: 25,
+                fontSize: 29,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFF56C2F0),
               ),
@@ -1268,7 +1267,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'HBO',
               style: TextStyle(
-                fontSize: 26,
+                fontSize: 30,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.4,
                 color: AppColors.ink,
@@ -1278,7 +1277,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             Text(
               'max',
               style: TextStyle(
-                fontSize: 22,
+                fontSize: 25,
                 fontWeight: FontWeight.w400,
                 letterSpacing: -0.4,
                 color: Color(0xFFD9C9F2),
@@ -1290,7 +1289,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return const Text(
           'Apple TV+',
           style: TextStyle(
-            fontSize: 21,
+            fontSize: 24,
             fontWeight: FontWeight.w600,
             letterSpacing: -0.5,
             color: AppColors.ink,
@@ -1300,7 +1299,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return const Text(
           'hulu',
           style: TextStyle(
-            fontSize: 29,
+            fontSize: 34,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.6,
             color: Color(0xFF1CE783),
@@ -1310,7 +1309,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
         return Text(
           name,
           style: const TextStyle(
-            fontSize: 20,
+            fontSize: 22,
             fontWeight: FontWeight.w600,
             color: AppColors.ink,
           ),
@@ -1364,22 +1363,21 @@ class _UnifiedGenreCardState extends State<UnifiedGenreCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 198 : 216,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 232 : 268,
             decoration: BoxDecoration(
               color: AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.45)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1426,8 +1424,8 @@ class _UnifiedGenreCardState extends State<UnifiedGenreCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.ink,
                             ),
                           ),
@@ -1507,32 +1505,31 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
       child: TvFocusable(
         onTap: widget.onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 182 : 196,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 214 : 244,
             decoration: BoxDecoration(
               color: highlighted ? AppColors.surfaceElevated : AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.4)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 children: [
                   Positioned(
                     right: 12,
-                    top: -8,
+                    top: -10,
                     child: Text(
                       bigText,
                       style: TextStyle(
                         fontFamily: AppFonts.display,
-                        fontSize: 72,
+                        fontSize: 88,
                         fontWeight: FontWeight.w700,
                         letterSpacing: -1.5,
                         height: 0.95,
@@ -1544,9 +1541,9 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                     ),
                   ),
                   Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: 12,
+                    left: 16,
+                    right: 16,
+                    bottom: 14,
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
@@ -1557,8 +1554,8 @@ class _DecadeShelfCardState extends State<DecadeShelfCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w700,
                               color: AppColors.ink,
                             ),
                           ),
@@ -1622,22 +1619,21 @@ class PersonShelfCardTile extends StatelessWidget {
       child: TvFocusable(
         onTap: onTap,
         builder: (context, highlighted, focused) {
-          final card = Container(
-            width: isAndroid ? 198 : 216,
+          final card = AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: isAndroid ? 228 : 260,
             decoration: BoxDecoration(
               color: highlighted ? AppColors.surfaceElevated : AppColors.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (highlighted
-                        ? AppColors.ink.withValues(alpha: 0.42)
-                        : Colors.transparent),
-                width: focused ? 2.0 : 1.2,
+                color: highlighted
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.08),
+                width: highlighted ? 2.2 : 1.0,
               ),
             ),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(focused ? 8.5 : 10),
+              borderRadius: BorderRadius.circular(highlighted ? 9.8 : 11),
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1697,8 +1693,8 @@ class PersonShelfCardTile extends StatelessWidget {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 14.2,
-                            fontWeight: FontWeight.w600,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
                             color: AppColors.ink,
                           ),
                         ),

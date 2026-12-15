@@ -573,13 +573,13 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           },
         ),
 
-        // 5. Explore by Platform, Genre, Decade & People (compact directory below)
+        // 5. Explore by Platform, Genre, Decade & People (proportioned to match larger cards)
         if (platforms.isNotEmpty)
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Plataformas',
-              height: 108,
-              itemScrollStep: 520,
+              height: PlatformCapabilities.isAndroid ? 122 : 138,
+              itemScrollStep: 560,
               focusHandle: _handleFor('platforms'),
               onMoveUp: moveUpFor('platforms'),
               onMoveDown: moveDownFor('platforms'),
@@ -601,8 +601,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Explorar por género',
-              height: 118,
-              itemScrollStep: 520,
+              height: PlatformCapabilities.isAndroid ? 132 : 150,
+              itemScrollStep: 560,
               focusHandle: _handleFor('genres'),
               onMoveUp: moveUpFor('genres'),
               onMoveDown: moveDownFor('genres'),
@@ -623,8 +623,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Viaje por décadas',
-              height: 108,
-              itemScrollStep: 480,
+              height: PlatformCapabilities.isAndroid ? 122 : 138,
+              itemScrollStep: 520,
               focusHandle: _handleFor('decades'),
               onMoveUp: moveUpFor('decades'),
               onMoveDown: moveDownFor('decades'),
@@ -647,8 +647,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Directores',
-              height: 108,
-              itemScrollStep: 480,
+              height: PlatformCapabilities.isAndroid ? 126 : 142,
+              itemScrollStep: 540,
               focusHandle: _handleFor('directors'),
               onMoveUp: moveUpFor('directors'),
               onMoveDown: moveDownFor('directors'),
@@ -669,8 +669,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           SliverToBoxAdapter(
             child: NuvioHorizontalShelf(
               title: 'Actores',
-              height: 108,
-              itemScrollStep: 480,
+              height: PlatformCapabilities.isAndroid ? 126 : 142,
+              itemScrollStep: 540,
               focusHandle: _handleFor('actors'),
               onMoveUp: moveUpFor('actors'),
               onMoveDown: moveDownFor('actors'),
