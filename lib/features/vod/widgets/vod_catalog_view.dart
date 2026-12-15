@@ -25,21 +25,25 @@ const String _kAllFilterSentinel = '__ALL__';
 /// Responsive poster-grid and horizontal-shelf sizing so cover-only views
 /// stay compact and legible (7+ columns on 960dp Fire TV / Android TV and
 /// 9-10 columns on desktop, instead of 5 oversized posters).
+enum _CuratedShelfStyle { poster, landscape, spotlight }
+
 class _CuratedShelf {
   final String id;
   final String title;
   final String subtitle;
+  final String? eyebrowTag;
+  final _CuratedShelfStyle style;
   final bool isSeries;
   final List<VodItem> movies;
   final List<SeriesSummary> series;
-  final VoidCallback onSeeAll;
 
   const _CuratedShelf.movies({
     required this.id,
     required this.title,
     required this.subtitle,
+    this.eyebrowTag,
+    this.style = _CuratedShelfStyle.poster,
     required this.movies,
-    required this.onSeeAll,
   })  : isSeries = false,
         series = const [];
 
@@ -47,8 +51,9 @@ class _CuratedShelf {
     required this.id,
     required this.title,
     required this.subtitle,
+    this.eyebrowTag,
+    this.style = _CuratedShelfStyle.poster,
     required this.series,
-    required this.onSeeAll,
   })  : isSeries = true,
         movies = const [];
 }
@@ -83,25 +88,25 @@ class VodLayoutMetrics {
     final compact = isAndroid || width <= 1080;
     if (compact) {
       return VodLayoutMetrics(
-        maxCrossAxisExtent: 126,
+        maxCrossAxisExtent: 142,
         childAspectRatio: 0.58,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 18,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 20,
         horizontalPadding: 22,
-        shelfCardWidth: 122,
-        shelfHeight: 248,
+        shelfCardWidth: 140,
+        shelfHeight: 282,
         verticalCacheExtent: isAndroid ? 260 : 560,
         gridCacheExtent: isAndroid ? 280 : 600,
       );
     }
     return const VodLayoutMetrics(
-      maxCrossAxisExtent: 140,
+      maxCrossAxisExtent: 168,
       childAspectRatio: 0.58,
-      crossAxisSpacing: 14,
-      mainAxisSpacing: 20,
+      crossAxisSpacing: 16,
+      mainAxisSpacing: 22,
       horizontalPadding: 26,
-      shelfCardWidth: 136,
-      shelfHeight: 274,
+      shelfCardWidth: 168,
+      shelfHeight: 326,
       verticalCacheExtent: 640,
       gridCacheExtent: 640,
     );
@@ -351,22 +356,144 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             ),
           ),
 
-        // 3. Daily Rotating Top 25
+        // 3. Daily Rotating Top 25 (Netflix-inspired outlined rank numerals)
         SliverToBoxAdapter(
           child: widget.isSeries
               ? NuvioHorizontalShelf(
-                  title: 'Top 25 series del día',
+                  title: 'Top 25 series de hoy',
+                  badgeText: 'Lo más destacado del día',
                   height: metrics.shelfHeight,
-                  itemScrollStep: metrics.shelfCardWidth * 3.5,
+                  itemScrollStep: metrics.shelfCardWidth * 3.2,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
                   onMoveDown: moveDownFor('top25'),
-                  onSeeAll: () => ctrl.openSeriesExplorer(
-                    sortMode: VodSortMode.acclaimed,
-                  ),
                   itemCount: home.topSeries.length,
                   itemBuilder: (_, idx) {
                     final s = home.topSeries[idx];
+                    return RankedPosterCard(
+                      rank: idx + 1,
+                      posterCard: VodPosterCard(
+                        title: s.seriesName,
+                        posterUrl: s.posterUrl,
+                        backdropUrl: s.backdropUrl,
+                        plot: s.plot,
+                        genres: s.genres ??
+                            (s.canonicalGenre != 'Otros'
+                                ? s.canonicalGenre
+                                : null),
+                        year: s.year,
+                        rating: s.rating,
+                        metadataFetched: s.metadataFetched &&
+                            (s.castNames != null && s.castNames!.isNotEmpty),
+                        topCenterPill: s.seasonCount > 1
+                            ? '${s.seasonCount} temp.'
+                            : null,
+                        subtitleExtra:
+                            s.platform != 'Otros' ? s.platform : null,
+                        isFavorite: s.isFavorite,
+                        collapsedWidth: metrics.shelfCardWidth,
+                        expandedWidth:
+                            (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                        onTap: () => _openSeriesDetail(s),
+                        onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                        onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(
+                          s,
+                          fetchCastIfMissing: true,
+                        ),
+                      ),
+                    );
+                  },
+                )
+              : NuvioHorizontalShelf(
+                  title: 'Top 25 películas de hoy',
+                  badgeText: 'Lo más destacado del día',
+                  height: metrics.shelfHeight,
+                  itemScrollStep: metrics.shelfCardWidth * 3.2,
+                  focusHandle: _handleFor('top25'),
+                  onMoveUp: moveUpFor('top25'),
+                  onMoveDown: moveDownFor('top25'),
+                  itemCount: home.topMovies.length,
+                  itemBuilder: (_, idx) {
+                    final m = home.topMovies[idx];
+                    return RankedPosterCard(
+                      rank: idx + 1,
+                      posterCard: VodPosterCard(
+                        title: m.cleanTitle,
+                        posterUrl: m.posterUrl,
+                        backdropUrl: m.backdropUrl,
+                        plot: m.plot,
+                        genres: m.genres ??
+                            (m.canonicalGenre != 'Otros'
+                                ? m.canonicalGenre
+                                : null),
+                        year: m.year,
+                        rating: m.rating,
+                        metadataFetched: m.metadataFetched &&
+                            (m.castNames != null && m.castNames!.isNotEmpty),
+                        subtitleExtra:
+                            m.platform != 'Otros' ? m.platform : null,
+                        watchProgress: m.watchProgress,
+                        isFavorite: m.isFavorite,
+                        collapsedWidth: metrics.shelfCardWidth,
+                        expandedWidth:
+                            (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                        onTap: () => _openMovieDetail(m),
+                        onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                        onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
+                      ),
+                    );
+                  },
+                ),
+        ),
+
+        // 4. Playful Editorial Mood & Discovery Shelves (rotating daily/weekly with varied styles)
+        ...curatedShelves.map(
+          (shelf) {
+            final isLandscape = shelf.style == _CuratedShelfStyle.landscape;
+            final isSpotlight = shelf.style == _CuratedShelfStyle.spotlight;
+            final shelfHeight = isLandscape
+                ? (PlatformCapabilities.isAndroid ? 216.0 : 238.0)
+                : (isSpotlight
+                    ? metrics.shelfHeight + 14
+                    : metrics.shelfHeight);
+
+            return SliverToBoxAdapter(
+              child: NuvioHorizontalShelf(
+                title: shelf.title,
+                badgeText: shelf.subtitle,
+                eyebrowTag: shelf.eyebrowTag,
+                spotlightSurface: isSpotlight,
+                height: shelfHeight,
+                itemScrollStep: isLandscape ? 640 : metrics.shelfCardWidth * 3.2,
+                focusHandle: _handleFor(shelf.id),
+                onMoveUp: moveUpFor(shelf.id),
+                onMoveDown: moveDownFor(shelf.id),
+                itemCount: shelf.isSeries
+                    ? shelf.series.length
+                    : shelf.movies.length,
+                itemBuilder: (_, idx) {
+                  if (shelf.isSeries) {
+                    final s = shelf.series[idx];
+                    if (isLandscape) {
+                      return LandscapeShowcaseCard(
+                        title: s.seriesName,
+                        backdropUrl: s.backdropUrl,
+                        posterUrl: s.posterUrl,
+                        year: s.year,
+                        rating: s.rating,
+                        subtitle: s.genres ??
+                            (s.canonicalGenre != 'Otros'
+                                ? s.canonicalGenre
+                                : null),
+                        plot: s.plot,
+                        isFavorite: s.isFavorite,
+                        metadataFetched: s.metadataFetched,
+                        width: PlatformCapabilities.isAndroid ? 276 : 320,
+                        onTap: () => _openSeriesDetail(s),
+                        onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                        onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
+                      );
+                    }
                     return VodPosterCard(
                       title: s.seriesName,
                       posterUrl: s.posterUrl,
@@ -378,40 +505,44 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                               : null),
                       year: s.year,
                       rating: s.rating,
-                      metadataFetched: s.metadataFetched &&
-                          (s.castNames != null && s.castNames!.isNotEmpty),
-                      rankNumber: idx + 1,
+                      metadataFetched: s.metadataFetched,
                       topCenterPill: s.seasonCount > 1
                           ? '${s.seasonCount} temp.'
                           : null,
-                      subtitleExtra:
-                          s.platform != 'Otros' ? s.platform : null,
+                      subtitleExtra: s.platform != 'Otros' ? s.platform : null,
                       isFavorite: s.isFavorite,
                       collapsedWidth: metrics.shelfCardWidth,
                       expandedWidth:
-                          (metrics.shelfCardWidth * 2.15).clamp(260.0, 320.0),
+                          (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
                       onTap: () => _openSeriesDetail(s),
                       onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
-                      onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(
-                        s,
-                        fetchCastIfMissing: true,
-                      ),
+                      onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
                     );
-                  },
-                )
-              : NuvioHorizontalShelf(
-                  title: 'Top 25 películas del día',
-                  height: metrics.shelfHeight,
-                  itemScrollStep: metrics.shelfCardWidth * 3.5,
-                  focusHandle: _handleFor('top25'),
-                  onMoveUp: moveUpFor('top25'),
-                  onMoveDown: moveDownFor('top25'),
-                  onSeeAll: () => ctrl.openMovieExplorer(
-                    sortMode: VodSortMode.acclaimed,
-                  ),
-                  itemCount: home.topMovies.length,
-                  itemBuilder: (_, idx) {
-                    final m = home.topMovies[idx];
+                  } else {
+                    final m = shelf.movies[idx];
+                    if (isLandscape) {
+                      return LandscapeShowcaseCard(
+                        title: m.cleanTitle,
+                        backdropUrl: m.backdropUrl,
+                        posterUrl: m.posterUrl,
+                        year: m.year,
+                        rating: m.rating,
+                        subtitle: m.genres ??
+                            (m.canonicalGenre != 'Otros'
+                                ? m.canonicalGenre
+                                : null),
+                        plot: m.plot,
+                        isFavorite: m.isFavorite,
+                        metadataFetched: m.metadataFetched,
+                        width: PlatformCapabilities.isAndroid ? 276 : 320,
+                        onTap: () => _openMovieDetail(m),
+                        onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                        onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
+                      );
+                    }
+                    final qBadge = ChannelNameNormalizer.extractBadgeFromName(
+                      m.title,
+                    );
                     return VodPosterCard(
                       title: m.cleanTitle,
                       posterUrl: m.posterUrl,
@@ -423,94 +554,23 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                               : null),
                       year: m.year,
                       rating: m.rating,
-                      metadataFetched: m.metadataFetched &&
-                          (m.castNames != null && m.castNames!.isNotEmpty),
-                      rankNumber: idx + 1,
-                      subtitleExtra:
-                          m.platform != 'Otros' ? m.platform : null,
+                      metadataFetched: m.metadataFetched,
+                      topCenterPill: qBadge,
+                      subtitleExtra: m.platform != 'Otros' ? m.platform : null,
                       watchProgress: m.watchProgress,
                       isFavorite: m.isFavorite,
                       collapsedWidth: metrics.shelfCardWidth,
                       expandedWidth:
-                          (metrics.shelfCardWidth * 2.15).clamp(260.0, 320.0),
+                          (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
                       onTap: () => _openMovieDetail(m),
                       onToggleFavorite: () => ctrl.toggleVodFavorite(m),
                       onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
                     );
-                  },
-                ),
-        ),
-
-        // 4. Playful Editorial Mood & Discovery Shelves (first-class, right below Top 25)
-        ...curatedShelves.map(
-          (shelf) => SliverToBoxAdapter(
-            child: NuvioHorizontalShelf(
-              title: shelf.title,
-              badgeText: shelf.subtitle,
-              height: metrics.shelfHeight,
-              itemScrollStep: metrics.shelfCardWidth * 3.5,
-              focusHandle: _handleFor(shelf.id),
-              onMoveUp: moveUpFor(shelf.id),
-              onMoveDown: moveDownFor(shelf.id),
-              onSeeAll: shelf.onSeeAll,
-              itemCount: shelf.isSeries
-                  ? shelf.series.length
-                  : shelf.movies.length,
-              itemBuilder: (_, idx) {
-                if (shelf.isSeries) {
-                  final s = shelf.series[idx];
-                  return VodPosterCard(
-                    title: s.seriesName,
-                    posterUrl: s.posterUrl,
-                    backdropUrl: s.backdropUrl,
-                    plot: s.plot,
-                    genres: s.genres ??
-                        (s.canonicalGenre != 'Otros' ? s.canonicalGenre : null),
-                    year: s.year,
-                    rating: s.rating,
-                    metadataFetched: s.metadataFetched,
-                    topCenterPill: s.seasonCount > 1
-                        ? '${s.seasonCount} temp.'
-                        : null,
-                    subtitleExtra: s.platform != 'Otros' ? s.platform : null,
-                    isFavorite: s.isFavorite,
-                    collapsedWidth: metrics.shelfCardWidth,
-                    expandedWidth:
-                        (metrics.shelfCardWidth * 2.15).clamp(260.0, 320.0),
-                    onTap: () => _openSeriesDetail(s),
-                    onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
-                    onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(s),
-                  );
-                } else {
-                  final m = shelf.movies[idx];
-                  final qBadge = ChannelNameNormalizer.extractBadgeFromName(
-                    m.title,
-                  );
-                  return VodPosterCard(
-                    title: m.cleanTitle,
-                    posterUrl: m.posterUrl,
-                    backdropUrl: m.backdropUrl,
-                    plot: m.plot,
-                    genres: m.genres ??
-                        (m.canonicalGenre != 'Otros' ? m.canonicalGenre : null),
-                    year: m.year,
-                    rating: m.rating,
-                    metadataFetched: m.metadataFetched,
-                    topCenterPill: qBadge,
-                    subtitleExtra: m.platform != 'Otros' ? m.platform : null,
-                    watchProgress: m.watchProgress,
-                    isFavorite: m.isFavorite,
-                    collapsedWidth: metrics.shelfCardWidth,
-                    expandedWidth:
-                        (metrics.shelfCardWidth * 2.15).clamp(260.0, 320.0),
-                    onTap: () => _openMovieDetail(m),
-                    onToggleFavorite: () => ctrl.toggleVodFavorite(m),
-                    onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
-                  );
-                }
-              },
-            ),
-          ),
+                  }
+                },
+              ),
+            );
+          },
         ),
 
         // 5. Explore by Platform, Genre, Decade & People (compact directory below)
@@ -637,12 +697,16 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     return now.year * 10000 + now.month * 100 + now.day + salt * 97;
   }
 
-  List<T> _dailyPick<T>(List<T> source, int salt, {int limit = 18}) {
+  int _weeklySeed(int salt) {
+    final now = DateTime.now();
+    final weekOfYear = (now.difference(DateTime(now.year, 1, 1)).inDays ~/ 7);
+    return now.year * 100 + weekOfYear + salt * 53;
+  }
+
+  List<T> _seededPick<T>(List<T> source, int seed, {int limit = 18}) {
     if (source.isEmpty) return const [];
     final copy = List<T>.from(source);
-    final seed = _dailySeed(salt);
-    // Deterministic Fisher-Yates shuffle that changes every calendar day
-    var state = seed;
+    var state = seed & 0x7fffffff;
     for (var i = copy.length - 1; i > 0; i--) {
       state = (state * 1103515245 + 12345) & 0x7fffffff;
       final j = state % (i + 1);
@@ -652,6 +716,9 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     }
     return copy.take(limit).toList();
   }
+
+  List<T> _dailyPick<T>(List<T> source, int salt, {int limit = 18}) =>
+      _seededPick(source, _dailySeed(salt), limit: limit);
 
   bool _matchesAnyGenre(String? genres, String canonical, Set<String> targets) {
     final c = canonical.toLowerCase();
@@ -665,6 +732,56 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       }
     }
     return false;
+  }
+
+  /// Picks a rotating subset of 5 varied shelves per day/week and assigns
+  /// contrasting visual rhythms (landscape -> spotlight -> poster -> landscape -> poster).
+  List<_CuratedShelf> _selectRotatingShelves(
+    List<_CuratedShelf> candidates, {
+    required int seedSalt,
+    int maxShelves = 5,
+  }) {
+    if (candidates.isEmpty) return const [];
+    final rotated = _seededPick(
+      candidates,
+      _dailySeed(seedSalt),
+      limit: maxShelves,
+    );
+    const rhythm = <_CuratedShelfStyle>[
+      _CuratedShelfStyle.landscape,
+      _CuratedShelfStyle.spotlight,
+      _CuratedShelfStyle.poster,
+      _CuratedShelfStyle.landscape,
+      _CuratedShelfStyle.poster,
+    ];
+    final result = <_CuratedShelf>[];
+    for (var i = 0; i < rotated.length; i++) {
+      final s = rotated[i];
+      final style = rhythm[i % rhythm.length];
+      final eyebrow = style == _CuratedShelfStyle.spotlight
+          ? (s.eyebrowTag ?? 'Selección de la semana')
+          : null;
+      result.add(
+        s.isSeries
+            ? _CuratedShelf.series(
+                id: s.id,
+                title: s.title,
+                subtitle: s.subtitle,
+                eyebrowTag: eyebrow,
+                style: style,
+                series: s.series,
+              )
+            : _CuratedShelf.movies(
+                id: s.id,
+                title: s.title,
+                subtitle: s.subtitle,
+                eyebrowTag: eyebrow,
+                style: style,
+                movies: s.movies,
+              ),
+      );
+    }
+    return result;
   }
 
   List<_CuratedShelf> _buildCuratedMovieShelves(
@@ -690,159 +807,176 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         .map((m) => m.cleanTitle.toLowerCase())
         .toSet();
     final curYear = DateTime.now().year;
-    final shelves = <_CuratedShelf>[];
+    final candidates = <_CuratedShelf>[];
 
-    // 1. Adrenalina & ritmo sin tregua
-    final adrenaline = pool
-        .where(
-          (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-            'acción',
-            'accion',
-            'thriller',
-            'suspense',
-            'crimen',
-            'aventura',
-          }),
-        )
-        .toList();
-    if (adrenaline.length >= 4) {
-      shelves.add(
+    void addIfEnough(
+      String id,
+      String title,
+      String subtitle,
+      List<VodItem> items,
+      int salt, {
+      String? eyebrowTag,
+      bool weekly = false,
+    }) {
+      if (items.length < 4) return;
+      candidates.add(
         _CuratedShelf.movies(
-          id: 'mood_adrenaline',
-          title: 'Para no soltar el sofá hoy',
-          subtitle: 'Acción, thriller y ritmo sin tregua',
-          movies: _dailyPick(adrenaline, 1),
-          onSeeAll: () => ctrl.openMovieExplorer(genre: 'Acción'),
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          eyebrowTag: eyebrowTag,
+          movies: weekly
+              ? _seededPick(items, _weeklySeed(salt))
+              : _dailyPick(items, salt),
         ),
       );
     }
 
-    // 2. Joyas con nota alta fuera del Top 10
-    final hiddenGems = pool
-        .where(
-          (m) =>
-              (m.rating ?? 0) >= 7.2 &&
-              !top10Keys.contains(m.cleanTitle.toLowerCase()),
-        )
-        .toList();
-    if (hiddenGems.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_gems',
-          title: 'Joyas con nota alta que quizás te perdiste',
-          subtitle: 'Mejor valoradas fuera del Top 10',
-          movies: _dailyPick(hiddenGems, 2),
-          onSeeAll: () =>
-              ctrl.openMovieExplorer(sortMode: VodSortMode.acclaimed),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_adrenaline',
+      'Para no soltar el sofá hoy',
+      'Acción, thriller y ritmo sin tregua',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'acción',
+              'accion',
+              'thriller',
+              'suspense',
+              'crimen',
+              'aventura',
+            }),
+          )
+          .toList(),
+      1,
+      eyebrowTag: 'Dosis de adrenalina',
+    );
 
-    // 3. Noche de palomitas y risas
-    final feelGood = pool
-        .where(
-          (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-            'comedia',
-            'animación',
-            'animacion',
-            'familia',
-          }),
-        )
-        .toList();
-    if (feelGood.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_feelgood',
-          title: 'Noche de palomitas y buen rollo',
-          subtitle: 'Comedia, animación y cine ligero',
-          movies: _dailyPick(feelGood, 3),
-          onSeeAll: () => ctrl.openMovieExplorer(genre: 'Comedia'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_gems',
+      'Joyas con nota alta que quizás te perdiste',
+      'Mejor valoradas fuera del Top 10',
+      pool
+          .where(
+            (m) =>
+                (m.rating ?? 0) >= 7.2 &&
+                !top10Keys.contains(m.cleanTitle.toLowerCase()),
+          )
+          .toList(),
+      2,
+      eyebrowTag: 'Joyas ocultas',
+      weekly: true,
+    );
 
-    // 4. Estrenos recientes
-    final fresh = pool
-        .where((m) => m.year != null && m.year! >= curYear - 2)
-        .toList();
-    if (fresh.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_fresh',
-          title: 'Recién salidas del horno',
-          subtitle: 'Estrenos recientes para descubrir hoy',
-          movies: _dailyPick(fresh, 4),
-          onSeeAll: () => ctrl.openMovieExplorer(sortMode: VodSortMode.yearDesc),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_feelgood',
+      'Noche de palomitas y buen rollo',
+      'Comedia, animación y cine ligero',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'comedia',
+              'animación',
+              'animacion',
+              'familia',
+            }),
+          )
+          .toList(),
+      3,
+      eyebrowTag: 'Plan ligero',
+    );
 
-    // 5. Para apagar las luces
-    final darkNight = pool
-        .where(
-          (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-            'terror',
-            'misterio',
-            'ciencia ficción',
-            'ciencia ficcion',
-            'fantasía',
-            'fantasia',
-          }),
-        )
-        .toList();
-    if (darkNight.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_dark',
-          title: 'Para ver con las luces apagadas',
-          subtitle: 'Ciencia ficción, misterio y terror',
-          movies: _dailyPick(darkNight, 5),
-          onSeeAll: () => ctrl.openMovieExplorer(genre: 'Ciencia Ficción'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_fresh',
+      'Recién salidas del horno',
+      'Estrenos recientes para descubrir hoy',
+      pool.where((m) => m.year != null && m.year! >= curYear - 2).toList(),
+      4,
+      eyebrowTag: 'Recién llegadas',
+    );
 
-    // 6. Clásicos que nunca fallan
-    final classics = pool
-        .where((m) => m.year != null && m.year! <= 2009)
-        .toList();
-    if (classics.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_classics',
-          title: 'Clásicos que nunca fallan',
-          subtitle: 'Cine imprescindible anterior a 2010',
-          movies: _dailyPick(classics, 6),
-          onSeeAll: () => ctrl.openMovieExplorer(decadeId: '1990s'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_dark',
+      'Para ver con las luces apagadas',
+      'Ciencia ficción, misterio y terror',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'terror',
+              'misterio',
+              'ciencia ficción',
+              'ciencia ficcion',
+              'fantasía',
+              'fantasia',
+            }),
+          )
+          .toList(),
+      5,
+      eyebrowTag: 'Sesión nocturna',
+    );
 
-    // 7. Historias que dejan huella
-    final stories = pool
-        .where(
-          (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-            'drama',
-            'romance',
-            'historia',
-            'documental',
-            'biografía',
-          }),
-        )
-        .toList();
-    if (stories.length >= 4) {
-      shelves.add(
-        _CuratedShelf.movies(
-          id: 'mood_stories',
-          title: 'Historias que dejan huella',
-          subtitle: 'Drama intenso y cine para recordar',
-          movies: _dailyPick(stories, 7),
-          onSeeAll: () => ctrl.openMovieExplorer(genre: 'Drama'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_classics',
+      'Clásicos que nunca fallan',
+      'Cine imprescindible anterior a 2010',
+      pool.where((m) => m.year != null && m.year! <= 2009).toList(),
+      6,
+      eyebrowTag: 'Imprescindibles',
+      weekly: true,
+    );
 
-    return shelves;
+    addIfEnough(
+      'mood_stories',
+      'Historias que dejan huella',
+      'Drama intenso y cine para recordar',
+      pool
+          .where(
+            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
+              'drama',
+              'romance',
+              'historia',
+              'documental',
+              'biografía',
+            }),
+          )
+          .toList(),
+      7,
+      eyebrowTag: 'Cine con alma',
+    );
+
+    addIfEnough(
+      'mood_90s2000s',
+      'Nostalgia de los 90 y 2000',
+      'Dos décadas doradas del cine',
+      pool
+          .where((m) => m.year != null && m.year! >= 1990 && m.year! <= 2009)
+          .toList(),
+      8,
+      eyebrowTag: 'Viaje en el tiempo',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_mindbender',
+      'Te van a volar la cabeza',
+      'Giros, ciencia ficción y suspense inteligente',
+      pool
+          .where(
+            (m) =>
+                (m.rating ?? 0) >= 6.8 &&
+                _matchesAnyGenre(m.genres, m.canonicalGenre, {
+                  'ciencia ficción',
+                  'ciencia ficcion',
+                  'misterio',
+                  'thriller',
+                }),
+          )
+          .toList(),
+      9,
+      eyebrowTag: 'Para darle vueltas',
+    );
+
+    return _selectRotatingShelves(candidates, seedSalt: 101);
   }
 
   List<_CuratedShelf> _buildCuratedSeriesShelves(
@@ -868,126 +1002,135 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         .map((s) => s.seriesName.toLowerCase())
         .toSet();
     final curYear = DateTime.now().year;
-    final shelves = <_CuratedShelf>[];
+    final candidates = <_CuratedShelf>[];
 
-    // 1. Maratón exprés (1 temporada / miniseries)
-    final express = pool.where((s) => s.seasonCount <= 1).toList();
-    if (express.length >= 4) {
-      shelves.add(
+    void addIfEnough(
+      String id,
+      String title,
+      String subtitle,
+      List<SeriesSummary> items,
+      int salt, {
+      String? eyebrowTag,
+      bool weekly = false,
+    }) {
+      if (items.length < 4) return;
+      candidates.add(
         _CuratedShelf.series(
-          id: 'mood_express',
-          title: 'Maratón exprés de fin de semana',
-          subtitle: 'Miniseries y 1 temporada para devorar del tirón',
-          series: _dailyPick(express, 11),
-          onSeeAll: () =>
-              ctrl.openSeriesExplorer(sortMode: VodSortMode.acclaimed),
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          eyebrowTag: eyebrowTag,
+          series: weekly
+              ? _seededPick(items, _weeklySeed(salt))
+              : _dailyPick(items, salt),
         ),
       );
     }
 
-    // 2. Para engancharse durante semanas (3+ temporadas)
-    final longRun = pool.where((s) => s.seasonCount >= 3).toList();
-    if (longRun.length >= 4) {
-      shelves.add(
-        _CuratedShelf.series(
-          id: 'mood_longrun',
-          title: 'Para engancharse durante semanas',
-          subtitle: '3 o más temporadas con historia para rato',
-          series: _dailyPick(longRun, 12),
-          onSeeAll: () =>
-              ctrl.openSeriesExplorer(sortMode: VodSortMode.acclaimed),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_express',
+      'Maratón exprés de fin de semana',
+      'Miniseries y 1 temporada para devorar del tirón',
+      pool.where((s) => s.seasonCount <= 1).toList(),
+      11,
+      eyebrowTag: 'Finde perfecto',
+      weekly: true,
+    );
 
-    // 3. Adrenalina y giros inesperados
-    final thriller = pool
-        .where(
-          (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
-            'thriller',
-            'crimen',
-            'acción',
-            'accion',
-            'misterio',
-            'ciencia ficción',
-            'ciencia ficcion',
-          }),
-        )
-        .toList();
-    if (thriller.length >= 4) {
-      shelves.add(
-        _CuratedShelf.series(
-          id: 'mood_thriller',
-          title: 'Solo un episodio más y a dormir',
-          subtitle: 'Thriller, crimen y giros inesperados',
-          series: _dailyPick(thriller, 13),
-          onSeeAll: () => ctrl.openSeriesExplorer(genre: 'Thriller'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_longrun',
+      'Para engancharse durante semanas',
+      '3 o más temporadas con historia para rato',
+      pool.where((s) => s.seasonCount >= 3).toList(),
+      12,
+      eyebrowTag: 'Larga duración',
+      weekly: true,
+    );
 
-    // 4. Para desconectar sin pensar
-    final light = pool
-        .where(
-          (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
-            'comedia',
-            'animación',
-            'animacion',
-            'familia',
-          }),
-        )
-        .toList();
-    if (light.length >= 4) {
-      shelves.add(
-        _CuratedShelf.series(
-          id: 'mood_light',
-          title: 'Para desconectar sin pensar',
-          subtitle: 'Comedia, animación y episodios ligeros',
-          series: _dailyPick(light, 14),
-          onSeeAll: () => ctrl.openSeriesExplorer(genre: 'Comedia'),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_thriller',
+      'Solo un episodio más y a dormir',
+      'Thriller, crimen y giros inesperados',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'thriller',
+              'crimen',
+              'acción',
+              'accion',
+              'misterio',
+              'ciencia ficción',
+              'ciencia ficcion',
+            }),
+          )
+          .toList(),
+      13,
+      eyebrowTag: 'Alta tensión',
+    );
 
-    // 5. Estrenos recientes
-    final fresh = pool
-        .where((s) => s.year != null && s.year! >= curYear - 2)
-        .toList();
-    if (fresh.length >= 4) {
-      shelves.add(
-        _CuratedShelf.series(
-          id: 'mood_fresh_series',
-          title: 'Lo más nuevo para empezar hoy',
-          subtitle: 'Estrenos recientes de tu catálogo',
-          series: _dailyPick(fresh, 15),
-          onSeeAll: () =>
-              ctrl.openSeriesExplorer(sortMode: VodSortMode.yearDesc),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_light',
+      'Para desconectar sin pensar',
+      'Comedia, animación y episodios ligeros',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'comedia',
+              'animación',
+              'animacion',
+              'familia',
+            }),
+          )
+          .toList(),
+      14,
+      eyebrowTag: 'Modo relax',
+    );
 
-    // 6. Joyas con nota alta
-    final gems = pool
-        .where(
-          (s) =>
-              (s.rating ?? 0) >= 7.2 &&
-              !top10Keys.contains(s.seriesName.toLowerCase()),
-        )
-        .toList();
-    if (gems.length >= 4) {
-      shelves.add(
-        _CuratedShelf.series(
-          id: 'mood_gems_series',
-          title: 'Joyas con nota alta que quizás te perdiste',
-          subtitle: 'Imprescindibles fuera del Top 10',
-          series: _dailyPick(gems, 16),
-          onSeeAll: () =>
-              ctrl.openSeriesExplorer(sortMode: VodSortMode.acclaimed),
-        ),
-      );
-    }
+    addIfEnough(
+      'mood_fresh_series',
+      'Lo más nuevo para empezar hoy',
+      'Estrenos recientes de tu catálogo',
+      pool.where((s) => s.year != null && s.year! >= curYear - 2).toList(),
+      15,
+      eyebrowTag: 'Estrenos',
+    );
 
-    return shelves;
+    addIfEnough(
+      'mood_gems_series',
+      'Joyas con nota alta que quizás te perdiste',
+      'Imprescindibles fuera del Top 10',
+      pool
+          .where(
+            (s) =>
+                (s.rating ?? 0) >= 7.2 &&
+                !top10Keys.contains(s.seriesName.toLowerCase()),
+          )
+          .toList(),
+      16,
+      eyebrowTag: 'Joyas ocultas',
+      weekly: true,
+    );
+
+    addIfEnough(
+      'mood_worlds',
+      'Universos para perderse',
+      'Fantasía, ciencia ficción y aventura',
+      pool
+          .where(
+            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
+              'ciencia ficción',
+              'ciencia ficcion',
+              'fantasía',
+              'fantasia',
+              'aventura',
+            }),
+          )
+          .toList(),
+      17,
+      eyebrowTag: 'Otros mundos',
+    );
+
+    return _selectRotatingShelves(candidates, seedSalt: 202);
   }
 
   // =========================================================================
