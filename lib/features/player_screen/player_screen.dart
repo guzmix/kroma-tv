@@ -837,7 +837,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (key == LogicalKeyboardKey.arrowUp ||
         key == LogicalKeyboardKey.arrowDown) {
       if (!isRepeat) {
-        ctrl.zapRelative(key == LogicalKeyboardKey.arrowUp ? -1 : 1);
+        // Up moves forward in channel list (1 -> 2), Down moves back (2 -> 1)
+        ctrl.zapRelative(key == LogicalKeyboardKey.arrowUp ? 1 : -1);
         _kickOsdTimer();
       }
       return true;
@@ -916,8 +917,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     final key = event.logicalKey;
     final isRepeat = event is KeyRepeatEvent;
+    final state = ref.read(kromaControllerProvider);
 
-    if (_handlePlaybackDirectionalKey(key, isRepeat: isRepeat)) {
+    // When the VOD OSD menu is open and focused, let ←/→ navigate the OSD controls
+    // instead of seeking the movie/series (seeking via ←/→ still works in _handleVideoKeyEvent
+    // whenever the OSD menu is not open).
+    if (!state.isPlayingVod &&
+        _handlePlaybackDirectionalKey(key, isRepeat: isRepeat)) {
       return KeyEventResult.handled;
     }
 
@@ -1024,14 +1030,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
     if (_isChannelUp(key)) {
       if (!isRepeat) {
-        ctrl.zapRelative(-1);
+        ctrl.zapRelative(1);
         _kickOsdTimer();
       }
       return KeyEventResult.handled;
     }
     if (_isChannelDown(key)) {
       if (!isRepeat) {
-        ctrl.zapRelative(1);
+        ctrl.zapRelative(-1);
         _kickOsdTimer();
       }
       return KeyEventResult.handled;

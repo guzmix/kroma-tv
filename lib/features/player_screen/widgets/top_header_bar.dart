@@ -693,34 +693,47 @@ class _HeaderSectionTab extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       ensureVisibleOnFocus: false,
-      builder: (context, highlighted, focused) => AnimatedContainer(
-        duration: const Duration(milliseconds: 130),
-        curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        decoration: BoxDecoration(
-          color: focused
-              ? AppColors.surfaceLift
-              : (active
-                  ? Colors.white.withValues(alpha: 0.11)
+      builder: (context, highlighted, focused) => Stack(
+        alignment: Alignment.center,
+        children: [
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 110),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: focused
+                  ? AppColors.surfaceLift
                   : (highlighted
-                      ? Colors.white.withValues(alpha: 0.05)
-                      : Colors.transparent)),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: focused ? AppColors.focusRing : Colors.transparent,
-            width: 1.5,
+                      ? AppColors.ink.withValues(alpha: 0.05)
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: focused ? AppColors.focusRing : Colors.transparent,
+                width: 1.5,
+              ),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 13.8,
+                fontWeight:
+                    (active || focused) ? FontWeight.w600 : FontWeight.w500,
+                color: (active || focused || highlighted)
+                    ? AppColors.ink
+                    : AppColors.inkSecondary,
+              ),
+            ),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 13.8,
-            fontWeight: (active || focused) ? FontWeight.w600 : FontWeight.w500,
-            color: (active || focused || highlighted)
-                ? Colors.white
-                : AppColors.inkSecondary,
-          ),
-        ),
+          if (active)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 0,
+              child: Container(
+                height: 2,
+                color: AppColors.ink,
+              ),
+            ),
+        ],
       ),
     );
   }

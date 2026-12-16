@@ -416,7 +416,9 @@ class _SidebarRowState extends State<_SidebarRow> {
                 height: (kb || active) ? 16 : 0,
                 margin: const EdgeInsets.only(right: 8),
                 decoration: BoxDecoration(
-                  color: kb ? AppColors.focusRing : AppColors.signalAmber,
+                  color: kb
+                      ? AppColors.focusRing
+                      : AppColors.inkSecondary.withValues(alpha: 0.65),
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -523,7 +525,9 @@ class _CategoryItemState extends State<_CategoryItem> {
                 height: (kb || active) ? 16 : 0,
                 margin: const EdgeInsets.only(right: 8),
                 decoration: BoxDecoration(
-                  color: kb ? AppColors.focusRing : AppColors.signalAmber,
+                  color: kb
+                      ? AppColors.focusRing
+                      : AppColors.inkSecondary.withValues(alpha: 0.65),
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -656,7 +660,7 @@ class _QuickAccessTileState extends State<_QuickAccessTile> {
               color: kb
                   ? AppColors.focusRing
                   : (active
-                      ? widget.accent.withValues(alpha: 0.42)
+                      ? AppColors.hairlineStrong
                       : AppColors.hairline),
               width: kb ? 1.6 : 1.0,
             ),
@@ -691,11 +695,11 @@ class _QuickAccessTileState extends State<_QuickAccessTile> {
                   else
                     Text(
                       '${widget.count}',
-                      style: TextStyle(
+                      style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: active ? widget.accent : AppColors.ink,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                        color: AppColors.ink,
                       ),
                     ),
                 ],

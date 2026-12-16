@@ -356,7 +356,7 @@ class RankedPosterCard extends StatelessWidget {
     final numeralWidth = isDoubleDigit ? 78.0 : 54.0;
     final fontSize = isDoubleDigit ? 102.0 : 122.0;
     final strokeColor = rank <= 3
-        ? AppColors.signalAmber.withValues(alpha: 0.80)
+        ? AppColors.ink.withValues(alpha: 0.72)
         : const Color(0xFF5D6475);
 
     return Row(
