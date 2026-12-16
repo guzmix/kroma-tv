@@ -385,6 +385,14 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         }
                         return KeyEventResult.handled;
                       }
+                      if ((event.logicalKey == LogicalKeyboardKey.select ||
+                              event.logicalKey ==
+                                  LogicalKeyboardKey.gameButtonA) &&
+                          event is KeyDownEvent) {
+                        SystemChannels.textInput
+                            .invokeMethod<void>('TextInput.show');
+                        return KeyEventResult.handled;
+                      }
                       if (event.logicalKey == LogicalKeyboardKey.tab &&
                           event is KeyDownEvent) {
                         _cycleTab(

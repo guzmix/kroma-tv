@@ -1,6 +1,7 @@
 package com.kromatv.kroma_tv
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -8,16 +9,27 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterSurfaceView
+import io.flutter.embedding.android.FlutterTextureView
+import io.flutter.embedding.android.FlutterView
+import io.flutter.embedding.android.RenderMode
+import io.flutter.embedding.android.TransparencyMode
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
+import io.flutter.embedding.engine.systemchannels.TextInputChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
+        private const val TAG = "KromaMainActivity"
         private const val UPDATER_CHANNEL = "com.kromatv.kroma_tv/updater"
         private const val REMOTE_CHANNEL = "com.kromatv.kroma_tv/remote"
         private const val VPN_CHANNEL = "com.kromatv.kroma_tv/vpn"
@@ -41,6 +53,97 @@ class MainActivity : FlutterActivity() {
         super.onCreate(savedInstanceState)
         // Keep Fire TV / Android TV display awake during live TV & VOD playback
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    override fun setContentView(view: View?) {
+        // Google TV / low-RAM Android TV builds enable config_preventImeStartupUnlessTextEditor.
+        // Flutter <= 3.50.x does not override FlutterView.onCheckIsTextEditor(), so IMMS rejects
+        // startInput with NO_EDITOR and leaves Gboard TV visible without a bound session (D-pad
+        // cannot navigate or type). Swap in TvFlutterView until the engine includes Flutter #193074.
+        if (view is FlutterView && view !is TvFlutterView && !flutterViewOverridesOnCheckIsTextEditor()) {
+            val replacement = replaceWithTvFlutterView(view)
+            if (replacement != null) {
+                super.setContentView(replacement)
+                return
+            }
+        }
+        super.setContentView(view)
+    }
+
+    private fun flutterViewOverridesOnCheckIsTextEditor(): Boolean {
+        return try {
+            val method = FlutterView::class.java.getMethod("onCheckIsTextEditor")
+            method.declaringClass != View::class.java
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun replaceWithTvFlutterView(originalView: FlutterView): FlutterView? {
+        val engine = flutterEngine ?: return null
+        return try {
+            val delegateField = FlutterActivity::class.java.getDeclaredField("delegate").apply {
+                isAccessible = true
+            }
+            val delegateObj = delegateField.get(this) ?: return null
+            val delegateClass = delegateObj.javaClass
+
+            val flutterViewField = delegateClass.getDeclaredField("flutterView").apply {
+                isAccessible = true
+            }
+            val uiListenerField = delegateClass.getDeclaredField("flutterUiDisplayListener").apply {
+                isAccessible = true
+            }
+            val preDrawField = delegateClass.getDeclaredField("activePreDrawListener").apply {
+                isAccessible = true
+            }
+            val delayMethod = delegateClass.getDeclaredMethod(
+                "delayFirstAndroidViewDraw",
+                FlutterView::class.java,
+            ).apply {
+                isAccessible = true
+            }
+
+            val uiListener = uiListenerField.get(delegateObj) as? FlutterUiDisplayListener
+                ?: return null
+            val existingPreDraw = preDrawField.get(delegateObj) as? ViewTreeObserver.OnPreDrawListener
+
+            if (existingPreDraw != null) {
+                originalView.viewTreeObserver.removeOnPreDrawListener(existingPreDraw)
+                preDrawField.set(delegateObj, null)
+            }
+            originalView.removeOnFirstFrameRenderedListener(uiListener)
+            originalView.detachFromFlutterEngine()
+
+            val tvFlutterView = if (renderMode == RenderMode.surface) {
+                val surfaceView = FlutterSurfaceView(
+                    this,
+                    transparencyMode == TransparencyMode.transparent,
+                )
+                onFlutterSurfaceViewCreated(surfaceView)
+                TvFlutterView(this, surfaceView)
+            } else {
+                val textureView = FlutterTextureView(this)
+                textureView.setOpaque(transparencyMode == TransparencyMode.opaque)
+                onFlutterTextureViewCreated(textureView)
+                TvFlutterView(this, textureView)
+            }
+
+            tvFlutterView.id = originalView.id
+            tvFlutterView.addOnFirstFrameRenderedListener(uiListener)
+            if (attachToEngineAutomatically()) {
+                tvFlutterView.attachToFlutterEngine(engine)
+            }
+            flutterViewField.set(delegateObj, tvFlutterView)
+
+            if (renderMode == RenderMode.surface && existingPreDraw != null) {
+                delayMethod.invoke(delegateObj, tvFlutterView)
+            }
+            tvFlutterView
+        } catch (t: Throwable) {
+            Log.w(TAG, "Falling back to default FlutterView", t)
+            null
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -271,6 +374,84 @@ class MainActivity : FlutterActivity() {
                 }
 
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    private class TvFlutterView : FlutterView {
+        private var hasFrameworkTextEditor = false
+        private var isVirtualDisplayPlatformViewEditor = false
+
+        constructor(context: Context, surfaceView: FlutterSurfaceView) : super(context, surfaceView)
+        constructor(context: Context, textureView: FlutterTextureView) : super(context, textureView)
+
+        override fun attachToFlutterEngine(flutterEngine: FlutterEngine) {
+            super.attachToFlutterEngine(flutterEngine)
+            installTextInputObserver(flutterEngine.textInputChannel)
+        }
+
+        override fun detachFromFlutterEngine() {
+            hasFrameworkTextEditor = false
+            isVirtualDisplayPlatformViewEditor = false
+            super.detachFromFlutterEngine()
+        }
+
+        override fun onCheckIsTextEditor(): Boolean {
+            if (super.onCheckIsTextEditor()) {
+                return true
+            }
+            return isAttachedToFlutterEngine &&
+                (hasFrameworkTextEditor || isVirtualDisplayPlatformViewEditor)
+        }
+
+        private fun installTextInputObserver(textInputChannel: TextInputChannel) {
+            try {
+                val handlerField = TextInputChannel::class.java
+                    .getDeclaredField("textInputMethodHandler")
+                    .apply { isAccessible = true }
+                val existing = handlerField.get(textInputChannel)
+                    as? TextInputChannel.TextInputMethodHandler
+                    ?: return
+                if (existing is ObservingTextInputHandler) return
+                textInputChannel.setTextInputMethodHandler(
+                    ObservingTextInputHandler(existing) { frameworkEditor, virtualDisplayEditor ->
+                        hasFrameworkTextEditor = frameworkEditor
+                        isVirtualDisplayPlatformViewEditor = virtualDisplayEditor
+                    },
+                )
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to observe TextInputChannel state", t)
+            }
+        }
+
+        private class ObservingTextInputHandler(
+            private val delegate: TextInputChannel.TextInputMethodHandler,
+            private val onEditorStateChanged: (frameworkEditor: Boolean, virtualDisplayEditor: Boolean) -> Unit,
+        ) : TextInputChannel.TextInputMethodHandler by delegate {
+            private var virtualDisplayEditor = false
+
+            override fun setClient(
+                textInputClientId: Int,
+                configuration: TextInputChannel.Configuration,
+            ) {
+                virtualDisplayEditor = false
+                val isFrameworkEditor =
+                    configuration.inputType.type != TextInputChannel.TextInputType.NONE
+                onEditorStateChanged(isFrameworkEditor, false)
+                delegate.setClient(textInputClientId, configuration)
+            }
+
+            override fun setPlatformViewClient(id: Int, usesVirtualDisplay: Boolean) {
+                virtualDisplayEditor = usesVirtualDisplay
+                onEditorStateChanged(false, usesVirtualDisplay)
+                delegate.setPlatformViewClient(id, usesVirtualDisplay)
+            }
+
+            override fun clearClient() {
+                if (!virtualDisplayEditor) {
+                    onEditorStateChanged(false, false)
+                }
+                delegate.clearClient()
             }
         }
     }

@@ -236,10 +236,10 @@ class _TvTextFieldState extends State<TvTextField> {
     if (!widget.enabled) return;
     setState(() => _editing = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _inputFocus.requestFocus();
+      if (!mounted || !_editing) return;
       final len = widget.controller.text.length;
       widget.controller.selection = TextSelection.collapsed(offset: len);
+      _inputFocus.requestFocus();
     });
   }
 
@@ -350,8 +350,14 @@ class _TvTextFieldState extends State<TvTextField> {
       onKeyEvent: (_, event) {
         if (event is! KeyDownEvent) return KeyEventResult.ignored;
         final key = event.logicalKey;
-        if (key == LogicalKeyboardKey.escape) {
+        if (key == LogicalKeyboardKey.escape ||
+            key == LogicalKeyboardKey.goBack) {
           _exitEditing();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.select ||
+            key == LogicalKeyboardKey.gameButtonA) {
+          SystemChannels.textInput.invokeMethod<void>('TextInput.show');
           return KeyEventResult.handled;
         }
         if (key == LogicalKeyboardKey.arrowDown) {

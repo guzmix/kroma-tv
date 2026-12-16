@@ -1382,4 +1382,125 @@ void main() {
       'La 1 SD',
     ]);
   });
+
+  testWidgets(
+    'TvTextField opens text input via TV Select, re-requests keyboard on Select while editing, and exits cleanly on GoBack',
+    (tester) async {
+      final controller = TextEditingController(text: 'hola');
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: TvTextField(
+                controller: controller,
+                labelText: 'Correo',
+                autofocus: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Starts in navigation mode with no active text input client
+      expect(find.byType(EditableText), findsNothing);
+      tester.testTextInput.log.clear();
+
+      // Press TV remote Select (DPAD_CENTER) -> enters edit mode, attaches client and shows keyboard
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(EditableText), findsOneWidget);
+      expect(controller.selection, const TextSelection.collapsed(offset: 4));
+
+      final methodsOnEnter =
+          tester.testTextInput.log.map((c) => c.method).toList();
+      final setClientIdx = methodsOnEnter.indexOf('TextInput.setClient');
+      final setEditingIdx = methodsOnEnter.indexOf('TextInput.setEditingState');
+      final showIdx = methodsOnEnter.indexOf('TextInput.show');
+      expect(setClientIdx, greaterThanOrEqualTo(0));
+      expect(setEditingIdx, greaterThan(setClientIdx));
+      expect(showIdx, greaterThan(setClientIdx));
+
+      // Pressing Select again while already editing (e.g., after dismissing Gboard with Back)
+      // must keep edit mode open and re-request the soft keyboard.
+      tester.testTextInput.log.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsOneWidget);
+      expect(
+        tester.testTextInput.log.any((c) => c.method == 'TextInput.show'),
+        isTrue,
+      );
+
+      // Gamepad A button also re-requests keyboard while editing
+      tester.testTextInput.log.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.gameButtonA);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsOneWidget);
+      expect(
+        tester.testTextInput.log.any((c) => c.method == 'TextInput.show'),
+        isTrue,
+      );
+
+      // Typing text still works as expected
+      await tester.enterText(find.byType(EditableText), 'hola@kroma.tv');
+      expect(controller.text, 'hola@kroma.tv');
+
+      // Pressing Android TV GoBack exits edit mode back to navigation mode cleanly
+      await tester.sendKeyEvent(
+        LogicalKeyboardKey.goBack,
+        platform: 'android',
+        physicalKey: PhysicalKeyboardKey.escape,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsNothing);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvTextFieldNav');
+
+      // Re-entering and pressing Escape also exits edit mode back to navigation mode
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(EditableText), findsNothing);
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'TvTextFieldNav');
+    },
+  );
+
+  testWidgets(
+    'QuickSearchOverlay re-requests soft keyboard on TV Select while focused',
+    (tester) async {
+      var closed = false;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: QuickSearchOverlay(
+                searchOverride: (_) async => const UnifiedSearchResults(),
+                onClose: () => closed = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      tester.testTextInput.log.clear();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+
+      expect(closed, isFalse);
+      expect(
+        tester.testTextInput.log.any((c) => c.method == 'TextInput.show'),
+        isTrue,
+      );
+    },
+  );
 }
