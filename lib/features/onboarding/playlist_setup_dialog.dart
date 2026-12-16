@@ -6,7 +6,9 @@ import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/playlist_source.dart';
+import '../../data/services/account_sync_service.dart';
 import '../../player/iptv_player_controller.dart';
+import '../account/account_dialog.dart';
 
 class PlaylistSetupDialog extends ConsumerStatefulWidget {
   final bool isFirstRun;
@@ -74,6 +76,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             .read(kromaControllerProvider.notifier)
             .reloadLibrary(autoSelectFirstGroup: true);
       }
+      ref.read(accountSyncProvider.notifier).scheduleBackgroundPush();
       if (mounted && !widget.isFirstRun) {
         Navigator.of(context).pop(true);
       }
@@ -267,6 +270,70 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
               ],
             ),
           ),
+
+          // Optional cloud account restore strip on first run
+          if (widget.isFirstRun) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppColors.hairline),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.cloud_sync_rounded,
+                      size: 19,
+                      color: AppColors.signalAmber,
+                    ),
+                    const SizedBox(width: 11),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '¿Ya tienes cuenta en KromaTV?',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              color: AppColors.ink,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Entra con tu correo y un código de verificación para cargar tus listas automáticamente.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.inkMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    OutlinedButton(
+                      onPressed: _isBusy
+                          ? null
+                          : () => AccountDialog.show(context),
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                      ),
+                      child: const Text('Entrar con correo'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
 
           // Quiet inset quick-test strip (no cyan/emerald gradient border)
           Padding(
@@ -718,6 +785,9 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                       await ref
                           .read(iptvRepositoryProvider)
                           .deletePlaylist(pl.id!);
+                      ref
+                          .read(accountSyncProvider.notifier)
+                          .scheduleBackgroundPush();
                       await ref
                           .read(kromaControllerProvider.notifier)
                           .reloadLibrary(autoSelectFirstGroup: true);

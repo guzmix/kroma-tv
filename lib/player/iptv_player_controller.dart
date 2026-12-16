@@ -15,6 +15,7 @@ import '../data/models/stream_metrics.dart';
 import '../data/models/video_quality_profile.dart';
 import '../data/models/vod_item.dart';
 import '../data/repositories/iptv_repository.dart';
+import '../data/services/account_sync_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 
@@ -1387,8 +1388,17 @@ class KromaController extends Notifier<KromaAppState> {
     await updateSeriesExplorerFilters(sortMode: mode);
   }
 
+  void _scheduleCloudSync() {
+    try {
+      ref.read(accountSyncProvider.notifier).scheduleBackgroundPush();
+    } catch (_) {
+      // Safe no-op if provider is not active in isolated unit tests.
+    }
+  }
+
   Future<void> toggleVodFavorite(VodItem item) async {
     await _repo.toggleVodFavorite(item);
+    _scheduleCloudSync();
     final nextFav = !item.isFavorite;
     final toggled = item.copyWith(isFavorite: nextFav);
     final updated = state.visibleMovies.map((m) {
@@ -1410,6 +1420,7 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> toggleSeriesFavorite(SeriesSummary series) async {
     await _repo.toggleSeriesFavorite(series);
+    _scheduleCloudSync();
     final nextFav = !series.isFavorite;
     final toggled = series.copyWith(isFavorite: nextFav);
     final updated = state.visibleSeries.map((s) {
@@ -1784,6 +1795,7 @@ class KromaController extends Notifier<KromaAppState> {
 
     final savedPos = isFinished ? 0 : pos;
     await _repo.saveVodResume(vod.id!, savedPos, dur);
+    _scheduleCloudSync();
     final updated = vod.copyWith(
       resumePositionSec: savedPos,
       durationSec: dur,
@@ -2364,6 +2376,7 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _repo.markWatched(channel);
+    _scheduleCloudSync();
     if (_streamLoadEpoch != epoch) return;
 
     final platform = player.platform;
@@ -2433,6 +2446,7 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> toggleFavorite(Channel channel) async {
     await _repo.toggleFavorite(channel);
+    _scheduleCloudSync();
     final nextFav = !channel.isFavorite;
     final updated = state.visibleChannels.map((c) {
       if (c.id == channel.id) return c.copyWith(isFavorite: nextFav);
@@ -2479,12 +2493,14 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> clearRecents() async {
     await _repo.clearRecents();
+    _scheduleCloudSync();
     await reloadLibrary();
     showToast('Historial reciente borrado');
   }
 
   Future<void> toggleGroupHidden(String groupName) async {
     await _repo.toggleGroupHidden(groupName);
+    _scheduleCloudSync();
     await reloadLibrary();
   }
 

@@ -9,6 +9,7 @@ import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/video_quality_profile.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/account_sync_service.dart';
 import '../../../data/services/warp_vpn_service.dart';
 import '../../../player/iptv_player_controller.dart';
 
@@ -22,6 +23,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenShortcuts;
   final VoidCallback? onOpenVpnSettings;
+  final VoidCallback? onOpenAccount;
   final VoidCallback? onCheckUpdates;
   final String? availableUpdateVersion;
   final bool isOsFullscreen;
@@ -38,6 +40,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
     required this.onOpenSearch,
     required this.onOpenShortcuts,
     this.onOpenVpnSettings,
+    this.onOpenAccount,
     this.onCheckUpdates,
     this.availableUpdateVersion,
     required this.isOsFullscreen,
@@ -73,6 +76,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final vpnSnap = ref.watch(warpVpnProvider);
     final vpnCtrl = ref.read(warpVpnProvider.notifier);
+    final accountSnap = ref.watch(accountSyncProvider);
 
     final timeStr =
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
@@ -388,6 +392,55 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   onPressed: widget.onToggleOsFullscreen,
                 ),
               ],
+
+              if (widget.onOpenAccount != null)
+                IconButton(
+                  tooltip: accountSnap.isSignedIn
+                      ? 'Cuenta: ${accountSnap.session!.email}'
+                      : 'Cuenta y sincronización',
+                  icon: accountSnap.isSyncing
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: AppColors.signalAmber,
+                          ),
+                        )
+                      : Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            Icon(
+                              accountSnap.isSignedIn
+                                  ? Icons.account_circle_rounded
+                                  : Icons.account_circle_outlined,
+                              size: 20,
+                              color: accountSnap.isSignedIn
+                                  ? AppColors.ink
+                                  : AppColors.inkSecondary,
+                            ),
+                            if (accountSnap.isSignedIn)
+                              Positioned(
+                                right: -1,
+                                bottom: -1,
+                                child: Container(
+                                  width: 7,
+                                  height: 7,
+                                  decoration: BoxDecoration(
+                                    color: AppColors.playingGreen,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: AppColors.canvas,
+                                      width: 1.2,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                  visualDensity: VisualDensity.compact,
+                  onPressed: widget.onOpenAccount,
+                ),
 
               _FocusablePopupWrapper(
                 borderRadius: 20,

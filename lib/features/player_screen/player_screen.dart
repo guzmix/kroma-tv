@@ -12,6 +12,7 @@ import '../../data/models/vod_item.dart';
 import '../../data/services/app_update_service.dart';
 import '../../player/iptv_player_controller.dart';
 import '../onboarding/playlist_setup_dialog.dart';
+import '../account/account_dialog.dart';
 import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
@@ -1113,6 +1114,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onOpenSearch: () => ctrl.toggleSearch(true),
                   onOpenShortcuts: _openShortcutsDialog,
                   onOpenVpnSettings: () => VpnControlDialog.show(context),
+                  onOpenAccount: () => AccountDialog.show(context),
                   onCheckUpdates: () => _checkForUpdates(manual: true),
                   availableUpdateVersion: _availableUpdate?.latestVersion,
                   isOsFullscreen: _isOsFullscreen,

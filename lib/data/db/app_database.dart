@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../models/channel.dart';
+import '../models/cloud_sync_payload.dart';
 import '../models/epg_program.dart';
 import '../models/playlist_source.dart';
 import '../models/vod_item.dart';
@@ -2740,5 +2741,289 @@ class AppDatabase {
           ),
         )
         .toList();
+  }
+
+  // ---- Cloud Account Sync Export / Apply ----
+
+  Future<CloudSyncPayload> exportCloudSyncPayload() async {
+    final db = await database;
+    final allPlaylists = await getPlaylists();
+    final cloudPlaylists = allPlaylists
+        .where((p) => p.type != PlaylistType.m3uFile)
+        .map(CloudPlaylistEntry.fromSource)
+        .toList();
+
+    final favChRows = await db.query(
+      'channels',
+      columns: ['stream_url', 'normalized_name', 'name'],
+      where: 'is_favorite = 1',
+      limit: 500,
+    );
+    final favoriteChannels = favChRows
+        .map(
+          (r) => CloudChannelRef(
+            streamUrl: (r['stream_url'] as String?) ?? '',
+            normalizedName: (r['normalized_name'] as String?) ?? '',
+            name: (r['name'] as String?) ?? '',
+          ),
+        )
+        .toList();
+
+    final hiddenRows = await db.query('hidden_groups', columns: ['group_name']);
+    final hiddenGroups = hiddenRows
+        .map((r) => (r['group_name'] as String?) ?? '')
+        .where((g) => g.isNotEmpty)
+        .toList();
+
+    final recentChRows = await db.query(
+      'channels',
+      columns: ['stream_url', 'normalized_name', 'name', 'last_watched_ms'],
+      where: 'last_watched_ms IS NOT NULL',
+      orderBy: 'last_watched_ms DESC',
+      limit: 40,
+    );
+    final recentChannels = recentChRows
+        .map(
+          (r) => CloudChannelRef(
+            streamUrl: (r['stream_url'] as String?) ?? '',
+            normalizedName: (r['normalized_name'] as String?) ?? '',
+            name: (r['name'] as String?) ?? '',
+            lastWatchedMs: (r['last_watched_ms'] as num?)?.toInt(),
+          ),
+        )
+        .toList();
+
+    final favVodRows = await db.query(
+      'vod_items',
+      columns: [
+        'content_type',
+        'stream_url',
+        'normalized_title',
+        'series_name',
+        'season_number',
+        'episode_number',
+      ],
+      where: 'is_favorite = 1',
+      limit: 500,
+    );
+    final favoriteVods = favVodRows
+        .map(
+          (r) => CloudVodRef(
+            contentType: (r['content_type'] as String?) ?? 'movie',
+            streamUrl: (r['stream_url'] as String?) ?? '',
+            normalizedTitle: (r['normalized_title'] as String?) ?? '',
+            seriesName: r['series_name'] as String?,
+            seasonNumber: (r['season_number'] as num?)?.toInt(),
+            episodeNumber: (r['episode_number'] as num?)?.toInt(),
+          ),
+        )
+        .toList();
+
+    final vodProgRows = await db.query(
+      'vod_items',
+      columns: [
+        'content_type',
+        'stream_url',
+        'normalized_title',
+        'series_name',
+        'season_number',
+        'episode_number',
+        'resume_position_sec',
+        'duration_sec',
+        'last_watched_ms',
+      ],
+      where: 'last_watched_ms IS NOT NULL AND resume_position_sec > 0',
+      orderBy: 'last_watched_ms DESC',
+      limit: 100,
+    );
+    final vodProgress = vodProgRows
+        .map(
+          (r) => CloudVodProgress(
+            contentType: (r['content_type'] as String?) ?? 'movie',
+            streamUrl: (r['stream_url'] as String?) ?? '',
+            normalizedTitle: (r['normalized_title'] as String?) ?? '',
+            seriesName: r['series_name'] as String?,
+            seasonNumber: (r['season_number'] as num?)?.toInt(),
+            episodeNumber: (r['episode_number'] as num?)?.toInt(),
+            resumePositionSec: (r['resume_position_sec'] as num?)?.toInt() ?? 0,
+            durationSec: (r['duration_sec'] as num?)?.toInt() ?? 0,
+            lastWatchedMs: (r['last_watched_ms'] as num?)?.toInt() ?? 0,
+          ),
+        )
+        .toList();
+
+    return CloudSyncPayload(
+      playlists: cloudPlaylists,
+      favoriteChannels: favoriteChannels,
+      hiddenGroups: hiddenGroups,
+      recentChannels: recentChannels,
+      favoriteVods: favoriteVods,
+      vodProgress: vodProgress,
+      updatedAtUtc: DateTime.now().toUtc(),
+    );
+  }
+
+  /// Applies merged cloud preferences (hidden groups, favorites, recents, VOD
+  /// resume progress) onto existing local channels & VOD rows.
+  Future<void> applyCloudSyncPayload(CloudSyncPayload payload) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final group in payload.hiddenGroups) {
+        if (group.trim().isEmpty) continue;
+        await txn.insert(
+          'hidden_groups',
+          {'group_name': group},
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+
+      for (final ch in payload.favoriteChannels) {
+        int updated = 0;
+        if (ch.streamUrl.isNotEmpty) {
+          updated = await txn.update(
+            'channels',
+            {'is_favorite': 1},
+            where: 'stream_url = ?',
+            whereArgs: [ch.streamUrl],
+          );
+        }
+        if (updated == 0 && ch.normalizedName.isNotEmpty) {
+          await txn.update(
+            'channels',
+            {'is_favorite': 1},
+            where: 'normalized_name = ?',
+            whereArgs: [ch.normalizedName],
+          );
+        }
+      }
+
+      for (final ch in payload.recentChannels) {
+        final ts = ch.lastWatchedMs;
+        if (ts == null || ts <= 0) continue;
+        int updated = 0;
+        if (ch.streamUrl.isNotEmpty) {
+          updated = await txn.rawUpdate(
+            '''
+            UPDATE channels
+            SET last_watched_ms = ?
+            WHERE stream_url = ?
+              AND (last_watched_ms IS NULL OR last_watched_ms < ?)
+            ''',
+            [ts, ch.streamUrl, ts],
+          );
+        }
+        if (updated == 0 && ch.normalizedName.isNotEmpty) {
+          await txn.rawUpdate(
+            '''
+            UPDATE channels
+            SET last_watched_ms = ?
+            WHERE normalized_name = ?
+              AND (last_watched_ms IS NULL OR last_watched_ms < ?)
+            ''',
+            [ts, ch.normalizedName, ts],
+          );
+        }
+      }
+
+      for (final vod in payload.favoriteVods) {
+        int updated = 0;
+        if (vod.streamUrl.isNotEmpty) {
+          updated = await txn.update(
+            'vod_items',
+            {'is_favorite': 1},
+            where: 'stream_url = ?',
+            whereArgs: [vod.streamUrl],
+          );
+        }
+        if (updated == 0 && vod.normalizedTitle.isNotEmpty) {
+          if (vod.seasonNumber != null && vod.episodeNumber != null) {
+            await txn.update(
+              'vod_items',
+              {'is_favorite': 1},
+              where:
+                  'content_type = ? AND normalized_title = ? AND season_number = ? AND episode_number = ?',
+              whereArgs: [
+                vod.contentType,
+                vod.normalizedTitle,
+                vod.seasonNumber,
+                vod.episodeNumber,
+              ],
+            );
+          } else {
+            await txn.update(
+              'vod_items',
+              {'is_favorite': 1},
+              where: 'content_type = ? AND normalized_title = ?',
+              whereArgs: [vod.contentType, vod.normalizedTitle],
+            );
+          }
+        }
+      }
+
+      for (final prog in payload.vodProgress) {
+        if (prog.lastWatchedMs <= 0) continue;
+        int updated = 0;
+        if (prog.streamUrl.isNotEmpty) {
+          updated = await txn.rawUpdate(
+            '''
+            UPDATE vod_items
+            SET resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
+            WHERE stream_url = ?
+              AND (last_watched_ms IS NULL OR last_watched_ms < ?)
+            ''',
+            [
+              prog.resumePositionSec,
+              prog.durationSec,
+              prog.lastWatchedMs,
+              prog.streamUrl,
+              prog.lastWatchedMs,
+            ],
+          );
+        }
+        if (updated == 0 && prog.normalizedTitle.isNotEmpty) {
+          if (prog.seasonNumber != null && prog.episodeNumber != null) {
+            await txn.rawUpdate(
+              '''
+              UPDATE vod_items
+              SET resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
+              WHERE content_type = ?
+                AND normalized_title = ?
+                AND season_number = ?
+                AND episode_number = ?
+                AND (last_watched_ms IS NULL OR last_watched_ms < ?)
+              ''',
+              [
+                prog.resumePositionSec,
+                prog.durationSec,
+                prog.lastWatchedMs,
+                prog.contentType,
+                prog.normalizedTitle,
+                prog.seasonNumber,
+                prog.episodeNumber,
+                prog.lastWatchedMs,
+              ],
+            );
+          } else {
+            await txn.rawUpdate(
+              '''
+              UPDATE vod_items
+              SET resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
+              WHERE content_type = ?
+                AND normalized_title = ?
+                AND (last_watched_ms IS NULL OR last_watched_ms < ?)
+              ''',
+              [
+                prog.resumePositionSec,
+                prog.durationSec,
+                prog.lastWatchedMs,
+                prog.contentType,
+                prog.normalizedTitle,
+                prog.lastWatchedMs,
+              ],
+            );
+          }
+        }
+      }
+    });
   }
 }

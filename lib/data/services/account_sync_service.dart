@@ -1,0 +1,671 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/config/supabase_config.dart';
+import '../../player/iptv_player_controller.dart';
+import '../db/app_database.dart';
+import '../models/cloud_sync_payload.dart';
+import '../repositories/iptv_repository.dart';
+
+class AccountSession {
+  final String userId;
+  final String email;
+  final String accessToken;
+  final String refreshToken;
+  final DateTime expiresAtUtc;
+
+  const AccountSession({
+    required this.userId,
+    required this.email,
+    required this.accessToken,
+    required this.refreshToken,
+    required this.expiresAtUtc,
+  });
+
+  bool get isExpiringSoon =>
+      DateTime.now().toUtc().isAfter(
+            expiresAtUtc.subtract(const Duration(minutes: 2)),
+          );
+
+  Map<String, Object?> toJson() => {
+        'user_id': userId,
+        'email': email,
+        'access_token': accessToken,
+        'refresh_token': refreshToken,
+        'expires_at_utc': expiresAtUtc.toIso8601String(),
+      };
+
+  factory AccountSession.fromJson(Map<String, dynamic> json) {
+    return AccountSession(
+      userId: (json['user_id'] as String?) ?? '',
+      email: (json['email'] as String?) ?? '',
+      accessToken: (json['access_token'] as String?) ?? '',
+      refreshToken: (json['refresh_token'] as String?) ?? '',
+      expiresAtUtc: DateTime.tryParse((json['expires_at_utc'] as String?) ?? '')
+              ?.toUtc() ??
+          DateTime.now().toUtc(),
+    );
+  }
+}
+
+class AccountSyncException implements Exception {
+  final String message;
+  const AccountSyncException(this.message);
+
+  @override
+  String toString() => message;
+}
+
+class CloudSyncResult {
+  final int importedPlaylists;
+  final int totalCloudPlaylists;
+  final DateTime syncedAt;
+
+  const CloudSyncResult({
+    required this.importedPlaylists,
+    required this.totalCloudPlaylists,
+    required this.syncedAt,
+  });
+}
+
+/// Pure-HTTP Supabase Auth (Email OTP) + PostgREST client.
+/// Uses `package:http` directly so Windows and Android TV builds need zero
+/// extra native plugins.
+class SupabaseAccountClient {
+  final http.Client _http;
+
+  SupabaseAccountClient({http.Client? httpClient})
+      : _http = httpClient ?? http.Client();
+
+  Map<String, String> _headers(
+    SupabaseConfig config, {
+    String? bearerToken,
+    Map<String, String>? extra,
+  }) {
+    return {
+      'apikey': config.anonKey.trim(),
+      'Content-Type': 'application/json',
+      if (bearerToken != null && bearerToken.isNotEmpty)
+        'Authorization': 'Bearer $bearerToken',
+      ...?extra,
+    };
+  }
+
+  String _extractErrorMessage(http.Response resp, String fallback) {
+    try {
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map<String, dynamic>) {
+        final msg = (decoded['msg'] ??
+                decoded['error_description'] ??
+                decoded['message'] ??
+                decoded['error'])
+            ?.toString();
+        if (msg != null && msg.trim().isNotEmpty) {
+          return _localizeSupabaseError(msg.trim());
+        }
+      }
+    } catch (_) {}
+    return '$fallback (HTTP ${resp.statusCode})';
+  }
+
+  String _localizeSupabaseError(String raw) {
+    final lower = raw.toLowerCase();
+    if (lower.contains('rate limit') || lower.contains('too many requests')) {
+      return 'Demasiados intentos de correo. Espera unos minutos o configura un SMTP gratuito en Supabase.';
+    }
+    if (lower.contains('token has expired') ||
+        lower.contains('invalid') && lower.contains('otp')) {
+      return 'El código es incorrecto o ha caducado. Solicita uno nuevo.';
+    }
+    if (lower.contains('invalid email') || lower.contains('unable to validate')) {
+      return 'Introduce un correo electrónico válido.';
+    }
+    if (lower.contains('user_account_state') && lower.contains('not find')) {
+      return 'Falta crear la tabla en Supabase. Ejecuta supabase/schema.sql en el SQL Editor.';
+    }
+    return raw;
+  }
+
+  /// Sends a passwordless 6-digit OTP email via Supabase GoTrue.
+  Future<void> sendEmailOtp(SupabaseConfig config, String email) async {
+    final uri = Uri.parse('${config.normalizedUrl}/auth/v1/otp');
+    final resp = await _http
+        .post(
+          uri,
+          headers: _headers(config),
+          body: jsonEncode({
+            'email': email.trim().toLowerCase(),
+            'create_user': true,
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw AccountSyncException(
+        _extractErrorMessage(resp, 'No se pudo enviar el código al correo'),
+      );
+    }
+  }
+
+  /// Verifies the 6-digit email OTP code and returns an authenticated session.
+  Future<AccountSession> verifyEmailOtp(
+    SupabaseConfig config, {
+    required String email,
+    required String code,
+  }) async {
+    final uri = Uri.parse('${config.normalizedUrl}/auth/v1/verify');
+    final resp = await _http
+        .post(
+          uri,
+          headers: _headers(config),
+          body: jsonEncode({
+            'email': email.trim().toLowerCase(),
+            'token': code.trim(),
+            'type': 'email',
+          }),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw AccountSyncException(
+        _extractErrorMessage(resp, 'No se pudo verificar el código'),
+      );
+    }
+    return _parseSessionResponse(resp.body, fallbackEmail: email.trim());
+  }
+
+  /// Refreshes an expired or expiring access token using `refresh_token`.
+  Future<AccountSession> refreshSession(
+    SupabaseConfig config,
+    AccountSession current,
+  ) async {
+    final uri = Uri.parse(
+      '${config.normalizedUrl}/auth/v1/token?grant_type=refresh_token',
+    );
+    final resp = await _http
+        .post(
+          uri,
+          headers: _headers(config),
+          body: jsonEncode({'refresh_token': current.refreshToken}),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw AccountSyncException(
+        _extractErrorMessage(resp, 'La sesión ha caducado. Vuelve a entrar'),
+      );
+    }
+    return _parseSessionResponse(resp.body, fallbackEmail: current.email);
+  }
+
+  /// Best-effort logout on Supabase Auth.
+  Future<void> signOut(SupabaseConfig config, AccountSession session) async {
+    try {
+      final uri = Uri.parse('${config.normalizedUrl}/auth/v1/logout');
+      await _http
+          .post(
+            uri,
+            headers: _headers(config, bearerToken: session.accessToken),
+          )
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // Always allow local sign-out even offline.
+    }
+  }
+
+  /// Reads the user's cloud sync row from `public.user_account_state`.
+  Future<CloudSyncPayload?> fetchState(
+    SupabaseConfig config,
+    AccountSession session,
+  ) async {
+    final uri = Uri.parse(
+      '${config.normalizedUrl}/rest/v1/user_account_state'
+      '?user_id=eq.${Uri.encodeQueryComponent(session.userId)}&select=*',
+    );
+    final resp = await _http
+        .get(
+          uri,
+          headers: _headers(config, bearerToken: session.accessToken),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw AccountSyncException(
+        _extractErrorMessage(resp, 'No se pudo descargar la copia en la nube'),
+      );
+    }
+    final decoded = jsonDecode(resp.body);
+    if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
+      return CloudSyncPayload.fromSupabaseRow(
+        Map<String, dynamic>.from(decoded.first as Map),
+      );
+    }
+    return null;
+  }
+
+  /// Upserts the user's cloud sync row in `public.user_account_state`.
+  Future<void> upsertState(
+    SupabaseConfig config,
+    AccountSession session,
+    CloudSyncPayload payload,
+  ) async {
+    final uri = Uri.parse(
+      '${config.normalizedUrl}/rest/v1/user_account_state?on_conflict=user_id',
+    );
+    final resp = await _http
+        .post(
+          uri,
+          headers: _headers(
+            config,
+            bearerToken: session.accessToken,
+            extra: const {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+          ),
+          body: jsonEncode(payload.toSupabaseRow(session.userId)),
+        )
+        .timeout(const Duration(seconds: 15));
+
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      throw AccountSyncException(
+        _extractErrorMessage(resp, 'No se pudo guardar en la nube'),
+      );
+    }
+  }
+
+  AccountSession _parseSessionResponse(
+    String body, {
+    required String fallbackEmail,
+  }) {
+    final map = jsonDecode(body) as Map<String, dynamic>;
+    final accessToken = (map['access_token'] as String?) ?? '';
+    final refreshToken = (map['refresh_token'] as String?) ?? '';
+    final expiresIn = (map['expires_in'] as num?)?.toInt() ?? 3600;
+    final userMap = map['user'] is Map
+        ? Map<String, dynamic>.from(map['user'] as Map)
+        : const <String, dynamic>{};
+    final userId = (userMap['id'] as String?) ?? '';
+    final email = (userMap['email'] as String?) ?? fallbackEmail;
+
+    if (accessToken.isEmpty || userId.isEmpty) {
+      throw const AccountSyncException(
+        'Respuesta de sesión inválida desde Supabase.',
+      );
+    }
+    return AccountSession(
+      userId: userId,
+      email: email,
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+      expiresAtUtc: DateTime.now().toUtc().add(Duration(seconds: expiresIn)),
+    );
+  }
+}
+
+class AccountSyncSnapshot {
+  final SupabaseConfig config;
+  final AccountSession? session;
+  final bool isInitialized;
+  final bool isBusy;
+  final bool isSyncing;
+  final String? syncProgress;
+  final DateTime? lastSyncAt;
+  final String? lastError;
+
+  const AccountSyncSnapshot({
+    this.config = const SupabaseConfig(url: '', anonKey: ''),
+    this.session,
+    this.isInitialized = false,
+    this.isBusy = false,
+    this.isSyncing = false,
+    this.syncProgress,
+    this.lastSyncAt,
+    this.lastError,
+  });
+
+  bool get isConfigured => config.isConfigured;
+  bool get isSignedIn => session != null;
+
+  AccountSyncSnapshot copyWith({
+    SupabaseConfig? config,
+    AccountSession? session,
+    bool clearSession = false,
+    bool? isInitialized,
+    bool? isBusy,
+    bool? isSyncing,
+    String? syncProgress,
+    bool clearSyncProgress = false,
+    DateTime? lastSyncAt,
+    bool clearLastSync = false,
+    String? lastError,
+    bool clearError = false,
+  }) {
+    return AccountSyncSnapshot(
+      config: config ?? this.config,
+      session: clearSession ? null : (session ?? this.session),
+      isInitialized: isInitialized ?? this.isInitialized,
+      isBusy: isBusy ?? this.isBusy,
+      isSyncing: isSyncing ?? this.isSyncing,
+      syncProgress:
+          clearSyncProgress ? null : (syncProgress ?? this.syncProgress),
+      lastSyncAt: clearLastSync ? null : (lastSyncAt ?? this.lastSyncAt),
+      lastError: clearError ? null : (lastError ?? this.lastError),
+    );
+  }
+}
+
+final accountSyncProvider =
+    NotifierProvider<AccountSyncNotifier, AccountSyncSnapshot>(
+  AccountSyncNotifier.new,
+);
+
+class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
+  static const _prefSessionKey = 'kroma_account_session_v1';
+  static const _prefLastSyncKey = 'kroma_account_last_sync_ms';
+
+  final SupabaseAccountClient _client = SupabaseAccountClient();
+  Timer? _pushDebounce;
+  bool _syncInFlight = false;
+
+  @override
+  AccountSyncSnapshot build() {
+    ref.onDispose(() {
+      _pushDebounce?.cancel();
+    });
+    Future.microtask(_restore);
+    return const AccountSyncSnapshot();
+  }
+
+  Future<void> _restore() async {
+    final config = await SupabaseConfig.load();
+    final prefs = await SharedPreferences.getInstance();
+    AccountSession? session;
+    final raw = prefs.getString(_prefSessionKey);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final parsed = AccountSession.fromJson(
+          jsonDecode(raw) as Map<String, dynamic>,
+        );
+        if (parsed.userId.isNotEmpty && parsed.refreshToken.isNotEmpty) {
+          session = parsed;
+        }
+      } catch (_) {}
+    }
+    final lastSyncMs = prefs.getInt(_prefLastSyncKey);
+    state = state.copyWith(
+      config: config,
+      session: session,
+      isInitialized: true,
+      lastSyncAt: lastSyncMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(lastSyncMs)
+          : null,
+    );
+
+    if (config.isConfigured && session != null) {
+      unawaited(_silentStartupSync());
+    }
+  }
+
+  Future<void> _silentStartupSync() async {
+    try {
+      final result = await syncNow();
+      if (result.importedPlaylists > 0) {
+        await ref
+            .read(kromaControllerProvider.notifier)
+            .reloadLibrary(autoSelectFirstGroup: true);
+      }
+    } catch (_) {
+      // Silent on startup (e.g. offline); user can manually sync in Account dialog.
+    }
+  }
+
+  Future<void> saveServerConfig({
+    required String url,
+    required String anonKey,
+  }) async {
+    await SupabaseConfig.saveOverride(url: url, anonKey: anonKey);
+    final updated = await SupabaseConfig.load();
+    state = state.copyWith(config: updated, clearError: true);
+  }
+
+  Future<void> sendOtpCode(String email) async {
+    final trimmed = email.trim();
+    if (trimmed.isEmpty || !trimmed.contains('@') || !trimmed.contains('.')) {
+      throw const AccountSyncException('Introduce un correo electrónico válido.');
+    }
+    if (!state.isConfigured) {
+      throw const AccountSyncException(
+        'Falta configurar la URL y clave de Supabase.',
+      );
+    }
+
+    state = state.copyWith(isBusy: true, clearError: true);
+    try {
+      await _client.sendEmailOtp(state.config, trimmed);
+      state = state.copyWith(isBusy: false);
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      state = state.copyWith(isBusy: false, lastError: msg);
+      rethrow;
+    }
+  }
+
+  /// Verifies the 6-digit OTP code, saves the session, and runs full cloud sync
+  /// (restoring remote playlists & merging favorites/hidden groups/history).
+  Future<CloudSyncResult> verifyOtpAndSync({
+    required String email,
+    required String code,
+    void Function(String status)? onProgress,
+  }) async {
+    final cleanCode = code.replaceAll(RegExp(r'\s+'), '');
+    if (cleanCode.length < 6) {
+      throw const AccountSyncException(
+        'Introduce el código de verificación recibido en tu correo.',
+      );
+    }
+    if (!state.isConfigured) {
+      throw const AccountSyncException(
+        'Falta configurar la URL y clave de Supabase.',
+      );
+    }
+
+    state = state.copyWith(
+      isBusy: true,
+      clearError: true,
+      syncProgress: 'Verificando código...',
+    );
+    onProgress?.call('Verificando código...');
+
+    try {
+      final session = await _client.verifyEmailOtp(
+        state.config,
+        email: email,
+        code: cleanCode,
+      );
+      await _persistSession(session);
+      state = state.copyWith(session: session, isBusy: false);
+
+      final result = await syncNow(onProgress: onProgress);
+      await ref
+          .read(kromaControllerProvider.notifier)
+          .reloadLibrary(autoSelectFirstGroup: true);
+      return result;
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      state = state.copyWith(
+        isBusy: false,
+        isSyncing: false,
+        clearSyncProgress: true,
+        lastError: msg,
+      );
+      rethrow;
+    }
+  }
+
+  /// Full bidirectional sync:
+  /// 1. Pull remote state from Supabase.
+  /// 2. Import any missing cloud playlists locally (auto-configures new device).
+  /// 3. Merge & apply favorites, hidden groups, recents, and VOD resume progress.
+  /// 4. Push merged state back to Supabase.
+  Future<CloudSyncResult> syncNow({
+    void Function(String status)? onProgress,
+  }) async {
+    if (_syncInFlight) {
+      return CloudSyncResult(
+        importedPlaylists: 0,
+        totalCloudPlaylists: 0,
+        syncedAt: state.lastSyncAt ?? DateTime.now(),
+      );
+    }
+    if (!state.isConfigured || state.session == null) {
+      throw const AccountSyncException('No hay ninguna cuenta conectada.');
+    }
+
+    _syncInFlight = true;
+    state = state.copyWith(
+      isSyncing: true,
+      clearError: true,
+      syncProgress: 'Sincronizando con la nube...',
+    );
+    onProgress?.call('Sincronizando con la nube...');
+
+    try {
+      final session = await _ensureFreshSession();
+      final db = AppDatabase.instance;
+      final repo = IptvRepository(db: db);
+
+      final remote = await _client.fetchState(state.config, session);
+      final localBefore = await db.exportCloudSyncPayload();
+      final merged = remote != null
+          ? localBefore.mergeWith(remote)
+          : localBefore;
+
+      // 1. Auto-import any cloud playlists not yet present on this device
+      final localKeys = localBefore.playlists.map((p) => p.naturalKey).toSet();
+      int importedCount = 0;
+      for (final entry in merged.playlists) {
+        if (localKeys.contains(entry.naturalKey)) continue;
+        final label = 'Descargando lista "${entry.name}"...';
+        state = state.copyWith(syncProgress: label);
+        onProgress?.call(label);
+        try {
+          await repo.addAndSyncPlaylist(
+            entry.toPlaylistSource(),
+            onProgress: (p) {
+              final msg = '${entry.name}: ${p.message}';
+              state = state.copyWith(syncProgress: msg);
+              onProgress?.call(msg);
+            },
+          );
+          importedCount++;
+        } catch (_) {
+          // Keep syncing remaining playlists even if one remote URL fails.
+        }
+      }
+
+      // 2. Apply merged favorites, hidden groups, recents & VOD progress locally
+      if (remote != null && !remote.isEmpty) {
+        state = state.copyWith(syncProgress: 'Aplicando favoritos e historial...');
+        onProgress?.call('Aplicando favoritos e historial...');
+        await db.applyCloudSyncPayload(merged);
+      }
+
+      // 3. Push authoritative merged state back to Supabase
+      state = state.copyWith(syncProgress: 'Guardando copia en la nube...');
+      onProgress?.call('Guardando copia en la nube...');
+      await _client.upsertState(state.config, session, merged);
+
+      final now = DateTime.now();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
+
+      state = state.copyWith(
+        isSyncing: false,
+        clearSyncProgress: true,
+        lastSyncAt: now,
+        clearError: true,
+      );
+      return CloudSyncResult(
+        importedPlaylists: importedCount,
+        totalCloudPlaylists: merged.playlists.length,
+        syncedAt: now,
+      );
+    } catch (e) {
+      final msg = e.toString().replaceFirst('Exception: ', '');
+      state = state.copyWith(
+        isSyncing: false,
+        clearSyncProgress: true,
+        lastError: msg,
+      );
+      rethrow;
+    } finally {
+      _syncInFlight = false;
+    }
+  }
+
+  /// Debounced background upload triggered after local changes (favorites,
+  /// playlists, hidden groups, VOD progress). Completely silent and non-blocking.
+  void scheduleBackgroundPush() {
+    if (!state.isConfigured || state.session == null) return;
+    _pushDebounce?.cancel();
+    _pushDebounce = Timer(const Duration(seconds: 3), () {
+      unawaited(_pushLocalStateQuietly());
+    });
+  }
+
+  Future<void> _pushLocalStateQuietly() async {
+    if (_syncInFlight || !state.isConfigured || state.session == null) return;
+    _syncInFlight = true;
+    try {
+      final session = await _ensureFreshSession();
+      final payload = await AppDatabase.instance.exportCloudSyncPayload();
+      await _client.upsertState(state.config, session, payload);
+      final now = DateTime.now();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
+      state = state.copyWith(lastSyncAt: now, clearError: true);
+    } catch (_) {
+      // Non-blocking: local SQLite remains source of truth until next online sync.
+    } finally {
+      _syncInFlight = false;
+    }
+  }
+
+  Future<void> signOut() async {
+    _pushDebounce?.cancel();
+    final session = state.session;
+    if (session != null && state.isConfigured) {
+      await _client.signOut(state.config, session);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefSessionKey);
+    await prefs.remove(_prefLastSyncKey);
+    state = state.copyWith(
+      clearSession: true,
+      clearLastSync: true,
+      clearSyncProgress: true,
+      clearError: true,
+      isBusy: false,
+      isSyncing: false,
+    );
+  }
+
+  Future<AccountSession> _ensureFreshSession() async {
+    final current = state.session;
+    if (current == null) {
+      throw const AccountSyncException('No hay sesión activa.');
+    }
+    if (!current.isExpiringSoon) return current;
+    final refreshed = await _client.refreshSession(state.config, current);
+    await _persistSession(refreshed);
+    state = state.copyWith(session: refreshed);
+    return refreshed;
+  }
+
+  Future<void> _persistSession(AccountSession session) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefSessionKey, jsonEncode(session.toJson()));
+  }
+}
