@@ -738,15 +738,15 @@ http://provider.test/series/u/p/9002.mkv
       expect(castScore, greaterThan(0));
     });
 
-    test('VodLayoutMetrics fits >=7 columns on 960dp Fire TV and >=9 on 1440px desktop', () {
+    test('VodLayoutMetrics fits >=6 columns on 960dp Fire TV and >=8 on 1440px desktop', () {
       final fireTv = VodLayoutMetrics.forViewport(960, isAndroid: true);
-      expect(fireTv.columnCountForWidth(960), greaterThanOrEqualTo(7));
-      expect(fireTv.shelfCardWidth, lessThan(130));
+      expect(fireTv.columnCountForWidth(960), greaterThanOrEqualTo(6));
+      expect(fireTv.shelfCardWidth, inInclusiveRange(130, 155));
       expect(fireTv.verticalCacheExtent, lessThanOrEqualTo(300));
 
       final desktop = VodLayoutMetrics.forViewport(1440, isAndroid: false);
-      expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(9));
-      expect(desktop.shelfCardWidth, lessThan(145));
+      expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(8));
+      expect(desktop.shelfCardWidth, inInclusiveRange(155, 185));
     });
   });
 

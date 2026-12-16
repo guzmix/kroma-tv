@@ -1102,12 +1102,12 @@ void main() {
       expect(find.text('El Padrino'), findsOneWidget);
       expect(find.text('2/3'), findsOneWidget);
 
-      // Tapping Ver detalles opens movie detail callback
-      await tester.tap(find.text('Ver detalles'));
+      // Tapping Más información opens movie detail callback
+      await tester.tap(find.text('Más información'));
       await tester.pump();
       expect(openedMovie?.cleanTitle, 'El Padrino');
 
-      // Focusing Ver detalles and pressing ArrowDown triggers onMoveDown
+      // Focusing primary CTA and pressing ArrowDown triggers onMoveDown
       ctaNode.requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
