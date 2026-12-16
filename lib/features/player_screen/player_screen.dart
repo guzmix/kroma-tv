@@ -801,6 +801,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return sectionTabResult;
     }
 
+    final headerHorizontalResult = handleHeaderHorizontalKeyEvent(
+      event,
+      headerNode: node,
+      primaryFocus: primaryFocus,
+    );
+    if (headerHorizontalResult == KeyEventResult.handled) {
+      return headerHorizontalResult;
+    }
+
     if (key == LogicalKeyboardKey.arrowDown && state.isGuideOpen) {
       if (state.activeSection == AppSection.live) {
         _focusLiveGuide();

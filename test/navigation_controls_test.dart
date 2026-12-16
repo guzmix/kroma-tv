@@ -9,14 +9,18 @@ import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/data/services/account_sync_service.dart';
+import 'package:kroma_tv/data/services/warp_vpn_service.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/player_screen/widgets/channel_epg_guide_dialog.dart';
 import 'package:kroma_tv/features/player_screen/widgets/hero_preview_section.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
 import 'package:kroma_tv/features/player_screen/widgets/quick_search_overlay.dart';
+import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/player_screen/widgets/volume_scroll_listener.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
+import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
@@ -1382,4 +1386,232 @@ void main() {
       'La 1 SD',
     ]);
   });
+
+  testWidgets(
+    'TopHeaderBar horizontal navigation from Películas/Series reaches Ajustes and never bounces back to VOD',
+    (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      for (final section in [AppSection.movies, AppSection.series]) {
+        final headerNode = FocusNode(debugLabel: 'HeaderBarGroup');
+        final liveNode = FocusNode(debugLabel: 'LiveTab');
+        final moviesNode = FocusNode(debugLabel: 'MoviesTab');
+        final seriesNode = FocusNode(debugLabel: 'SeriesTab');
+        final vodNode = FocusNode(debugLabel: 'VodBodyGroup');
+        final vodFocusHandle = VodCatalogFocusHandle();
+
+        final sampleMovie = VodItem(
+          id: 1,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Inception (2010)',
+          cleanTitle: 'Inception',
+          normalizedTitle: 'inception',
+          groupName: 'Acción',
+          year: 2010,
+          streamUrl: 'http://example.com/1.mp4',
+          canonicalGenre: 'Acción',
+          platform: 'Netflix',
+          rating: 8.8,
+          imdbRating: 8.8,
+        );
+        final sampleSeries = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'Chernobyl',
+          normalizedTitle: 'chernobyl',
+          groupName: 'Drama',
+          canonicalGenre: 'Drama',
+          platform: 'Max',
+          year: 2019,
+          rating: 9.4,
+          imdbRating: 9.4,
+          seasonCount: 1,
+          episodeCount: 5,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(
+                () => _TestHeaderKromaController(
+                  KromaAppState(
+                    activeSection: section,
+                    isGuideOpen: true,
+                    isLoadingData: false,
+                    moviesTotalCount: 1,
+                    seriesTotalCount: 1,
+                    visibleMovies: [sampleMovie],
+                    visibleSeries: [sampleSeries],
+                    movieHomeData: VodHomeData(
+                      heroMovies: [sampleMovie],
+                      topMovies: [sampleMovie],
+                    ),
+                    seriesHomeData: VodHomeData(
+                      heroSeries: [sampleSeries],
+                      topSeries: [sampleSeries],
+                    ),
+                  ),
+                ),
+              ),
+              warpVpnProvider.overrideWith(_TestWarpVpnController.new),
+              accountSyncProvider.overrideWith(_TestAccountSyncController.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    TopHeaderBar(
+                      headerFocusNode: headerNode,
+                      onHeaderKeyEvent: (node, event) {
+                        if (event is! KeyDownEvent &&
+                            event is! KeyRepeatEvent) {
+                          return KeyEventResult.ignored;
+                        }
+                        final primary = FocusManager.instance.primaryFocus;
+                        final tabResult = handleHeaderSectionTabKeyEvent(
+                          event,
+                          primaryFocus: primary,
+                          liveTabNode: liveNode,
+                          moviesTabNode: moviesNode,
+                          seriesTabNode: seriesNode,
+                        );
+                        if (tabResult == KeyEventResult.handled) {
+                          return tabResult;
+                        }
+                        final horizontalResult = handleHeaderHorizontalKeyEvent(
+                          event,
+                          headerNode: node,
+                          primaryFocus: primary,
+                        );
+                        if (horizontalResult == KeyEventResult.handled) {
+                          return horizontalResult;
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                          if (vodFocusHandle.focusHero()) {
+                            return KeyEventResult.handled;
+                          }
+                        }
+                        if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                          return KeyEventResult.handled;
+                        }
+                        return KeyEventResult.ignored;
+                      },
+                      liveTabFocusNode: liveNode,
+                      moviesTabFocusNode: moviesNode,
+                      seriesTabFocusNode: seriesNode,
+                      onOpenPlaylists: () {},
+                      onOpenSearch: () {},
+                      onOpenShortcuts: () {},
+                      onOpenVpnSettings: () {},
+                      onOpenAccount: () {},
+                      isOsFullscreen: false,
+                      onToggleOsFullscreen: () {},
+                    ),
+                    Expanded(
+                      child: Focus(
+                        focusNode: vodNode,
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: VodCatalogView(
+                          isSeries: section == AppSection.series,
+                          focusHandle: vodFocusHandle,
+                          onOpenPlaylists: () {},
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Start inside Movies/Series hero, move up to TopHeaderBar
+        expect(vodFocusHandle.focusHero(), isTrue);
+        await tester.pumpAndSettle();
+        expect(vodNode.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pumpAndSettle();
+        expect(headerNode.hasFocus, isTrue);
+        expect(vodNode.hasFocus, isFalse);
+
+        // Now place focus on active tab (Películas or Series) and navigate right to Ajustes
+        final activeTabNode =
+            section == AppSection.movies ? moviesNode : seriesNode;
+        activeTabNode.requestFocus();
+        await tester.pumpAndSettle();
+        expect(activeTabNode.hasFocus, isTrue);
+
+        final settingsIconFinder = find.byIcon(Icons.settings_outlined);
+        expect(settingsIconFinder, findsOneWidget);
+        final settingsElement = tester.element(settingsIconFinder);
+
+        var reachedSettings = false;
+        for (var i = 0; i < 12; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.pumpAndSettle();
+          expect(headerNode.hasFocus, isTrue);
+          expect(vodNode.hasFocus, isFalse);
+
+          final primary = FocusManager.instance.primaryFocus;
+          if (primary != null &&
+              primary.context != null &&
+              Focus.of(settingsElement) == primary) {
+            reachedSettings = true;
+            break;
+          }
+        }
+        expect(reachedSettings, isTrue);
+
+        // Pressing arrowRight at Ajustes must keep focus on Ajustes (never leak to VOD)
+        final settingsNode = FocusManager.instance.primaryFocus!;
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pumpAndSettle();
+        expect(FocusManager.instance.primaryFocus, equals(settingsNode));
+        expect(headerNode.hasFocus, isTrue);
+        expect(vodNode.hasFocus, isFalse);
+
+        // Navigating all the way back left must reach LiveTab and clamp there
+        for (var i = 0; i < 12; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await tester.pumpAndSettle();
+          expect(headerNode.hasFocus, isTrue);
+          expect(vodNode.hasFocus, isFalse);
+        }
+        expect(liveNode.hasFocus, isTrue);
+
+        headerNode.dispose();
+        liveNode.dispose();
+        moviesNode.dispose();
+        seriesNode.dispose();
+        vodNode.dispose();
+      }
+    },
+  );
+}
+
+class _TestHeaderKromaController extends KromaController {
+  final KromaAppState _initial;
+  _TestHeaderKromaController(this._initial);
+
+  @override
+  KromaAppState build() => _initial;
+}
+
+class _TestWarpVpnController extends WarpVpnController {
+  @override
+  WarpVpnSnapshot build() => const WarpVpnSnapshot();
+}
+
+class _TestAccountSyncController extends AccountSyncNotifier {
+  @override
+  AccountSyncSnapshot build() => const AccountSyncSnapshot();
 }
