@@ -94,6 +94,148 @@ void main() {
       expect(decoded.hiddenGroups, ['Adultos', 'Deportes Extra']);
       expect(decoded.vodProgress.first.resumePositionSec, 1850);
     });
+
+    test(
+      'syncs isWatched and seriesAudioPrefs with timestamp merge and stays backward-compatible with legacy payloads',
+      () {
+        // Legacy payload from an older KromaTV version (no is_watched, no series_audio_prefs)
+        final legacyRow = <String, dynamic>{
+          'playlists': const [],
+          'favorite_channels': const [],
+          'hidden_groups': const [],
+          'recent_channels': const [],
+          'favorite_vods': const [],
+          'vod_progress': [
+            {
+              'content_type': 'series',
+              'stream_url': 'https://vod/bb_s01e01.mkv',
+              'normalized_title': 'breakingbad',
+              'series_name': 'Breaking Bad',
+              'season_number': 1,
+              'episode_number': 1,
+              'resume_position_sec': 1200,
+              'duration_sec': 3000,
+              'last_watched_ms': 1000,
+            },
+          ],
+          'updated_at': '2026-12-01T10:00:00.000Z',
+        };
+        final decodedLegacy = CloudSyncPayload.fromSupabaseRow(legacyRow);
+        expect(decodedLegacy.vodProgress.length, 1);
+        expect(decodedLegacy.vodProgress.first.isWatched, isFalse);
+        expect(decodedLegacy.vodProgress.first.resumePositionSec, 1200);
+        expect(decodedLegacy.seriesAudioPrefs, isEmpty);
+
+        // Local device finished S01E01 and set English + Spanish subs for Breaking Bad
+        const local = CloudSyncPayload(
+          vodProgress: [
+            CloudVodProgress(
+              contentType: 'series',
+              streamUrl: 'https://vod/bb_s01e01.mkv',
+              normalizedTitle: 'breakingbad',
+              seriesName: 'Breaking Bad',
+              seasonNumber: 1,
+              episodeNumber: 1,
+              resumePositionSec: 0,
+              durationSec: 3000,
+              lastWatchedMs: 5000,
+              isWatched: true,
+            ),
+          ],
+          seriesAudioPrefs: [
+            CloudSeriesAudioPref(
+              seriesKey: 'breakingbad',
+              seriesName: 'Breaking Bad',
+              preset: 'en_es_sub',
+              audioLang: 'en',
+              subtitleLang: 'es',
+              subtitleDisabled: false,
+              updatedAtMs: 6000,
+            ),
+            CloudSeriesAudioPref(
+              seriesKey: 'theoffice',
+              seriesName: 'The Office',
+              preset: 'es_no_sub',
+              audioLang: 'es-es',
+              subtitleDisabled: true,
+              updatedAtMs: 2000,
+            ),
+          ],
+        );
+
+        // Remote device has older Breaking Bad pref and newer The Office pref
+        const remote = CloudSyncPayload(
+          vodProgress: [
+            CloudVodProgress(
+              contentType: 'series',
+              streamUrl: 'https://vod/bb_s01e01.mkv',
+              normalizedTitle: 'breakingbad',
+              seriesName: 'Breaking Bad',
+              seasonNumber: 1,
+              episodeNumber: 1,
+              resumePositionSec: 1200,
+              durationSec: 3000,
+              lastWatchedMs: 1000,
+              isWatched: false,
+            ),
+          ],
+          seriesAudioPrefs: [
+            CloudSeriesAudioPref(
+              seriesKey: 'breakingbad',
+              seriesName: 'Breaking Bad',
+              preset: 'es_no_sub',
+              audioLang: 'es-es',
+              subtitleDisabled: true,
+              updatedAtMs: 3000,
+            ),
+            CloudSeriesAudioPref(
+              seriesKey: 'theoffice',
+              seriesName: 'The Office',
+              preset: 'en_en_sub',
+              audioLang: 'en',
+              subtitleLang: 'en',
+              subtitleDisabled: false,
+              updatedAtMs: 9000,
+            ),
+          ],
+        );
+
+        final merged = local.mergeWith(remote);
+        expect(merged.vodProgress.single.isWatched, isTrue);
+        expect(merged.vodProgress.single.resumePositionSec, 0);
+        expect(merged.seriesAudioPrefs.length, 2);
+
+        final bbPref = merged.seriesAudioPrefs
+            .firstWhere((p) => p.seriesKey == 'breakingbad');
+        final officePref = merged.seriesAudioPrefs
+            .firstWhere((p) => p.seriesKey == 'theoffice');
+        expect(bbPref.preset, 'en_es_sub');
+        expect(bbPref.updatedAtMs, 6000);
+        expect(officePref.preset, 'en_en_sub');
+        expect(officePref.updatedAtMs, 9000);
+
+        // Roundtrip through Supabase JSON row (no new SQL columns required)
+        final row = merged.toSupabaseRow('user-123');
+        expect(row.containsKey('series_audio_prefs'), isFalse);
+        final roundtripped = CloudSyncPayload.fromSupabaseRow(
+          jsonDecode(jsonEncode(row)) as Map<String, dynamic>,
+        );
+        expect(roundtripped.vodProgress.single.isWatched, isTrue);
+        expect(roundtripped.seriesAudioPrefs.length, 2);
+        expect(
+          roundtripped.seriesAudioPrefs
+              .firstWhere((p) => p.seriesKey == 'breakingbad')
+              .preset,
+          'en_es_sub',
+        );
+        expect(
+          roundtripped.seriesAudioPrefs
+              .firstWhere((p) => p.seriesKey == 'theoffice')
+              .preset,
+          'en_en_sub',
+        );
+      },
+    );
   });
 
   group('SupabaseAccountClient', () {

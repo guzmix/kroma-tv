@@ -810,16 +810,20 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
           overlay.size.height - anchor.dy,
         ),
         items: [
-          const PopupMenuItem<String>(
+          PopupMenuItem<String>(
             value: 'resume',
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.play_arrow_rounded, size: 17, color: AppColors.ink),
-                SizedBox(width: 10),
+                const Icon(
+                  Icons.play_arrow_rounded,
+                  size: 17,
+                  color: AppColors.ink,
+                ),
+                const SizedBox(width: 10),
                 Flexible(
                   child: Text(
-                    'Reanudar',
+                    widget.item.hasResume ? 'Reanudar' : 'Empezar',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -827,7 +831,7 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
               ],
             ),
           ),
-          if (widget.onPlayFromStart != null)
+          if (widget.onPlayFromStart != null && widget.item.hasResume)
             const PopupMenuItem<String>(
               value: 'restart',
               child: Row(
@@ -922,8 +926,10 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
             widget.item.backdropUrl!.startsWith('http'))
         ? widget.item.backdropUrl
         : widget.item.posterUrl;
-    final rem = widget.item.remainingTimeLabel;
     final isEp = widget.item.contentType == MediaContentType.series;
+    final rem = widget.item.hasResume
+        ? widget.item.remainingTimeLabel
+        : (isEp ? 'Siguiente · 0:00' : '');
     final hasOptions = widget.onMoreInfo != null ||
         widget.onRemove != null ||
         widget.onPlayFromStart != null;
@@ -1062,11 +1068,15 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
                                 if (rem.isNotEmpty) const SizedBox(width: 10),
                               ],
                               if (rem.isNotEmpty)
-                                Text(
-                                  rem,
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    color: AppColors.inkSecondary,
+                                Flexible(
+                                  child: Text(
+                                    rem,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppColors.inkSecondary,
+                                    ),
                                   ),
                                 ),
                             ],
@@ -1075,19 +1085,20 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
                       ],
                     ),
                   ),
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: LinearProgressIndicator(
-                      value: widget.item.watchProgress.clamp(0.05, 1.0),
-                      minHeight: 3,
-                      backgroundColor: Colors.white24,
-                      valueColor: const AlwaysStoppedAnimation<Color>(
-                        AppColors.signalAmber,
+                  if (widget.item.watchProgress > 0)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(
+                        value: widget.item.watchProgress.clamp(0.05, 1.0),
+                        minHeight: 3,
+                        backgroundColor: Colors.white24,
+                        valueColor: const AlwaysStoppedAnimation<Color>(
+                          AppColors.signalAmber,
+                        ),
                       ),
                     ),
-                  ),
                 ],
               ),
             ),

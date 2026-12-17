@@ -184,6 +184,7 @@ class CloudVodProgress {
   final int resumePositionSec;
   final int durationSec;
   final int lastWatchedMs;
+  final bool isWatched;
 
   const CloudVodProgress({
     required this.contentType,
@@ -195,6 +196,7 @@ class CloudVodProgress {
     required this.resumePositionSec,
     required this.durationSec,
     required this.lastWatchedMs,
+    this.isWatched = false,
   });
 
   String get naturalKey => streamUrl.trim().isNotEmpty
@@ -211,9 +213,14 @@ class CloudVodProgress {
         'resume_position_sec': resumePositionSec,
         'duration_sec': durationSec,
         'last_watched_ms': lastWatchedMs,
+        'is_watched': isWatched,
       };
 
   factory CloudVodProgress.fromJson(Map<String, dynamic> json) {
+    final rawWatched = json['is_watched'];
+    final watched = rawWatched is bool
+        ? rawWatched
+        : (rawWatched is num ? rawWatched.toInt() == 1 : false);
     return CloudVodProgress(
       contentType: (json['content_type'] as String?) ?? 'movie',
       streamUrl: (json['stream_url'] as String?) ?? '',
@@ -224,6 +231,71 @@ class CloudVodProgress {
       resumePositionSec: (json['resume_position_sec'] as num?)?.toInt() ?? 0,
       durationSec: (json['duration_sec'] as num?)?.toInt() ?? 0,
       lastWatchedMs: (json['last_watched_ms'] as num?)?.toInt() ?? 0,
+      isWatched: watched,
+    );
+  }
+}
+
+class CloudSeriesAudioPref {
+  static const String embeddedContentType = 'series_audio_pref';
+
+  final String seriesKey;
+  final String seriesName;
+  final String? preset;
+  final String? audioLang;
+  final String? audioLabel;
+  final String? subtitleLang;
+  final String? subtitleLabel;
+  final bool subtitleDisabled;
+  final int updatedAtMs;
+
+  const CloudSeriesAudioPref({
+    required this.seriesKey,
+    required this.seriesName,
+    this.preset,
+    this.audioLang,
+    this.audioLabel,
+    this.subtitleLang,
+    this.subtitleLabel,
+    this.subtitleDisabled = false,
+    required this.updatedAtMs,
+  });
+
+  String get naturalKey => seriesKey.trim().toLowerCase();
+
+  Map<String, Object?> toJson() => {
+        'content_type': embeddedContentType,
+        'stream_url': '',
+        'normalized_title': seriesKey,
+        'last_watched_ms': 0,
+        'series_key': seriesKey,
+        'series_name': seriesName,
+        if (preset != null) 'preset': preset,
+        if (audioLang != null) 'audio_lang': audioLang,
+        if (audioLabel != null) 'audio_label': audioLabel,
+        if (subtitleLang != null) 'subtitle_lang': subtitleLang,
+        if (subtitleLabel != null) 'subtitle_label': subtitleLabel,
+        'subtitle_disabled': subtitleDisabled,
+        'updated_at_ms': updatedAtMs,
+      };
+
+  factory CloudSeriesAudioPref.fromJson(Map<String, dynamic> json) {
+    final rawDisabled = json['subtitle_disabled'];
+    final disabled = rawDisabled is bool
+        ? rawDisabled
+        : (rawDisabled is num ? rawDisabled.toInt() == 1 : false);
+    return CloudSeriesAudioPref(
+      seriesKey: (json['series_key'] as String?) ??
+          (json['normalized_title'] as String?) ??
+          '',
+      seriesName: (json['series_name'] as String?) ?? '',
+      preset: json['preset'] as String?,
+      audioLang: json['audio_lang'] as String?,
+      audioLabel: json['audio_label'] as String?,
+      subtitleLang: json['subtitle_lang'] as String?,
+      subtitleLabel: json['subtitle_label'] as String?,
+      subtitleDisabled: disabled,
+      updatedAtMs: (json['updated_at_ms'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -235,6 +307,7 @@ class CloudSyncPayload {
   final List<CloudChannelRef> recentChannels;
   final List<CloudVodRef> favoriteVods;
   final List<CloudVodProgress> vodProgress;
+  final List<CloudSeriesAudioPref> seriesAudioPrefs;
   final DateTime? updatedAtUtc;
 
   const CloudSyncPayload({
@@ -244,6 +317,7 @@ class CloudSyncPayload {
     this.recentChannels = const [],
     this.favoriteVods = const [],
     this.vodProgress = const [],
+    this.seriesAudioPrefs = const [],
     this.updatedAtUtc,
   });
 
@@ -253,7 +327,8 @@ class CloudSyncPayload {
       hiddenGroups.isEmpty &&
       recentChannels.isEmpty &&
       favoriteVods.isEmpty &&
-      vodProgress.isEmpty;
+      vodProgress.isEmpty &&
+      seriesAudioPrefs.isEmpty;
 
   /// Merges [this] (local) with [remote], preserving all unique playlists,
   /// favorites, hidden groups, and keeping the newest watch timestamps.
@@ -314,7 +389,11 @@ class CloudSyncPayload {
     final progressMap = <String, CloudVodProgress>{};
     void addProgress(CloudVodProgress p) {
       final existing = progressMap[p.naturalKey];
-      if (existing == null || p.lastWatchedMs > existing.lastWatchedMs) {
+      if (existing == null ||
+          p.lastWatchedMs > existing.lastWatchedMs ||
+          (p.lastWatchedMs == existing.lastWatchedMs &&
+              p.isWatched &&
+              !existing.isWatched)) {
         progressMap[p.naturalKey] = p;
       }
     }
@@ -328,13 +407,32 @@ class CloudSyncPayload {
     final mergedProgress = progressMap.values.toList()
       ..sort((a, b) => b.lastWatchedMs.compareTo(a.lastWatchedMs));
 
+    final audioPrefMap = <String, CloudSeriesAudioPref>{};
+    void addAudioPref(CloudSeriesAudioPref pref) {
+      if (pref.naturalKey.isEmpty) return;
+      final existing = audioPrefMap[pref.naturalKey];
+      if (existing == null || pref.updatedAtMs >= existing.updatedAtMs) {
+        audioPrefMap[pref.naturalKey] = pref;
+      }
+    }
+
+    for (final pref in remote.seriesAudioPrefs) {
+      addAudioPref(pref);
+    }
+    for (final pref in seriesAudioPrefs) {
+      addAudioPref(pref);
+    }
+    final mergedAudioPrefs = audioPrefMap.values.toList()
+      ..sort((a, b) => b.updatedAtMs.compareTo(a.updatedAtMs));
+
     return CloudSyncPayload(
       playlists: plMap.values.toList(),
       favoriteChannels: favChMap.values.toList(),
       hiddenGroups: hiddenSet.toList()..sort(),
       recentChannels: mergedRecents.take(40).toList(),
       favoriteVods: favVodMap.values.toList(),
-      vodProgress: mergedProgress.take(100).toList(),
+      vodProgress: mergedProgress.take(200).toList(),
+      seriesAudioPrefs: mergedAudioPrefs.take(200).toList(),
       updatedAtUtc: DateTime.now().toUtc(),
     );
   }
@@ -346,7 +444,14 @@ class CloudSyncPayload {
         'hidden_groups': hiddenGroups,
         'recent_channels': recentChannels.map((e) => e.toJson()).toList(),
         'favorite_vods': favoriteVods.map((e) => e.toJson()).toList(),
-        'vod_progress': vodProgress.map((e) => e.toJson()).toList(),
+        // Series audio/subtitle preferences are embedded alongside vod_progress
+        // with `content_type: 'series_audio_pref'` and `last_watched_ms: 0` so
+        // existing Supabase tables sync seamlessly without requiring manual SQL migrations
+        // and older app versions safely ignore them.
+        'vod_progress': [
+          ...vodProgress.map((e) => e.toJson()),
+          ...seriesAudioPrefs.map((e) => e.toJson()),
+        ],
         'updated_at': (updatedAtUtc ?? DateTime.now().toUtc()).toIso8601String(),
       };
 
@@ -367,6 +472,38 @@ class CloudSyncPayload {
         ? rawHidden.whereType<String>().toList()
         : const <String>[];
 
+    final parsedProgress = <CloudVodProgress>[];
+    final audioPrefByKey = <String, CloudSeriesAudioPref>{};
+
+    void recordPref(CloudSeriesAudioPref pref) {
+      if (pref.naturalKey.isEmpty) return;
+      final prev = audioPrefByKey[pref.naturalKey];
+      if (prev == null || pref.updatedAtMs > prev.updatedAtMs) {
+        audioPrefByKey[pref.naturalKey] = pref;
+      }
+    }
+
+    final rawVodProg = row['vod_progress'];
+    if (rawVodProg is List) {
+      for (final entry in rawVodProg) {
+        if (entry is! Map) continue;
+        final map = Map<String, dynamic>.from(entry);
+        if (map['content_type'] == CloudSeriesAudioPref.embeddedContentType) {
+          recordPref(CloudSeriesAudioPref.fromJson(map));
+        } else {
+          parsedProgress.add(CloudVodProgress.fromJson(map));
+        }
+      }
+    }
+
+    // Also support dedicated `series_audio_prefs` column if present.
+    for (final pref in parseList(
+      row['series_audio_prefs'],
+      CloudSeriesAudioPref.fromJson,
+    )) {
+      recordPref(pref);
+    }
+
     final updatedRaw = row['updated_at'] as String?;
     return CloudSyncPayload(
       playlists: parseList(row['playlists'], CloudPlaylistEntry.fromJson),
@@ -376,7 +513,8 @@ class CloudSyncPayload {
       recentChannels:
           parseList(row['recent_channels'], CloudChannelRef.fromJson),
       favoriteVods: parseList(row['favorite_vods'], CloudVodRef.fromJson),
-      vodProgress: parseList(row['vod_progress'], CloudVodProgress.fromJson),
+      vodProgress: parsedProgress,
+      seriesAudioPrefs: audioPrefByKey.values.toList(),
       updatedAtUtc: updatedRaw != null ? DateTime.tryParse(updatedRaw) : null,
     );
   }

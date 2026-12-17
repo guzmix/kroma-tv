@@ -353,6 +353,8 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   bool _loadingEpisodes = true;
   final FocusNode _firstEpisodeFocusNode =
       FocusNode(debugLabel: 'FirstSeriesEpisode');
+  final FocusNode _primaryPlayFocusNode =
+      FocusNode(debugLabel: 'SeriesPrimaryPlayCta');
 
   @override
   void initState() {
@@ -364,6 +366,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   @override
   void dispose() {
     _firstEpisodeFocusNode.dispose();
+    _primaryPlayFocusNode.dispose();
     super.dispose();
   }
 
@@ -377,12 +380,10 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     if (mounted) {
       final seasons = eps.map((e) => e.seasonNumber ?? 1).toSet().toList()
         ..sort();
-      final inProgress = eps.where((e) => e.hasResume).toList()
-        ..sort(
-          (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
-        );
-      final defaultSeason = inProgress.isNotEmpty
-          ? (inProgress.first.seasonNumber ?? 1)
+      final primaryEp =
+          VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(eps);
+      final defaultSeason = primaryEp != null
+          ? (primaryEp.seasonNumber ?? 1)
           : (seasons.isNotEmpty ? seasons.first : 1);
       setState(() {
         _episodes = eps;
@@ -390,7 +391,10 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
         _loadingEpisodes = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _firstEpisodeFocusNode.canRequestFocus) {
+        if (!mounted) return;
+        if (_primaryPlayFocusNode.canRequestFocus) {
+          _primaryPlayFocusNode.requestFocus();
+        } else if (_firstEpisodeFocusNode.canRequestFocus) {
           _firstEpisodeFocusNode.requestFocus();
         }
       });
@@ -415,6 +419,16 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     final seasonEpisodes = _episodes
         .where((e) => (e.seasonNumber ?? 1) == _selectedSeason)
         .toList();
+    final primaryEpisode =
+        VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(_episodes);
+    final hasAnyWatched = _episodes.any((e) => e.isWatched);
+    final primaryPlayLabel = primaryEpisode == null
+        ? null
+        : (primaryEpisode.hasResume
+            ? 'Continuar ${primaryEpisode.episodeCode}'
+            : (hasAnyWatched && !primaryEpisode.isWatched
+                ? 'Siguiente: ${primaryEpisode.episodeCode}'
+                : 'Reproducir ${primaryEpisode.episodeCode}'));
     final screen = MediaQuery.sizeOf(context);
     final modalW = (screen.width - 40).clamp(320.0, 820.0);
     final modalH = (screen.height - 32).clamp(320.0, 620.0);
@@ -591,6 +605,58 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                 Navigator.of(context).pop();
                                 ctrl.openSeriesExplorer(person: name);
                               },
+                            ),
+                          ],
+                          if (primaryEpisode != null &&
+                              primaryPlayLabel != null) ...[
+                            const SizedBox(height: 12),
+                            TvFocusable(
+                              focusNode: _primaryPlayFocusNode,
+                              ensureVisibleOnFocus: false,
+                              onTap: () {
+                                Navigator.of(context).pop();
+                                ctrl.playVod(
+                                  primaryEpisode,
+                                  seriesEpisodes: _episodes,
+                                );
+                              },
+                              builder: (context, highlighted, focused) =>
+                                  AnimatedContainer(
+                                duration: const Duration(milliseconds: 110),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: focused ? Colors.white : AppColors.ink,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: focused
+                                        ? AppColors.focusRing
+                                        : Colors.transparent,
+                                    width: 2.0,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 18,
+                                      color: AppColors.canvas,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      primaryPlayLabel,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.canvas,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             ),
                           ],
                         ],
@@ -789,6 +855,44 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                       ),
                                     ),
                                     const SizedBox(width: 10),
+                                    if (ep.isWatched) ...[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.playingGreen
+                                              .withValues(alpha: 0.14),
+                                          borderRadius:
+                                              BorderRadius.circular(5),
+                                          border: Border.all(
+                                            color: AppColors.playingGreen
+                                                .withValues(alpha: 0.42),
+                                          ),
+                                        ),
+                                        child: const Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.check_circle_rounded,
+                                              size: 13,
+                                              color: AppColors.playingGreen,
+                                            ),
+                                            SizedBox(width: 4),
+                                            Text(
+                                              'Visto',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: AppColors.playingGreen,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
                                     Icon(
                                       Icons.play_arrow_rounded,
                                       color: (focused || highlighted)

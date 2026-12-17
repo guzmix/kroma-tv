@@ -12,6 +12,7 @@ import '../../../data/models/channel.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../vod/widgets/vod_poster_card.dart';
+import 'audio_subtitle_dialog.dart';
 
 /// Clean cinematic bottom HUD for both Live TV and VOD (zero metadata boxes).
 class OsdChannelBanner extends ConsumerWidget {
@@ -59,9 +60,6 @@ class OsdChannelBanner extends ConsumerWidget {
 
     final audioTracks = state.availableTracks.audio
         .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
-    final subTracks = state.availableTracks.subtitle
-        .where((t) => t.id != 'auto')
         .toList();
 
     return ExcludeFocus(
@@ -616,7 +614,58 @@ class OsdChannelBanner extends ConsumerWidget {
                                   ),
                                 ),
                             ],
-                            if (audioTracks.length > 1)
+                            if (isVod)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 4),
+                                child: TvFocusable(
+                                  ensureVisibleOnFocus: false,
+                                  onTap: () =>
+                                      AudioSubtitleDialog.show(context),
+                                  builder: (context, highlighted, focused) =>
+                                      AnimatedContainer(
+                                    duration: const Duration(milliseconds: 110),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 11,
+                                      vertical: 7,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: focused
+                                          ? AppColors.surfaceLift
+                                          : (highlighted
+                                              ? AppColors.ink
+                                                  .withValues(alpha: 0.08)
+                                              : Colors.transparent),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(
+                                        color: focused
+                                            ? AppColors.focusRing
+                                            : Colors.transparent,
+                                        width: 1.5,
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.subtitles_outlined,
+                                          size: 18,
+                                          color: AppColors.inkSecondary,
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'Audio y subtítulos',
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w500,
+                                            color: AppColors.inkSecondary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              )
+                            else if (audioTracks.length > 1)
                               _OsdPopupFocusRing(
                                 child: PopupMenuButton<AudioTrack>(
                                   tooltip: 'Pista de audio',
@@ -638,36 +687,6 @@ class OsdChannelBanner extends ConsumerWidget {
                                         ),
                                       )
                                       .toList(),
-                                ),
-                              ),
-                            if (isVod && subTracks.isNotEmpty)
-                              _OsdPopupFocusRing(
-                                child: PopupMenuButton<SubtitleTrack>(
-                                  tooltip: 'Subtítulos',
-                                  icon: const Icon(
-                                    Icons.subtitles_outlined,
-                                    size: 19,
-                                    color: AppColors.inkSecondary,
-                                  ),
-                                  onSelected: ctrl.setSubtitleTrack,
-                                  itemBuilder: (_) => [
-                                    PopupMenuItem(
-                                      value: SubtitleTrack.no(),
-                                      child: const Text('Desactivados'),
-                                    ),
-                                    ...subTracks
-                                        .where((t) => t.id != 'no')
-                                        .map(
-                                          (t) => PopupMenuItem(
-                                            value: t,
-                                            child: Text(
-                                              t.title ??
-                                                  t.language ??
-                                                  'Subtítulo ${t.id}',
-                                            ),
-                                          ),
-                                        ),
-                                  ],
                                 ),
                               ),
                             if (PlatformCapabilities.isDesktop) ...[

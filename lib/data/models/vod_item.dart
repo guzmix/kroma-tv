@@ -56,6 +56,7 @@ class VodItem {
   final String? userAgent;
   final String? referrer;
   final bool isFavorite;
+  final bool isWatched;
   final int resumePositionSec;
   final int durationSec;
   final int? lastWatchedMs;
@@ -96,6 +97,7 @@ class VodItem {
     this.userAgent,
     this.referrer,
     this.isFavorite = false,
+    this.isWatched = false,
     this.resumePositionSec = 0,
     this.durationSec = 0,
     this.lastWatchedMs,
@@ -113,7 +115,8 @@ class VodItem {
     return (resumePositionSec / durationSec).clamp(0.0, 1.0);
   }
 
-  bool get hasResume => resumePositionSec >= 10 && watchProgress < 0.94;
+  bool get hasResume =>
+      !isWatched && resumePositionSec >= 10 && watchProgress < 0.94;
 
   bool get isXtreamSeriesStub =>
       streamUrl.startsWith('xtream-series://') &&
@@ -172,6 +175,7 @@ class VodItem {
     String? userAgent,
     String? referrer,
     bool? isFavorite,
+    bool? isWatched,
     int? resumePositionSec,
     int? durationSec,
     int? lastWatchedMs,
@@ -212,6 +216,7 @@ class VodItem {
       userAgent: userAgent ?? this.userAgent,
       referrer: referrer ?? this.referrer,
       isFavorite: isFavorite ?? this.isFavorite,
+      isWatched: isWatched ?? this.isWatched,
       resumePositionSec: resumePositionSec ?? this.resumePositionSec,
       durationSec: durationSec ?? this.durationSec,
       lastWatchedMs: lastWatchedMs ?? this.lastWatchedMs,
@@ -254,6 +259,7 @@ class VodItem {
         'user_agent': userAgent,
         'referrer': referrer,
         'is_favorite': isFavorite ? 1 : 0,
+        'is_watched': isWatched ? 1 : 0,
         'resume_position_sec': resumePositionSec,
         'duration_sec': durationSec,
         'last_watched_ms': lastWatchedMs,
@@ -300,6 +306,7 @@ class VodItem {
       userAgent: map['user_agent'] as String?,
       referrer: map['referrer'] as String?,
       isFavorite: ((map['is_favorite'] as int?) ?? 0) == 1,
+      isWatched: ((map['is_watched'] as int?) ?? 0) == 1,
       resumePositionSec: (map['resume_position_sec'] as int?) ?? 0,
       durationSec: (map['duration_sec'] as int?) ?? 0,
       lastWatchedMs: map['last_watched_ms'] as int?,
@@ -557,6 +564,37 @@ class VodHomeData {
     );
   }
 
+  /// Replaces the Continue Watching entry for [seriesName] with [resolvedItem]
+  /// (or removes the series if [resolvedItem] is null, e.g. last episode finished).
+  VodHomeData upsertSeriesContinueWatching({
+    required String seriesName,
+    VodItem? resolvedItem,
+  }) {
+    final targetKey = seriesName.trim().toLowerCase();
+    final filtered = continueWatching.where((item) {
+      final name = (item.seriesName ?? item.cleanTitle).trim().toLowerCase();
+      return name != targetKey;
+    }).toList();
+    final nextCont = resolvedItem != null
+        ? <VodItem>[resolvedItem, ...filtered].take(12).toList()
+        : filtered;
+
+    return VodHomeData(
+      heroMovies: heroMovies,
+      heroSeries: heroSeries,
+      continueWatching: nextCont,
+      topMovies: topMovies,
+      topSeries: topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
+
   VodHomeData replaceSeries(SeriesSummary updated) {
     List<SeriesSummary> swap(List<SeriesSummary> list) {
       var changed = false;
@@ -589,5 +627,136 @@ class VodHomeData {
       movieGenreRows: movieGenreRows,
       seriesGenreRows: nextRows,
     );
+  }
+}
+
+/// Pure helpers for episode ordering, "Continue Watching" series progression,
+/// and primary episode resolution in series detail views.
+class VodSeriesProgressHelper {
+  static List<VodItem> sortEpisodes(List<VodItem> episodes) {
+    final copy = [...episodes];
+    copy.sort((a, b) {
+      final sCmp = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+      if (sCmp != 0) return sCmp;
+      final eCmp = (a.episodeNumber ?? 1).compareTo(b.episodeNumber ?? 1);
+      if (eCmp != 0) return eCmp;
+      return (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+    return copy;
+  }
+
+  static VodItem? findNextEpisode(VodItem current, List<VodItem> episodes) {
+    if (episodes.isEmpty) return null;
+    final ordered = sortEpisodes(episodes);
+    var idx = -1;
+    if (current.id != null) {
+      idx = ordered.indexWhere((e) => e.id == current.id);
+    }
+    if (idx < 0) {
+      idx = ordered.indexWhere(
+        (e) =>
+            (e.seasonNumber ?? 1) == (current.seasonNumber ?? 1) &&
+            (e.episodeNumber ?? 1) == (current.episodeNumber ?? 1),
+      );
+    }
+    if (idx < 0 || idx + 1 >= ordered.length) return null;
+    return ordered[idx + 1];
+  }
+
+  /// Resolves the single item to show in "Continuar viendo" for a series:
+  /// - If the most recently active episode is in progress (`hasResume`), return it.
+  /// - If the most recently active episode is completed (`isWatched`), return the
+  ///   next episode starting at 0:00 (inheriting `lastWatchedMs` for shelf ordering).
+  /// - If it was the last available episode (or no active episode exists), return null.
+  static VodItem? resolveSeriesContinueItem(List<VodItem> seriesEpisodes) {
+    if (seriesEpisodes.isEmpty) return null;
+    final ordered = sortEpisodes(seriesEpisodes);
+
+    final active = ordered
+        .where(
+          (e) =>
+              e.lastWatchedMs != null &&
+              e.lastWatchedMs! > 0 &&
+              (e.hasResume || e.isWatched),
+        )
+        .toList();
+    if (active.isEmpty) return null;
+
+    active.sort((a, b) {
+      final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
+      if (tsCmp != 0) return tsCmp;
+      final sCmp = (b.seasonNumber ?? 1).compareTo(a.seasonNumber ?? 1);
+      if (sCmp != 0) return sCmp;
+      return (b.episodeNumber ?? 1).compareTo(a.episodeNumber ?? 1);
+    });
+
+    final latest = active.first;
+    if (latest.hasResume) {
+      return latest;
+    }
+
+    if (latest.isWatched) {
+      final next = findNextEpisode(latest, ordered);
+      if (next == null) return null;
+      if (next.hasResume) return next;
+      if (next.isWatched) {
+        // Walk forward to first unwatched episode after latest, if any.
+        final latestIdx = ordered.indexOf(latest);
+        for (var i = latestIdx + 1; i < ordered.length; i++) {
+          final cand = ordered[i];
+          if (cand.hasResume) return cand;
+          if (!cand.isWatched) {
+            return cand.copyWith(
+              resumePositionSec: 0,
+              lastWatchedMs: latest.lastWatchedMs,
+            );
+          }
+        }
+        return null;
+      }
+      return next.copyWith(
+        resumePositionSec: 0,
+        lastWatchedMs: latest.lastWatchedMs,
+      );
+    }
+
+    return null;
+  }
+
+  /// Picks the episode that the primary CTA in SeriesDetailDialog should play:
+  /// 1) Most recent in-progress episode (`hasResume`),
+  /// 2) Next unwatched episode after the latest watched episode,
+  /// 3) First unwatched episode,
+  /// 4) First episode of the series (replay).
+  static VodItem? resolveSeriesPrimaryPlayEpisode(List<VodItem> seriesEpisodes) {
+    if (seriesEpisodes.isEmpty) return null;
+    final ordered = sortEpisodes(seriesEpisodes);
+
+    final inProgress = ordered.where((e) => e.hasResume).toList()
+      ..sort(
+        (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
+      );
+    if (inProgress.isNotEmpty) return inProgress.first;
+
+    final watched = ordered.where((e) => e.isWatched).toList()
+      ..sort((a, b) {
+        final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
+        if (tsCmp != 0) return tsCmp;
+        final sCmp = (b.seasonNumber ?? 1).compareTo(a.seasonNumber ?? 1);
+        if (sCmp != 0) return sCmp;
+        return (b.episodeNumber ?? 1).compareTo(a.episodeNumber ?? 1);
+      });
+
+    if (watched.isNotEmpty) {
+      final latestWatched = watched.first;
+      final latestIdx = ordered.indexOf(latestWatched);
+      for (var i = latestIdx + 1; i < ordered.length; i++) {
+        if (!ordered[i].isWatched) return ordered[i];
+      }
+      final firstUnwatched = ordered.where((e) => !e.isWatched).firstOrNull;
+      if (firstUnwatched != null) return firstUnwatched;
+    }
+
+    return ordered.first;
   }
 }

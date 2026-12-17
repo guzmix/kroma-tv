@@ -13,9 +13,12 @@ import '../data/models/epg_program.dart';
 import '../data/models/playlist_source.dart';
 import '../data/models/stream_metrics.dart';
 import '../data/models/video_quality_profile.dart';
+import '../data/models/vod_audio_subtitle_pref.dart';
 import '../data/models/vod_item.dart';
 import '../data/repositories/iptv_repository.dart';
 import '../data/services/account_sync_service.dart';
+import '../data/services/episode_segments_service.dart';
+import '../data/services/media_metadata_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 
@@ -83,6 +86,9 @@ class KromaAppState {
   final VodSortMode seriesSortMode;
   final VodItem? playingVod;
   final List<VodItem> playingSeriesEpisodes;
+  final EpisodeSegments? activeEpisodeSegments;
+  final bool vodPlaybackCompleted;
+  final SeriesAudioSubtitlePref? activeSeriesAudioPref;
   final Duration playbackPosition;
   final Duration playbackDuration;
   final Tracks availableTracks;
@@ -152,6 +158,9 @@ class KromaAppState {
     this.seriesSortMode = VodSortMode.acclaimed,
     this.playingVod,
     this.playingSeriesEpisodes = const [],
+    this.activeEpisodeSegments,
+    this.vodPlaybackCompleted = false,
+    this.activeSeriesAudioPref,
     this.playbackPosition = Duration.zero,
     this.playbackDuration = Duration.zero,
     this.availableTracks = const Tracks(),
@@ -195,9 +204,7 @@ class KromaAppState {
         playingSeriesEpisodes.isEmpty) {
       return null;
     }
-    final idx = playingSeriesEpisodes.indexWhere((e) => e.id == cur.id);
-    if (idx < 0 || idx + 1 >= playingSeriesEpisodes.length) return null;
-    return playingSeriesEpisodes[idx + 1];
+    return VodSeriesProgressHelper.findNextEpisode(cur, playingSeriesEpisodes);
   }
 
   PlaylistSource? get activePlaylist {
@@ -264,6 +271,11 @@ class KromaAppState {
     VodItem? playingVod,
     bool clearPlayingVod = false,
     List<VodItem>? playingSeriesEpisodes,
+    EpisodeSegments? activeEpisodeSegments,
+    bool clearActiveEpisodeSegments = false,
+    bool? vodPlaybackCompleted,
+    SeriesAudioSubtitlePref? activeSeriesAudioPref,
+    bool clearActiveSeriesAudioPref = false,
     Duration? playbackPosition,
     Duration? playbackDuration,
     Tracks? availableTracks,
@@ -361,7 +373,16 @@ class KromaAppState {
       seriesSortMode: seriesSortMode ?? this.seriesSortMode,
       playingVod: clearPlayingVod ? null : (playingVod ?? this.playingVod),
       playingSeriesEpisodes:
-          playingSeriesEpisodes ?? this.playingSeriesEpisodes,
+          clearPlayingVod ? const [] : (playingSeriesEpisodes ?? this.playingSeriesEpisodes),
+      activeEpisodeSegments: (clearPlayingVod || clearActiveEpisodeSegments)
+          ? null
+          : (activeEpisodeSegments ?? this.activeEpisodeSegments),
+      vodPlaybackCompleted: clearPlayingVod
+          ? false
+          : (vodPlaybackCompleted ?? this.vodPlaybackCompleted),
+      activeSeriesAudioPref: (clearPlayingVod || clearActiveSeriesAudioPref)
+          ? null
+          : (activeSeriesAudioPref ?? this.activeSeriesAudioPref),
       playbackPosition: playbackPosition ?? this.playbackPosition,
       playbackDuration: playbackDuration ?? this.playbackDuration,
       availableTracks: availableTracks ?? this.availableTracks,
@@ -435,6 +456,11 @@ class KromaController extends Notifier<KromaAppState> {
   int _subDefaultsAppliedEpoch = -1;
   int _userOverrodeAudioEpoch = -1;
   int _userOverrodeSubEpoch = -1;
+  int _chaptersCheckedEpoch = -1;
+  late final EpisodeSegmentsService _segmentsService = EpisodeSegmentsService(
+    readCache: (key) => _repo.getCachedEpisodeSegments(key),
+    writeCache: (key, seg) => _repo.saveCachedEpisodeSegments(key, seg),
+  );
 
   // Reliable VOD resume seek fallback once libmpv reports valid duration
   int? _pendingResumeVodId;
@@ -492,51 +518,8 @@ class KromaController extends Notifier<KromaAppState> {
   /// Picks the best Spanish (Spain / Castilian) audio track, strictly preferring
   /// explicit Spain/Castilian labels over neutral Spanish, and neutral Spanish
   /// over Latin American Spanish. Returns null if no Spanish track is present.
-  static AudioTrack? pickPreferredSpanishAudioTrack(List<AudioTrack> tracks) {
-    final candidates = tracks
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
-    if (candidates.isEmpty) return null;
-
-    AudioTrack? bestTrack;
-    var bestScore = 0;
-
-    final latinoRe = RegExp(
-      r'\b(latino|lat|latin|es[-_]?419|419|es[-_]?mx|mx|mexico|méxico|hispano|america|américa|la)\b',
-    );
-    final spainRe = RegExp(
-      r'\b(es[-_]?es|spa[-_]?es|castellano|cast|españa|espana|spain|iberico|ibérico|peninsular)\b',
-    );
-    final genericEsTitleRe = RegExp(r'\b(español|espanol|spanish|esp|spa)\b');
-
-    for (final t in candidates) {
-      final lang = (t.language ?? '').trim().toLowerCase();
-      final title = (t.title ?? '').trim().toLowerCase();
-      final combined = '$lang $title';
-
-      final isLatino = latinoRe.hasMatch(combined);
-      final isExplicitSpain = spainRe.hasMatch(combined) && !isLatino;
-      final isSpanishLang = lang == 'es' ||
-          lang == 'spa' ||
-          lang == 'esp' ||
-          lang.startsWith('es-') ||
-          lang.startsWith('es_') ||
-          lang.startsWith('spa-') ||
-          lang.startsWith('spa_') ||
-          genericEsTitleRe.hasMatch(title) ||
-          isExplicitSpain;
-
-      if (!isSpanishLang) continue;
-
-      final score = isExplicitSpain ? 100 : (isLatino ? 40 : 75);
-      if (score > bestScore) {
-        bestScore = score;
-        bestTrack = t;
-      }
-    }
-
-    return bestTrack;
-  }
+  static AudioTrack? pickPreferredSpanishAudioTrack(List<AudioTrack> tracks) =>
+      VodTrackMatcher.pickSpanishSpainAudioTrack(tracks);
 
   IptvRepository get _repo => ref.read(iptvRepositoryProvider);
 
@@ -609,6 +592,9 @@ class KromaController extends Notifier<KromaAppState> {
       player.stream.playing.listen((playing) {
         if (playing) {
           _reconnectTimer?.cancel();
+          if (state.vodPlaybackCompleted) {
+            state = state.copyWith(vodPlaybackCompleted: false);
+          }
         } else if (!state.isGuideOpen && state.playingVod != null) {
           _persistActiveVodResume();
         }
@@ -632,7 +618,7 @@ class KromaController extends Notifier<KromaAppState> {
     _subs.add(
       player.stream.completed.listen((completed) {
         if (completed && state.playingVod != null) {
-          _persistActiveVodResume(markCompleted: true);
+          unawaited(_handleVodPlaybackCompleted());
         }
       }),
     );
@@ -660,6 +646,12 @@ class KromaController extends Notifier<KromaAppState> {
       player.stream.duration.listen((dur) {
         if (state.playingVod != null && dur != state.playbackDuration) {
           state = state.copyWith(playbackDuration: dur);
+          if (dur > Duration.zero &&
+              state.playingVod!.contentType == MediaContentType.series &&
+              _chaptersCheckedEpoch != _streamLoadEpoch) {
+            _chaptersCheckedEpoch = _streamLoadEpoch;
+            unawaited(_tryMergeEmbeddedChapters(_streamLoadEpoch, dur));
+          }
         }
         // Fallback seek if the IPTV stream ignored mpv's initial `start` option until demuxed
         final pendingId = _pendingResumeVodId;
@@ -718,10 +710,48 @@ class KromaController extends Notifier<KromaAppState> {
     final epoch = _streamLoadEpoch;
     if (epoch == 0) return;
 
-    // 1. Always enforce subtitles OFF by default per stream unless user manually picked one
-    final realSubs = tracks.subtitle
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
+    final realSubs = VodTrackMatcher.realSubtitleTracks(tracks.subtitle);
+    final realAudio = VodTrackMatcher.realAudioTracks(tracks.audio);
+    final playingVod = state.playingVod;
+
+    if (playingVod != null) {
+      final pref = playingVod.contentType == MediaContentType.series
+          ? state.activeSeriesAudioPref
+          : null;
+      final selection = pref != null
+          ? VodTrackMatcher.resolveForSeriesPref(pref, tracks)
+          : VodTrackMatcher.resolveForPreset(
+              VodAudioSubtitlePreset.spanishSpainNoSubs,
+              tracks,
+            );
+
+      if (_subDefaultsAppliedEpoch != epoch &&
+          _userOverrodeSubEpoch != epoch &&
+          (realSubs.isNotEmpty || selection.subtitle.id == 'no')) {
+        _subDefaultsAppliedEpoch = epoch;
+        try {
+          if (player.state.track.subtitle.id != selection.subtitle.id) {
+            await player.setSubtitleTrack(selection.subtitle);
+          }
+        } catch (_) {}
+      }
+
+      if (_audioDefaultsAppliedEpoch != epoch &&
+          _userOverrodeAudioEpoch != epoch &&
+          realAudio.isNotEmpty) {
+        _audioDefaultsAppliedEpoch = epoch;
+        final targetAudio = selection.audio;
+        if (targetAudio != null &&
+            player.state.track.audio.id != targetAudio.id) {
+          try {
+            await player.setAudioTrack(targetAudio);
+          } catch (_) {}
+        }
+      }
+      return;
+    }
+
+    // Live TV defaults: subtitles OFF + Español (España / Castellano)
     if (_subDefaultsAppliedEpoch != epoch &&
         _userOverrodeSubEpoch != epoch &&
         realSubs.isNotEmpty) {
@@ -731,10 +761,6 @@ class KromaController extends Notifier<KromaAppState> {
       } catch (_) {}
     }
 
-    // 2. Always prefer Español (España / Castellano) audio per stream unless user switched manually
-    final realAudio = tracks.audio
-        .where((t) => t.id != 'auto' && t.id != 'no')
-        .toList();
     if (_audioDefaultsAppliedEpoch != epoch &&
         _userOverrodeAudioEpoch != epoch &&
         realAudio.isNotEmpty) {
@@ -1656,6 +1682,16 @@ class KromaController extends Notifier<KromaAppState> {
             ? await _repo.getEpisodesForSeries(item.seriesName!)
             : const <VodItem>[]);
 
+    SeriesAudioSubtitlePref? savedSeriesPref;
+    if (item.contentType == MediaContentType.series) {
+      final sName = (item.seriesName ?? item.cleanTitle).trim();
+      if (sName.isNotEmpty) {
+        savedSeriesPref = await _repo.getSeriesAudioPref(
+          SeriesAudioSubtitlePref.normalizeSeriesKey(sName),
+        );
+      }
+    }
+
     if (_streamLoadEpoch != epoch) return;
     // Stop the previous media before exposing the new stream's loading surface.
     await player.stop();
@@ -1665,6 +1701,10 @@ class KromaController extends Notifier<KromaAppState> {
       clearPlayingChannel: true,
       playingVod: item,
       playingSeriesEpisodes: episodes,
+      clearActiveEpisodeSegments: true,
+      vodPlaybackCompleted: false,
+      activeSeriesAudioPref: savedSeriesPref,
+      clearActiveSeriesAudioPref: savedSeriesPref == null,
       playbackPosition: Duration(seconds: resumeSec),
       playbackDuration: Duration(seconds: item.durationSec),
       isGuideOpen: false,
@@ -1673,6 +1713,10 @@ class KromaController extends Notifier<KromaAppState> {
       clearError: true,
       streamMetrics: const StreamMetrics(),
     );
+
+    if (item.contentType == MediaContentType.series) {
+      unawaited(_loadEpisodeSegments(item, epoch));
+    }
 
     final platform = player.platform;
     if (platform is NativePlayer) {
@@ -1733,10 +1777,103 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  Future<void> _loadEpisodeSegments(VodItem item, int epoch) async {
+    try {
+      String? imdbId = item.imdbId;
+      if (imdbId == null || !imdbId.startsWith('tt')) {
+        for (final ep in state.playingSeriesEpisodes) {
+          if (ep.imdbId != null && ep.imdbId!.startsWith('tt')) {
+            imdbId = ep.imdbId;
+            break;
+          }
+        }
+      }
+      if (imdbId == null || !imdbId.startsWith('tt')) {
+        final sName = (item.seriesName ?? item.cleanTitle).trim();
+        if (sName.isNotEmpty) {
+          final meta = await MediaMetadataService.instance
+              .fetchMetadata(
+                type: MediaContentType.series,
+                title: sName,
+                year: item.year,
+                includeLetterboxd: false,
+              )
+              .timeout(
+                const Duration(seconds: 4),
+                onTimeout: () => null,
+              );
+          if (meta?.imdbId != null && meta!.imdbId!.startsWith('tt')) {
+            imdbId = meta.imdbId;
+          }
+        }
+      }
+      if (_streamLoadEpoch != epoch || imdbId == null || !imdbId.startsWith('tt')) {
+        return;
+      }
+
+      final fetched = await _segmentsService.fetchSegments(
+        imdbId: imdbId,
+        season: item.seasonNumber ?? 1,
+        episode: item.episodeNumber ?? 1,
+      );
+      if (_streamLoadEpoch != epoch) return;
+      final existing = state.activeEpisodeSegments;
+      final merged = existing != null
+          ? fetched.mergeWithFallback(existing)
+          : fetched;
+      state = state.copyWith(activeEpisodeSegments: merged);
+    } catch (_) {
+      // Never block or disrupt VOD playback.
+    }
+  }
+
+  Future<void> _tryMergeEmbeddedChapters(int epoch, Duration totalDuration) async {
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    try {
+      final raw = await platform.getProperty('chapter-list');
+      if (_streamLoadEpoch != epoch || raw.trim().isEmpty) return;
+      final chapterSegs = EpisodeSegmentsService.parseEmbeddedChaptersJson(
+        raw,
+        totalDuration: totalDuration,
+      );
+      if (!chapterSegs.hasIntro && !chapterSegs.hasOutro) return;
+      final existing = state.activeEpisodeSegments;
+      final merged = existing != null
+          ? existing.mergeWithFallback(chapterSegs)
+          : chapterSegs;
+      state = state.copyWith(activeEpisodeSegments: merged);
+    } catch (_) {}
+  }
+
+  Future<void> _handleVodPlaybackCompleted() async {
+    if (state.playingVod == null) return;
+    // Always stop/pause cleanly at the end without auto-advancing to the next episode.
+    try {
+      await player.pause();
+    } catch (_) {}
+    state = state.copyWith(
+      vodPlaybackCompleted: true,
+      isPlaying: false,
+    );
+    await _persistActiveVodResume(markCompleted: true);
+  }
+
+  Future<void> skipIntro() async {
+    final intro = state.activeEpisodeSegments?.intro;
+    if (intro == null || state.playingVod == null) return;
+    await seekTo(intro.end);
+    showToast('Introducción saltada');
+  }
+
   Future<void> playNextEpisode() async {
     final next = state.nextEpisode;
     if (next == null) return;
-    await playVod(next, seriesEpisodes: state.playingSeriesEpisodes);
+    await playVod(
+      next,
+      startFromBeginning: true,
+      seriesEpisodes: state.playingSeriesEpisodes,
+    );
   }
 
   Future<void> seekRelative(Duration delta) async {
@@ -1746,7 +1883,10 @@ class KromaController extends Notifier<KromaAppState> {
     if (target < Duration.zero) target = Duration.zero;
     if (dur > Duration.zero && target > dur) target = dur;
     await player.seek(target);
-    state = state.copyWith(playbackPosition: target);
+    state = state.copyWith(
+      playbackPosition: target,
+      vodPlaybackCompleted: false,
+    );
     final sign = delta.isNegative ? '' : '+';
     showToast('$sign${delta.inSeconds}s (${_formatDuration(target)})');
     await _persistActiveVodResume();
@@ -1755,24 +1895,117 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> seekTo(Duration target) async {
     if (state.playingVod == null) return;
     await player.seek(target);
-    state = state.copyWith(playbackPosition: target);
+    state = state.copyWith(
+      playbackPosition: target,
+      vodPlaybackCompleted: false,
+    );
     await _persistActiveVodResume();
+  }
+
+  Future<void> applyVodAudioSubtitlePreset(
+    VodAudioSubtitlePreset preset,
+  ) async {
+    _userOverrodeAudioEpoch = _streamLoadEpoch;
+    _userOverrodeSubEpoch = _streamLoadEpoch;
+
+    final selection = VodTrackMatcher.resolveForPreset(
+      preset,
+      state.availableTracks,
+    );
+
+    if (selection.audio != null) {
+      await player.setAudioTrack(selection.audio!);
+    }
+    await player.setSubtitleTrack(selection.subtitle);
+
+    final vod = state.playingVod;
+    if (vod != null && vod.contentType == MediaContentType.series) {
+      final sName = (vod.seriesName ?? vod.cleanTitle).trim();
+      if (sName.isNotEmpty) {
+        final pref = SeriesAudioSubtitlePref.fromPreset(
+          seriesName: sName,
+          preset: preset,
+        );
+        await _repo.saveSeriesAudioPref(pref);
+        state = state.copyWith(activeSeriesAudioPref: pref);
+        _scheduleCloudSync();
+      }
+    }
+
+    if (selection.missingAudio && selection.missingSubtitle) {
+      showToast('${preset.title} (sin pistas coincidentes en este vídeo)');
+    } else if (selection.missingAudio) {
+      showToast('${preset.title} (audio no disponible en este vídeo)');
+    } else if (selection.missingSubtitle) {
+      showToast('${preset.title} (subtítulos no disponibles en este vídeo)');
+    } else {
+      showToast(preset.title);
+    }
   }
 
   Future<void> setAudioTrack(AudioTrack track) async {
     _userOverrodeAudioEpoch = _streamLoadEpoch;
     await player.setAudioTrack(track);
-    showToast('Audio: ${track.title ?? track.language ?? track.id}');
+    await _persistManualSeriesAudioPref(audio: track);
+    showToast('Audio: ${VodTrackMatcher.formatAudioTrackLabel(track)}');
   }
 
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
     _userOverrodeSubEpoch = _streamLoadEpoch;
     await player.setSubtitleTrack(track);
+    await _persistManualSeriesAudioPref(subtitle: track);
     showToast(
       track.id == 'no'
           ? 'Subtítulos desactivados'
-          : 'Subtítulos: ${track.title ?? track.language ?? track.id}',
+          : 'Subtítulos: ${VodTrackMatcher.formatSubtitleTrackLabel(track)}',
     );
+  }
+
+  Future<void> _persistManualSeriesAudioPref({
+    AudioTrack? audio,
+    SubtitleTrack? subtitle,
+  }) async {
+    final vod = state.playingVod;
+    if (vod == null || vod.contentType != MediaContentType.series) return;
+    final sName = (vod.seriesName ?? vod.cleanTitle).trim();
+    if (sName.isEmpty) return;
+
+    final effAudio = audio ?? state.activeTrack.audio;
+    final effSub = subtitle ?? state.activeTrack.subtitle;
+    final subDisabled = effSub.id == 'no' || effSub.id.isEmpty;
+
+    final audioLang = VodTrackMatcher.canonicalLanguageForTrack(
+      language: effAudio.language,
+      title: effAudio.title,
+    );
+    final subLang = subDisabled
+        ? null
+        : VodTrackMatcher.canonicalLanguageForTrack(
+            language: effSub.language,
+            title: effSub.title,
+          );
+
+    final matchedPreset = VodTrackMatcher.detectActivePreset(
+      Track(audio: effAudio, subtitle: effSub),
+    );
+    final pref = SeriesAudioSubtitlePref(
+      seriesKey: SeriesAudioSubtitlePref.normalizeSeriesKey(sName),
+      seriesName: sName,
+      preset: matchedPreset,
+      audioLang: audioLang,
+      audioLabel: effAudio.id != 'auto' && effAudio.id != 'no'
+          ? VodTrackMatcher.formatAudioTrackLabel(effAudio)
+          : null,
+      subtitleLang: subLang,
+      subtitleLabel: !subDisabled
+          ? VodTrackMatcher.formatSubtitleTrackLabel(effSub)
+          : null,
+      subtitleDisabled: subDisabled,
+      updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _repo.saveSeriesAudioPref(pref);
+    state = state.copyWith(activeSeriesAudioPref: pref);
+    _scheduleCloudSync();
   }
 
   Future<void> _persistActiveVodResume({bool markCompleted = false}) async {
@@ -1794,21 +2027,35 @@ class KromaController extends Notifier<KromaAppState> {
     if (!isFinished && pos < 10) return;
 
     final savedPos = isFinished ? 0 : pos;
-    await _repo.saveVodResume(vod.id!, savedPos, dur);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await _repo.saveVodResume(
+      vod.id!,
+      savedPos,
+      dur,
+      isWatched: isFinished,
+    );
     _scheduleCloudSync();
     final updated = vod.copyWith(
+      isWatched: isFinished,
       resumePositionSec: savedPos,
       durationSec: dur,
-      lastWatchedMs: DateTime.now().millisecondsSinceEpoch,
+      lastWatchedMs: nowMs,
     );
 
     if (vod.contentType == MediaContentType.series) {
+      final updatedEpisodes = state.playingSeriesEpisodes
+          .map((e) => e.id == updated.id ? updated : e)
+          .toList();
+      final resolvedContinue = VodSeriesProgressHelper.resolveSeriesContinueItem(
+        updatedEpisodes.isNotEmpty ? updatedEpisodes : [updated],
+      );
       state = state.copyWith(
         playingVod: updated,
-        playingSeriesEpisodes: state.playingSeriesEpisodes
-            .map((e) => e.id == updated.id ? updated : e)
-            .toList(),
-        seriesHomeData: state.seriesHomeData.upsertContinueWatching(updated),
+        playingSeriesEpisodes: updatedEpisodes,
+        seriesHomeData: state.seriesHomeData.upsertSeriesContinueWatching(
+          seriesName: vod.seriesName ?? vod.cleanTitle,
+          resolvedItem: resolvedContinue,
+        ),
       );
     } else {
       state = state.copyWith(

@@ -9,7 +9,9 @@ import '../db/app_database.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
 import '../models/playlist_source.dart';
+import '../models/vod_audio_subtitle_pref.dart';
 import '../models/vod_item.dart';
+import '../services/episode_segments_service.dart';
 import '../parsers/m3u_parser.dart';
 import '../parsers/xmltv_parser.dart';
 import '../parsers/xtream_client.dart';
@@ -268,14 +270,35 @@ class IptvRepository {
   Future<void> toggleSeriesFavorite(SeriesSummary series) =>
       _db.setSeriesFavorite(series.seriesName, !series.isFavorite);
 
-  Future<void> saveVodResume(int vodId, int posSec, int durSec) =>
+  Future<void> saveVodResume(
+    int vodId,
+    int posSec,
+    int durSec, {
+    bool isWatched = false,
+  }) =>
       _db.updateVodResume(
         vodId: vodId,
         positionSec: posSec,
         durationSec: durSec,
+        isWatched: isWatched,
       );
 
   Future<void> clearVodResume(VodItem item) => _db.clearVodResume(item);
+
+  Future<SeriesAudioSubtitlePref?> getSeriesAudioPref(String seriesKey) =>
+      _db.getSeriesAudioPref(seriesKey);
+
+  Future<void> saveSeriesAudioPref(SeriesAudioSubtitlePref pref) =>
+      _db.saveSeriesAudioPref(pref);
+
+  Future<EpisodeSegments?> getCachedEpisodeSegments(String cacheKey) =>
+      _db.getCachedEpisodeSegments(cacheKey);
+
+  Future<void> saveCachedEpisodeSegments(
+    String cacheKey,
+    EpisodeSegments segments,
+  ) =>
+      _db.saveCachedEpisodeSegments(cacheKey, segments);
 
   Future<SeriesSummary?> getSeriesSummaryByName(
     String seriesName, {

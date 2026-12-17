@@ -25,6 +25,7 @@ import 'widgets/hero_preview_section.dart';
 import 'widgets/osd_channel_banner.dart';
 import 'widgets/quick_search_overlay.dart';
 import 'widgets/top_header_bar.dart';
+import 'widgets/vod_segment_overlay.dart';
 import 'widgets/volume_scroll_listener.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
@@ -64,6 +65,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _osdFirstControlNode =
       FocusNode(debugLabel: 'OsdFirstControl');
   final FocusNode _osdPlayButtonNode = FocusNode(debugLabel: 'OsdPlayButton');
+  final FocusNode _skipIntroFocusNode = FocusNode(debugLabel: 'SkipIntroBtn');
+  final FocusNode _nextEpisodeFocusNode =
+      FocusNode(debugLabel: 'NextEpisodeBtn');
+  bool _wasSkipIntroVisible = false;
+  bool _wasNextEpisodeVisible = false;
   DateTime? _lastBackPressAt;
 
   static bool _isSelectKey(LogicalKeyboardKey key) =>
@@ -153,6 +159,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _osdTitleNode.dispose();
     _osdFirstControlNode.dispose();
     _osdPlayButtonNode.dispose();
+    _skipIntroFocusNode.dispose();
+    _nextEpisodeFocusNode.dispose();
     super.dispose();
   }
 
@@ -939,7 +947,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
     _kickOsdTimer(duration: const Duration(seconds: 6));
     if (key == LogicalKeyboardKey.arrowUp && !isRepeat) {
-      _dismissOsdControls();
+      if (_nextEpisodeFocusNode.canRequestFocus) {
+        _nextEpisodeFocusNode.requestFocus();
+      } else if (_skipIntroFocusNode.canRequestFocus) {
+        _skipIntroFocusNode.requestFocus();
+      } else {
+        _dismissOsdControls();
+      }
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowDown) {
@@ -1092,6 +1106,60 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         });
       }
     });
+
+    final segments = state.activeEpisodeSegments;
+    final showSkipIntro = !state.isGuideOpen &&
+        state.playingVod != null &&
+        state.playingVod!.contentType == MediaContentType.series &&
+        !state.vodPlaybackCompleted &&
+        (segments?.shouldShowSkipIntro(state.playbackPosition) ?? false);
+    final showNextEpisode = !state.isGuideOpen &&
+        state.playingVod != null &&
+        state.playingVod!.contentType == MediaContentType.series &&
+        state.nextEpisode != null &&
+        (segments?.shouldShowNextEpisode(
+              state.playbackPosition,
+              duration: state.playbackDuration,
+              hasNextEpisode: true,
+              playbackCompleted: state.vodPlaybackCompleted,
+            ) ??
+            ((state.vodPlaybackCompleted) ||
+                (state.playbackDuration >= const Duration(minutes: 5) &&
+                    state.playbackPosition > Duration.zero &&
+                    (state.playbackDuration - state.playbackPosition) <=
+                        const Duration(seconds: 45))));
+
+    final skipIntroAppeared = showSkipIntro && !_wasSkipIntroVisible;
+    final nextEpAppeared = showNextEpisode && !_wasNextEpisodeVisible;
+    final overlayDisappeared =
+        (_wasSkipIntroVisible && !showSkipIntro) ||
+            (_wasNextEpisodeVisible && !showNextEpisode);
+    _wasSkipIntroVisible = showSkipIntro;
+    _wasNextEpisodeVisible = showNextEpisode;
+
+    if (skipIntroAppeared || nextEpAppeared || overlayDisappeared) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || state.isGuideOpen) return;
+        final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+        if (!isCurrent) return;
+        if (nextEpAppeared &&
+            !_osdBarNode.hasFocus &&
+            _nextEpisodeFocusNode.canRequestFocus) {
+          _nextEpisodeFocusNode.requestFocus();
+        } else if (skipIntroAppeared &&
+            !_osdBarNode.hasFocus &&
+            _skipIntroFocusNode.canRequestFocus) {
+          _skipIntroFocusNode.requestFocus();
+        } else if (overlayDisappeared &&
+            !showSkipIntro &&
+            !showNextEpisode &&
+            !_osdBarNode.hasFocus &&
+            !_videoSurfaceNode.hasFocus &&
+            _videoSurfaceNode.canRequestFocus) {
+          _videoSurfaceNode.requestFocus();
+        }
+      });
+    }
 
     return PopScope(
       canPop: false,
@@ -1321,6 +1389,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         ),
                       ),
                     ),
+                  VodSegmentActionOverlay(
+                    showSkipIntro: showSkipIntro,
+                    showNextEpisode: showNextEpisode,
+                    nextEpisodeCode: state.nextEpisode?.episodeCode,
+                    nextEpisodeTitle: state.nextEpisode?.title,
+                    osdVisible: _osdVisible,
+                    skipIntroFocusNode: _skipIntroFocusNode,
+                    nextEpisodeFocusNode: _nextEpisodeFocusNode,
+                    onSkipIntro: ctrl.skipIntro,
+                    onNextEpisode: ctrl.playNextEpisode,
+                    onMoveDownToOsd: _openAndFocusOsd,
+                  ),
                   Positioned(
                     left: 0,
                     right: 0,
