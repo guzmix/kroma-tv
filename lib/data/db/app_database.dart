@@ -11,7 +11,6 @@ import '../models/channel.dart';
 import '../models/cloud_sync_payload.dart';
 import '../models/epg_program.dart';
 import '../models/playlist_source.dart';
-import '../models/subtitle_appearance.dart';
 import '../models/vod_audio_subtitle_pref.dart';
 import '../models/vod_item.dart';
 import '../parsers/m3u_parser.dart';
@@ -2578,46 +2577,6 @@ class AppDatabase {
       limit: 200,
     );
     return rows.map(SeriesAudioSubtitlePref.fromDbMap).toList();
-  }
-
-  // ---- Device-local Settings (never cloud-synced) ----
-
-  Future<String?> getSetting(String key) async {
-    final cleanKey = key.trim();
-    if (cleanKey.isEmpty) return null;
-    final db = await database;
-    final rows = await db.query(
-      'settings',
-      columns: ['value'],
-      where: 'key = ?',
-      whereArgs: [cleanKey],
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    return rows.first['value'] as String?;
-  }
-
-  Future<void> setSetting(String key, String value) async {
-    final cleanKey = key.trim();
-    if (cleanKey.isEmpty) return;
-    final db = await database;
-    await db.insert(
-      'settings',
-      {'key': cleanKey, 'value': value},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
-  }
-
-  Future<SubtitleAppearance> getSubtitleAppearance() async {
-    final raw = await getSetting(SubtitleAppearance.settingsStorageKey);
-    return SubtitleAppearance.fromJsonString(raw);
-  }
-
-  Future<void> saveSubtitleAppearance(SubtitleAppearance appearance) async {
-    await setSetting(
-      SubtitleAppearance.settingsStorageKey,
-      appearance.toJsonString(),
-    );
   }
 
   // ---- Episode Segments Cache (IntroDB / Chapters) ----

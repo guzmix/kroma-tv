@@ -1287,10 +1287,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               controller: ctrl.videoController,
                               controls: NoVideoControls,
                               fill: Colors.black,
-                              subtitleViewConfiguration:
-                                  const SubtitleViewConfiguration(
-                                visible: false,
-                              ),
                             )
                           : const SizedBox.shrink(),
                     ),

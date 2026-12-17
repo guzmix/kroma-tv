@@ -10,7 +10,6 @@ import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/cloud_sync_payload.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
-import 'package:kroma_tv/data/models/subtitle_appearance.dart';
 import 'package:kroma_tv/data/models/vod_audio_subtitle_pref.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
@@ -1117,203 +1116,21 @@ void main() {
         expect(ctrl.playedVods, isEmpty);
       },
     );
-  });
-
-  group('4. libass SubtitleAppearance, local persistence & AudioSubtitleDialog controls', () {
-    test(
-      'SubtitleAppearance defaults to classic/normal/raised, preserves ASS/{\\an8} via scale override, and maps all presets cleanly',
-      () {
-        const def = SubtitleAppearance();
-        expect(def.style, SubtitleStylePreset.classic);
-        expect(def.size, SubtitleSizePreset.normal);
-        expect(def.position, SubtitlePositionPreset.raised);
-
-        final defProps = def.toMpvProperties();
-        expect(defProps['sub-ass'], 'yes');
-        expect(defProps['sub-ass-override'], 'scale');
-        expect(defProps['sub-font-size'], '52');
-        expect(defProps['sub-scale'], '1.00');
-        expect(defProps['sub-pos'], '89');
-        expect(defProps['sub-margin-y'], '44');
-        expect(defProps['sub-border-style'], 'outline-and-shadow');
-        expect(defProps['sub-color'], '#FFFFFFFF');
-        expect(defProps['sub-back-color'], '#00000000');
-        expect(defProps['sub-shadow-color'], '#88000000');
-        final classicKeys = defProps.keys.toList();
-        expect(
-          classicKeys.indexOf('sub-back-color'),
-          lessThan(classicKeys.indexOf('sub-shadow-color')),
-        );
-
-        // Boxed style sets background-box and places sub-back-color after sub-shadow-color
-        const boxed = SubtitleAppearance(
-          style: SubtitleStylePreset.boxed,
-          size: SubtitleSizePreset.large,
-          position: SubtitlePositionPreset.low,
-        );
-        final boxedProps = boxed.toMpvProperties();
-        expect(boxedProps['sub-border-style'], 'background-box');
-        expect(boxedProps['sub-back-color'], '#B8000000');
-        expect(boxedProps['sub-scale'], '1.18');
-        expect(boxedProps['sub-pos'], '96');
-        expect(boxedProps['sub-margin-y'], '24');
-        final boxedKeys = boxedProps.keys.toList();
-        expect(
-          boxedKeys.indexOf('sub-shadow-color'),
-          lessThan(boxedKeys.indexOf('sub-back-color')),
-        );
-
-        // Cinema yellow + xlarge + high
-        const yellow = SubtitleAppearance(
-          style: SubtitleStylePreset.cinemaYellow,
-          size: SubtitleSizePreset.xlarge,
-          position: SubtitlePositionPreset.high,
-        );
-        final yellowProps = yellow.toMpvProperties();
-        expect(yellowProps['sub-color'], '#FFFFE875');
-        expect(yellowProps['sub-scale'], '1.36');
-        expect(yellowProps['sub-pos'], '82');
-        expect(yellowProps['sub-margin-y'], '60');
-
-        // Small size
-        const small = SubtitleAppearance(size: SubtitleSizePreset.small);
-        expect(small.toMpvProperties()['sub-scale'], '0.82');
-
-        // JSON roundtrip & malformed fallback
-        final roundtrip =
-            SubtitleAppearance.fromJsonString(yellow.toJsonString());
-        expect(roundtrip, yellow);
-        expect(
-          SubtitleAppearance.fromJsonString('not-valid-json'),
-          const SubtitleAppearance(),
-        );
-        expect(
-          SubtitleAppearance.fromJsonString(null),
-          const SubtitleAppearance(),
-        );
-      },
-    );
 
     test(
-      'AppDatabase persists SubtitleAppearance locally in settings table without touching CloudSyncPayload',
+      'AppDatabase keeps schema version 8 and settings table to avoid v1.4.1 downgrade crash',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
-        addTearDown(db.closeForTesting);
+        addTearDown(() => db.closeForTesting());
 
-        expect(await db.getSubtitleAppearance(), const SubtitleAppearance());
+        final rawDb = await db.database;
+        final versionRows = await rawDb.rawQuery('PRAGMA user_version');
+        expect(versionRows.first['user_version'], 8);
 
-        const custom = SubtitleAppearance(
-          style: SubtitleStylePreset.cinemaYellow,
-          size: SubtitleSizePreset.large,
-          position: SubtitlePositionPreset.high,
+        final settingsTable = await rawDb.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
         );
-        await db.saveSubtitleAppearance(custom);
-        expect(await db.getSubtitleAppearance(), custom);
-
-        // Must NOT leak into CloudSyncPayload or Supabase JSON
-        final exported = await db.exportCloudSyncPayload();
-        expect(exported.isEmpty, isTrue);
-        final serialized = jsonEncode(exported.toSupabaseRow('uid-local'));
-        expect(serialized.contains('subtitle_appearance'), isFalse);
-        expect(serialized.contains('cinemaYellow'), isFalse);
-
-        // Applying an incoming CloudSyncPayload must NOT overwrite local appearance
-        await db.applyCloudSyncPayload(
-          const CloudSyncPayload(hiddenGroups: ['Adultos']),
-        );
-        expect(await db.getSubtitleAppearance(), custom);
-      },
-    );
-
-    testWidgets(
-      'AudioSubtitleDialog updates SubtitleAppearance live via tap and TV keyboard without closing dialog',
-      (tester) async {
-        tester.view.physicalSize = const Size(1440, 900);
-        tester.view.devicePixelRatio = 1.0;
-        addTearDown(tester.view.resetPhysicalSize);
-        addTearDown(tester.view.resetDevicePixelRatio);
-
-        final repo = _FakeSeriesRepository(const []);
-        late _TestVodKromaController ctrl;
-        final tracks = Tracks(
-          audio: [AudioTrack('1', 'Castellano', 'es-ES')],
-          subtitle: [SubtitleTrack('10', 'Español', 'es')],
-        );
-
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              iptvRepositoryProvider.overrideWithValue(repo),
-              kromaControllerProvider.overrideWith(() {
-                ctrl = _TestVodKromaController(
-                  KromaAppState(
-                    playingVod: _makeEpisode(id: 1, episode: 1),
-                    isLoadingData: false,
-                    availableTracks: tracks,
-                    activeTrack: Track(
-                      audio: tracks.audio.first,
-                      subtitle: tracks.subtitle.first,
-                    ),
-                  ),
-                );
-                return ctrl;
-              }),
-            ],
-            child: MaterialApp(
-              theme: AppTheme.dark(),
-              home: const Scaffold(body: AudioSubtitleDialog()),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        expect(
-          find.text('ASPECTO DE SUBTÍTULOS (ESTE DISPOSITIVO)'),
-          findsOneWidget,
-        );
-        expect(find.text('Borde clásico'), findsOneWidget);
-        expect(find.text('Caja oscura'), findsOneWidget);
-        expect(find.text('Amarillo cine'), findsOneWidget);
-        expect(find.text('Pequeño'), findsOneWidget);
-        expect(find.text('Normal'), findsOneWidget);
-        expect(find.text('Grande'), findsOneWidget);
-        expect(find.text('Muy grande'), findsOneWidget);
-        expect(find.text('Baja'), findsOneWidget);
-        expect(find.text('Elevada'), findsOneWidget);
-        expect(find.text('Alta'), findsOneWidget);
-
-        // 1. Tap "Amarillo cine" -> updates style immediately and keeps dialog open
-        await tester.ensureVisible(find.text('Amarillo cine'));
-        await tester.tap(find.text('Amarillo cine'));
-        await tester.pumpAndSettle();
-        expect(ctrl.state.subtitleAppearance.style, SubtitleStylePreset.cinemaYellow);
-        expect(repo.savedAppearance.style, SubtitleStylePreset.cinemaYellow);
-        expect(find.byType(AudioSubtitleDialog), findsOneWidget);
-
-        // 2. Focus "Grande" and press Enter (TV D-pad) -> updates size
-        await tester.ensureVisible(find.text('Grande'));
-        Focus.of(tester.element(find.text('Grande'))).requestFocus();
-        await tester.pumpAndSettle();
-        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-        await tester.pumpAndSettle();
-        expect(ctrl.state.subtitleAppearance.size, SubtitleSizePreset.large);
-        expect(repo.savedAppearance.size, SubtitleSizePreset.large);
-
-        // 3. Focus "Alta" and press Select (TV remote OK) -> updates position
-        await tester.ensureVisible(find.text('Alta'));
-        Focus.of(tester.element(find.text('Alta'))).requestFocus();
-        await tester.pumpAndSettle();
-        await tester.sendKeyEvent(LogicalKeyboardKey.select);
-        await tester.pumpAndSettle();
-        expect(
-          ctrl.state.subtitleAppearance,
-          const SubtitleAppearance(
-            style: SubtitleStylePreset.cinemaYellow,
-            size: SubtitleSizePreset.large,
-            position: SubtitlePositionPreset.high,
-          ),
-        );
-        expect(repo.savedAppearance, ctrl.state.subtitleAppearance);
+        expect(settingsTable, hasLength(1));
       },
     );
   });
@@ -1321,19 +1138,10 @@ void main() {
 
 class _FakeSeriesRepository extends IptvRepository {
   List<VodItem> episodes;
-  SubtitleAppearance savedAppearance = const SubtitleAppearance();
   int _clockMs = 10000;
 
   _FakeSeriesRepository(List<VodItem> initialEpisodes)
       : episodes = [...initialEpisodes];
-
-  @override
-  Future<SubtitleAppearance> getSubtitleAppearance() async => savedAppearance;
-
-  @override
-  Future<void> saveSubtitleAppearance(SubtitleAppearance appearance) async {
-    savedAppearance = appearance;
-  }
 
   @override
   Future<List<VodItem>> getEpisodesForSeries(

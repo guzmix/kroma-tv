@@ -12,7 +12,6 @@ import '../data/models/channel.dart';
 import '../data/models/epg_program.dart';
 import '../data/models/playlist_source.dart';
 import '../data/models/stream_metrics.dart';
-import '../data/models/subtitle_appearance.dart';
 import '../data/models/video_quality_profile.dart';
 import '../data/models/vod_audio_subtitle_pref.dart';
 import '../data/models/vod_item.dart';
@@ -94,7 +93,6 @@ class KromaAppState {
   final Duration playbackDuration;
   final Tracks availableTracks;
   final Track activeTrack;
-  final SubtitleAppearance subtitleAppearance;
 
   // Shared player & UI state
   final VideoQualityProfile activeQualityProfile;
@@ -167,7 +165,6 @@ class KromaAppState {
     this.playbackDuration = Duration.zero,
     this.availableTracks = const Tracks(),
     this.activeTrack = const Track(),
-    this.subtitleAppearance = const SubtitleAppearance(),
     this.activeQualityProfile = const VideoQualityProfile(
       preset: VideoQualityPreset.auto,
     ),
@@ -283,7 +280,6 @@ class KromaAppState {
     Duration? playbackDuration,
     Tracks? availableTracks,
     Track? activeTrack,
-    SubtitleAppearance? subtitleAppearance,
     VideoQualityProfile? activeQualityProfile,
     StreamMetrics? streamMetrics,
     bool? isGuideOpen,
@@ -391,7 +387,6 @@ class KromaAppState {
       playbackDuration: playbackDuration ?? this.playbackDuration,
       availableTracks: availableTracks ?? this.availableTracks,
       activeTrack: activeTrack ?? this.activeTrack,
-      subtitleAppearance: subtitleAppearance ?? this.subtitleAppearance,
       activeQualityProfile: activeQualityProfile ?? this.activeQualityProfile,
       streamMetrics: streamMetrics ?? this.streamMetrics,
       isGuideOpen: isGuideOpen ?? this.isGuideOpen,
@@ -536,9 +531,6 @@ class KromaController extends Notifier<KromaAppState> {
         configuration: PlayerConfiguration(
           title: AppConstants.appName,
           logLevel: MPVLogLevel.warn,
-          libass: true,
-          libassAndroidFont: SubtitleAppearance.androidLibassFontAsset,
-          libassAndroidFontName: SubtitleAppearance.androidLibassFontName,
           bufferSize: PlatformCapabilities.isDesktop
               ? 48 * 1024 * 1024
               : 20 * 1024 * 1024,
@@ -567,9 +559,6 @@ class KromaController extends Notifier<KromaAppState> {
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
     await _qualityEngine.configurePlayerBaseline(player);
-    final savedSubAppearance = await _repo.getSubtitleAppearance();
-    state = state.copyWith(subtitleAppearance: savedSubAppearance);
-    await _applySubtitleAppearanceToPlayer(savedSubAppearance);
     final prefs = await SharedPreferences.getInstance();
     final savedPlId = prefs.getInt('kroma_active_playlist_id');
     await reloadLibrary(preferredPlaylistId: savedPlId);
@@ -1747,7 +1736,6 @@ class KromaController extends Notifier<KromaAppState> {
         );
         await platform.setProperty('sid', 'no');
       } catch (_) {}
-      await _applySubtitleAppearanceToPlayer(state.subtitleAppearance);
     }
 
     await _applySilentAutoQuality();
@@ -2018,30 +2006,6 @@ class KromaController extends Notifier<KromaAppState> {
     await _repo.saveSeriesAudioPref(pref);
     state = state.copyWith(activeSeriesAudioPref: pref);
     _scheduleCloudSync();
-  }
-
-  Future<void> _applySubtitleAppearanceToPlayer(
-    SubtitleAppearance appearance,
-  ) async {
-    if (!_initialized) return;
-    final platform = player.platform;
-    if (platform is! NativePlayer) return;
-    for (final entry in appearance.toMpvProperties().entries) {
-      try {
-        await platform.setProperty(entry.key, entry.value);
-      } catch (_) {
-        // Ignore individual property errors across mpv versions.
-      }
-    }
-  }
-
-  /// Updates device-local subtitle appearance (style, size, position), saves it
-  /// locally in `AppDatabase.settings` (never cloud-synced), and applies it live.
-  Future<void> updateSubtitleAppearance(SubtitleAppearance appearance) async {
-    if (state.subtitleAppearance == appearance) return;
-    state = state.copyWith(subtitleAppearance: appearance);
-    await _repo.saveSubtitleAppearance(appearance);
-    await _applySubtitleAppearanceToPlayer(appearance);
   }
 
   Future<void> _persistActiveVodResume({bool markCompleted = false}) async {
@@ -2749,7 +2713,6 @@ class KromaController extends Notifier<KromaAppState> {
         await platform.setProperty('start', 'none');
         await platform.setProperty('sid', 'no');
       } catch (_) {}
-      await _applySubtitleAppearanceToPlayer(state.subtitleAppearance);
     }
     if (_streamLoadEpoch != epoch) return;
 
