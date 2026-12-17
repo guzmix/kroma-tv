@@ -2501,6 +2501,35 @@ class AppDatabase {
     );
   }
 
+  /// Marks one or more VOD items (single episode or full season) as watched or unwatched.
+  /// Returns the timestamp written (`nowMs` when watched, `null` when unwatched).
+  Future<int?> setVodEpisodesWatched(
+    List<int> vodIds, {
+    required bool watched,
+  }) async {
+    final ids = vodIds.toSet().toList();
+    if (ids.isEmpty) return null;
+    final db = await database;
+    final nowMs = watched ? DateTime.now().millisecondsSinceEpoch : null;
+    await db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final id in ids) {
+        batch.update(
+          'vod_items',
+          {
+            'is_watched': watched ? 1 : 0,
+            'resume_position_sec': 0,
+            'last_watched_ms': nowMs,
+          },
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
+    return nowMs;
+  }
+
   // ---- Series Audio / Subtitle Preferences ----
 
   Future<SeriesAudioSubtitlePref?> getSeriesAudioPref(String seriesKey) async {

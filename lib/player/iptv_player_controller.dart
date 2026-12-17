@@ -2085,6 +2085,78 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  /// Marks one or more episodes (single episode or full season) as watched or
+  /// unwatched, persists to SQLite, refreshes Continue Watching immediately,
+  /// and schedules cloud sync.
+  Future<List<VodItem>> setEpisodesWatched(
+    List<VodItem> episodes, {
+    required bool watched,
+    String? seriesName,
+    int? playlistId,
+    List<VodItem>? allSeriesEpisodes,
+  }) async {
+    if (episodes.isEmpty) return allSeriesEpisodes ?? const [];
+    final targetIds = episodes.map((e) => e.id).whereType<int>().toSet();
+    final nowMs = await _repo.setEpisodesWatched(episodes, watched: watched);
+    final effectiveTs = watched
+        ? (nowMs ?? DateTime.now().millisecondsSinceEpoch)
+        : null;
+
+    VodItem applyChange(VodItem ep) {
+      final matchById = ep.id != null && targetIds.contains(ep.id);
+      final matchByRef = targetIds.isEmpty && episodes.contains(ep);
+      if (!matchById && !matchByRef) return ep;
+      return ep.copyWith(
+        isWatched: watched,
+        resumePositionSec: 0,
+        lastWatchedMs: effectiveTs,
+        clearLastWatchedMs: !watched,
+      );
+    }
+
+    final resolvedSeriesName = (seriesName ??
+            episodes.first.seriesName ??
+            episodes.first.cleanTitle)
+        .trim();
+    final resolvedPlaylistId = playlistId ?? episodes.first.playlistId;
+
+    List<VodItem> updatedSeriesEpisodes;
+    if (allSeriesEpisodes != null && allSeriesEpisodes.isNotEmpty) {
+      updatedSeriesEpisodes = allSeriesEpisodes.map(applyChange).toList();
+    } else if (resolvedSeriesName.isNotEmpty) {
+      updatedSeriesEpisodes = await _repo.getEpisodesForSeries(
+        resolvedSeriesName,
+        playlistId: resolvedPlaylistId,
+      );
+    } else {
+      updatedSeriesEpisodes = episodes.map(applyChange).toList();
+    }
+
+    final resolvedContinue = VodSeriesProgressHelper.resolveSeriesContinueItem(
+      updatedSeriesEpisodes,
+    );
+
+    final updatedPlayingVod =
+        state.playingVod != null ? applyChange(state.playingVod!) : null;
+    final updatedPlayingSeriesEps = state.playingSeriesEpisodes.isNotEmpty
+        ? state.playingSeriesEpisodes.map(applyChange).toList()
+        : state.playingSeriesEpisodes;
+
+    state = state.copyWith(
+      playingVod: updatedPlayingVod,
+      playingSeriesEpisodes: updatedPlayingSeriesEps,
+      seriesHomeData: resolvedSeriesName.isNotEmpty
+          ? state.seriesHomeData.upsertSeriesContinueWatching(
+              seriesName: resolvedSeriesName,
+              resolvedItem: resolvedContinue,
+            )
+          : state.seriesHomeData,
+    );
+
+    _scheduleCloudSync();
+    return updatedSeriesEpisodes;
+  }
+
   /// Removes a movie or series from Continue Watching immediately and clears DB progress.
   Future<void> removeFromContinueWatching(VodItem item) async {
     await _repo.clearVodResume(item);

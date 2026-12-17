@@ -351,6 +351,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   List<VodItem> _episodes = const [];
   int _selectedSeason = 1;
   bool _loadingEpisodes = true;
+  bool _contextMenuOpen = false;
   final FocusNode _firstEpisodeFocusNode =
       FocusNode(debugLabel: 'FirstSeriesEpisode');
   final FocusNode _primaryPlayFocusNode =
@@ -408,6 +409,107 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
           .read(kromaControllerProvider.notifier)
           .enrichSeriesIfNeeded(_series, fetchCastIfMissing: true);
       if (mounted) setState(() => _series = enriched);
+    }
+  }
+
+  Future<void> _applyWatchedState(
+    List<VodItem> targets, {
+    required bool watched,
+  }) async {
+    if (targets.isEmpty) return;
+    final updated = await ref
+        .read(kromaControllerProvider.notifier)
+        .setEpisodesWatched(
+          targets,
+          watched: watched,
+          seriesName: _series.seriesName,
+          playlistId: _series.playlistId,
+          allSeriesEpisodes: _episodes,
+        );
+    if (mounted) {
+      setState(() => _episodes = updated);
+    }
+  }
+
+  Future<void> _showEpisodeWatchedMenu(VodItem ep) async {
+    if (_contextMenuOpen || !mounted) return;
+    _contextMenuOpen = true;
+    bool? watchedChoice;
+    try {
+      watchedChoice = await showDialog<bool>(
+        context: context,
+        barrierColor: Colors.black54,
+        builder: (_) => _WatchedActionDialog(
+          title: ep.episodeCode,
+          subtitle: ep.title,
+          actions: [
+            if (!ep.isWatched)
+              const _WatchedActionOption(
+                label: 'Marcar como visto',
+                icon: Icons.check_circle_outline_rounded,
+                accentColor: AppColors.playingGreen,
+                watchedResult: true,
+              )
+            else
+              const _WatchedActionOption(
+                label: 'Marcar como no visto',
+                icon: Icons.remove_done_rounded,
+                accentColor: AppColors.inkSecondary,
+                watchedResult: false,
+              ),
+          ],
+        ),
+      );
+    } finally {
+      _contextMenuOpen = false;
+    }
+    if (watchedChoice != null && mounted) {
+      await _applyWatchedState([ep], watched: watchedChoice);
+    }
+  }
+
+  Future<void> _showSeasonWatchedMenu(
+    int seasonNumber,
+    List<VodItem> seasonEps,
+  ) async {
+    if (_contextMenuOpen || seasonEps.isEmpty || !mounted) return;
+    final watchedCount = seasonEps.where((e) => e.isWatched).length;
+    final hasUnwatched = watchedCount < seasonEps.length;
+    final hasWatched = watchedCount > 0;
+    if (!hasUnwatched && !hasWatched) return;
+
+    _contextMenuOpen = true;
+    bool? watchedChoice;
+    try {
+      watchedChoice = await showDialog<bool>(
+        context: context,
+        barrierColor: Colors.black54,
+        builder: (_) => _WatchedActionDialog(
+          title: 'Temporada $seasonNumber',
+          subtitle: '$watchedCount/${seasonEps.length} episodios vistos',
+          actions: [
+            if (hasUnwatched)
+              _WatchedActionOption(
+                label: 'Marcar temporada $seasonNumber como vista',
+                icon: Icons.done_all_rounded,
+                accentColor: AppColors.playingGreen,
+                watchedResult: true,
+              ),
+            if (hasWatched)
+              _WatchedActionOption(
+                label: 'Marcar temporada $seasonNumber como no vista',
+                icon: Icons.remove_done_rounded,
+                accentColor: AppColors.inkSecondary,
+                watchedResult: false,
+              ),
+          ],
+        ),
+      );
+    } finally {
+      _contextMenuOpen = false;
+    }
+    if (watchedChoice != null && mounted) {
+      await _applyWatchedState(seasonEps, watched: watchedChoice);
     }
   }
 
@@ -687,8 +789,17 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                       itemBuilder: (_, idx) {
                         final s = seasons[idx];
                         final active = s == _selectedSeason;
+                        final tabEpisodes = _episodes
+                            .where((e) => (e.seasonNumber ?? 1) == s)
+                            .toList();
+                        final seasonFullyWatched = tabEpisodes.isNotEmpty &&
+                            tabEpisodes.every((e) => e.isWatched);
                         return TvFocusable(
                           onTap: () => setState(() => _selectedSeason = s),
+                          onLongPress: () =>
+                              _showSeasonWatchedMenu(s, tabEpisodes),
+                          onSecondaryTap: () =>
+                              _showSeasonWatchedMenu(s, tabEpisodes),
                           builder: (context, highlighted, focused) => Stack(
                             alignment: Alignment.center,
                             children: [
@@ -711,17 +822,31 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                     width: 1.5,
                                   ),
                                 ),
-                                child: Text(
-                                  'Temporada $s',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: (focused || active)
-                                        ? FontWeight.w600
-                                        : FontWeight.w500,
-                                    color: (focused || active || highlighted)
-                                        ? AppColors.ink
-                                        : AppColors.inkMuted,
-                                  ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      'Temporada $s',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: (focused || active)
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                        color:
+                                            (focused || active || highlighted)
+                                                ? AppColors.ink
+                                                : AppColors.inkMuted,
+                                      ),
+                                    ),
+                                    if (seasonFullyWatched) ...[
+                                      const SizedBox(width: 5),
+                                      const Icon(
+                                        Icons.check_circle_rounded,
+                                        size: 13,
+                                        color: AppColors.playingGreen,
+                                      ),
+                                    ],
+                                  ],
                                 ),
                               ),
                               if (active)
@@ -775,6 +900,8 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                 Navigator.of(context).pop();
                                 ctrl.playVod(ep, seriesEpisodes: _episodes);
                               },
+                              onLongPress: () => _showEpisodeWatchedMenu(ep),
+                              onSecondaryTap: () => _showEpisodeWatchedMenu(ep),
                               builder: (context, highlighted, focused) =>
                                   Container(
                                 padding: const EdgeInsets.symmetric(
@@ -923,6 +1050,186 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
           color: AppColors.inkMuted,
         ),
       );
+}
+
+class _WatchedActionOption {
+  final String label;
+  final IconData icon;
+  final Color accentColor;
+  final bool watchedResult;
+
+  const _WatchedActionOption({
+    required this.label,
+    required this.icon,
+    required this.accentColor,
+    required this.watchedResult,
+  });
+}
+
+class _WatchedActionDialog extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final List<_WatchedActionOption> actions;
+
+  const _WatchedActionDialog({
+    required this.title,
+    required this.subtitle,
+    required this.actions,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Material(
+        color: Colors.transparent,
+        child: Container(
+          width: 390,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.hairlineStrong),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.7),
+                blurRadius: 28,
+              ),
+            ],
+          ),
+          child: FocusTraversalGroup(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: AppFonts.display,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.ink,
+                  ),
+                ),
+                if (subtitle.trim().isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.inkSecondary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                const Divider(height: 1, color: AppColors.hairline),
+                const SizedBox(height: 10),
+                for (var i = 0; i < actions.length; i++) ...[
+                  TvFocusable(
+                    autofocus: i == 0,
+                    ensureVisibleOnFocus: false,
+                    onTap: () =>
+                        Navigator.of(context).pop(actions[i].watchedResult),
+                    builder: (context, highlighted, focused) => Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 11,
+                      ),
+                      decoration: BoxDecoration(
+                        color: focused
+                            ? AppColors.surfaceLift
+                            : (highlighted
+                                ? AppColors.ink.withValues(alpha: 0.05)
+                                : Colors.transparent),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: focused
+                              ? AppColors.focusRing
+                              : Colors.transparent,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            actions[i].icon,
+                            size: 18,
+                            color: focused
+                                ? actions[i].accentColor
+                                : actions[i].accentColor.withValues(alpha: 0.9),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              actions[i].label,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight:
+                                    focused ? FontWeight.w600 : FontWeight.w500,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                TvFocusable(
+                  ensureVisibleOnFocus: false,
+                  onTap: () => Navigator.of(context).pop(),
+                  builder: (context, highlighted, focused) => Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: focused
+                          ? AppColors.surfaceLift
+                          : (highlighted
+                              ? AppColors.ink.withValues(alpha: 0.04)
+                              : Colors.transparent),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color:
+                            focused ? AppColors.focusRing : Colors.transparent,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.close_rounded,
+                          size: 17,
+                          color: focused ? AppColors.ink : AppColors.inkMuted,
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          'Cancelar',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight:
+                                focused ? FontWeight.w600 : FontWeight.w500,
+                            color: focused
+                                ? AppColors.ink
+                                : AppColors.inkSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Unboxed clickable credits block (Dirección & Reparto) — zero pill boxes.

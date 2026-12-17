@@ -179,6 +179,7 @@ class VodItem {
     int? resumePositionSec,
     int? durationSec,
     int? lastWatchedMs,
+    bool clearLastWatchedMs = false,
     bool? metadataFetched,
   }) {
     return VodItem(
@@ -219,7 +220,8 @@ class VodItem {
       isWatched: isWatched ?? this.isWatched,
       resumePositionSec: resumePositionSec ?? this.resumePositionSec,
       durationSec: durationSec ?? this.durationSec,
-      lastWatchedMs: lastWatchedMs ?? this.lastWatchedMs,
+      lastWatchedMs:
+          clearLastWatchedMs ? null : (lastWatchedMs ?? this.lastWatchedMs),
       metadataFetched: metadataFetched ?? this.metadataFetched,
     );
   }

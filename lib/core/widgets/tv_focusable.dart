@@ -10,6 +10,7 @@ import '../theme/app_theme.dart';
 class TvFocusable extends StatefulWidget {
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onSecondaryTap;
   final ValueChanged<Offset>? onSecondaryTapPosition;
   final bool autofocus;
   final bool ensureVisibleOnFocus;
@@ -22,6 +23,7 @@ class TvFocusable extends StatefulWidget {
     required this.builder,
     this.onTap,
     this.onLongPress,
+    this.onSecondaryTap,
     this.onSecondaryTapPosition,
     this.autofocus = false,
     this.ensureVisibleOnFocus = true,
@@ -103,6 +105,9 @@ class _TvFocusableState extends State<TvFocusable> {
             return KeyEventResult.ignored;
           }
           if (event is KeyDownEvent) {
+            if (_selectPressed || _selectHeldFired) {
+              return KeyEventResult.handled;
+            }
             _selectPressed = true;
             _selectHeldFired = false;
             _selectHoldTimer?.cancel();
@@ -140,6 +145,9 @@ class _TvFocusableState extends State<TvFocusable> {
         child: GestureDetector(
           onTap: widget.onTap,
           onLongPress: widget.onLongPress,
+          onSecondaryTap: widget.onSecondaryTapPosition == null
+              ? widget.onSecondaryTap
+              : null,
           onSecondaryTapDown: widget.onSecondaryTapPosition != null
               ? (details) => widget.onSecondaryTapPosition!(
                     details.globalPosition,

@@ -283,6 +283,15 @@ class IptvRepository {
         isWatched: isWatched,
       );
 
+  Future<int?> setEpisodesWatched(
+    List<VodItem> episodes, {
+    required bool watched,
+  }) async {
+    final ids = episodes.map((e) => e.id).whereType<int>().toList();
+    if (ids.isEmpty) return null;
+    return _db.setVodEpisodesWatched(ids, watched: watched);
+  }
+
   Future<void> clearVodResume(VodItem item) => _db.clearVodResume(item);
 
   Future<SeriesAudioSubtitlePref?> getSeriesAudioPref(String seriesKey) =>

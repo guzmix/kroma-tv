@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -772,12 +773,358 @@ void main() {
         expect(find.text('Siguiente: T01 · E02'), findsOneWidget);
       },
     );
+
+    test(
+      'AppDatabase.setVodEpisodesWatched bulk marks/unmarks episodes & seasons, updates Continue Watching and exports to cloud sync',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+
+        final plId = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Test IPTV',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.test/bulk.m3u',
+            userAgent: 'VLC/3.0',
+          ),
+        );
+        await db.replacePlaylistVodItems(plId, [
+          _makeEpisode(playlistId: plId, season: 1, episode: 1),
+          _makeEpisode(playlistId: plId, season: 1, episode: 2),
+          _makeEpisode(playlistId: plId, season: 2, episode: 1),
+          _makeEpisode(playlistId: plId, season: 2, episode: 2),
+        ]);
+
+        final initial = await db.getEpisodesForSeries('Breaking Bad');
+        final s1Ids = initial
+            .where((e) => e.seasonNumber == 1)
+            .map((e) => e.id!)
+            .toList();
+        final s2Ids = initial
+            .where((e) => e.seasonNumber == 2)
+            .map((e) => e.id!)
+            .toList();
+
+        // Mark Season 1 watched in bulk -> Continue Watching points to T02 · E01 at 0:00
+        final ts1 = await db.setVodEpisodesWatched(s1Ids, watched: true);
+        expect(ts1, isNotNull);
+
+        final afterS1 = await db.getEpisodesForSeries('Breaking Bad');
+        expect(
+          afterS1.where((e) => e.seasonNumber == 1).every((e) => e.isWatched),
+          isTrue,
+        );
+        expect(
+          afterS1.where((e) => e.seasonNumber == 2).every((e) => !e.isWatched),
+          isTrue,
+        );
+
+        final homeS1 =
+            await db.getVodHomeData(MediaContentType.series, playlistId: plId);
+        expect(homeS1.continueWatching.length, 1);
+        expect(homeS1.continueWatching.first.seasonNumber, 2);
+        expect(homeS1.continueWatching.first.episodeNumber, 1);
+        expect(homeS1.continueWatching.first.resumePositionSec, 0);
+
+        // Cloud export includes both watched episodes of Season 1
+        final exportedS1 = await db.exportCloudSyncPayload();
+        expect(
+          exportedS1.vodProgress.where((p) => p.isWatched).length,
+          2,
+        );
+
+        // Mark Season 2 watched -> entire series watched -> removed from Continue Watching
+        await db.setVodEpisodesWatched(s2Ids, watched: true);
+        final homeAll =
+            await db.getVodHomeData(MediaContentType.series, playlistId: plId);
+        expect(homeAll.continueWatching, isEmpty);
+
+        // Unmark Season 2 -> Continue Watching returns to T02 · E01 at 0:00
+        await db.setVodEpisodesWatched(s2Ids, watched: false);
+        final afterUnmarkS2 = await db.getEpisodesForSeries('Breaking Bad');
+        expect(
+          afterUnmarkS2
+              .where((e) => e.seasonNumber == 2)
+              .every((e) => !e.isWatched && e.lastWatchedMs == null),
+          isTrue,
+        );
+        final homeUnmarkS2 =
+            await db.getVodHomeData(MediaContentType.series, playlistId: plId);
+        expect(homeUnmarkS2.continueWatching.length, 1);
+        expect(homeUnmarkS2.continueWatching.first.seasonNumber, 2);
+        expect(homeUnmarkS2.continueWatching.first.episodeNumber, 1);
+
+        // Unmark Season 1 -> nothing watched -> Continue Watching empty
+        await db.setVodEpisodesWatched(s1Ids, watched: false);
+        final homeNone =
+            await db.getVodHomeData(MediaContentType.series, playlistId: plId);
+        expect(homeNone.continueWatching, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'SeriesDetailDialog marks/unmarks single episode via right-click and TV Select long-press without triggering playback',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final repo = _FakeSeriesRepository([
+          _makeEpisode(id: 1, playlistId: 1, season: 1, episode: 1),
+          _makeEpisode(id: 2, playlistId: 1, season: 1, episode: 2),
+        ]);
+        late _TestVodKromaController ctrl;
+
+        const series = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'Breaking Bad',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          seasonCount: 1,
+          episodeCount: 2,
+          metadataFetched: true,
+          castNames: 'Bryan Cranston',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              iptvRepositoryProvider.overrideWithValue(repo),
+              kromaControllerProvider.overrideWith(() {
+                ctrl = _TestVodKromaController(
+                  KromaAppState(isLoadingData: false),
+                );
+                return ctrl;
+              }),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const Scaffold(body: SeriesDetailDialog(series: series)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Visto'), findsNothing);
+        expect(find.text('Reproducir T01 · E01'), findsOneWidget);
+
+        // 1. Right-click on episode 1 -> mark as watched
+        await tester.tap(
+          find.text('Breaking Bad S01E01'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Marcar como visto'), findsOneWidget);
+        expect(find.text('Marcar como no visto'), findsNothing);
+
+        await tester.tap(find.text('Marcar como visto'));
+        await tester.pumpAndSettle();
+
+        expect(ctrl.playedVods, isEmpty);
+        expect(find.text('Visto'), findsOneWidget);
+        expect(find.text('Siguiente: T01 · E02'), findsOneWidget);
+
+        expect(repo.episodes[0].isWatched, isTrue);
+        expect(repo.episodes[0].resumePositionSec, 0);
+        expect(repo.episodes[0].lastWatchedMs, isNotNull);
+        expect(repo.episodes[1].isWatched, isFalse);
+        expect(ctrl.state.seriesHomeData.continueWatching.length, 1);
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.episodeNumber,
+          2,
+        );
+
+        // 2. Focus episode 1 and hold Select/Enter (~500ms) -> unmark as watched
+        //    Releasing Select must NOT trigger playback!
+        final ep1El = tester.element(find.text('Breaking Bad S01E01'));
+        Focus.of(ep1El).requestFocus();
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+        await tester.pumpAndSettle();
+
+        expect(ctrl.playedVods, isEmpty);
+        expect(find.text('Marcar como no visto'), findsOneWidget);
+        expect(find.text('Marcar como visto'), findsNothing);
+
+        // Activate focused option via Enter key on D-pad
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(ctrl.playedVods, isEmpty);
+        expect(find.text('Visto'), findsNothing);
+        expect(find.text('Reproducir T01 · E01'), findsOneWidget);
+
+        expect(repo.episodes[0].isWatched, isFalse);
+        expect(repo.episodes[0].resumePositionSec, 0);
+        expect(repo.episodes[0].lastWatchedMs, isNull);
+        expect(ctrl.state.seriesHomeData.continueWatching, isEmpty);
+      },
+    );
+
+    testWidgets(
+      'SeriesDetailDialog marks/unmarks entire seasons in bulk via right-click and TV Enter long-press',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final repo = _FakeSeriesRepository([
+          _makeEpisode(id: 1, playlistId: 1, season: 1, episode: 1),
+          _makeEpisode(id: 2, playlistId: 1, season: 1, episode: 2),
+          _makeEpisode(id: 3, playlistId: 1, season: 2, episode: 1),
+          _makeEpisode(id: 4, playlistId: 1, season: 2, episode: 2),
+        ]);
+        late _TestVodKromaController ctrl;
+
+        const series = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'Breaking Bad',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          seasonCount: 2,
+          episodeCount: 4,
+          metadataFetched: true,
+          castNames: 'Bryan Cranston',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              iptvRepositoryProvider.overrideWithValue(repo),
+              kromaControllerProvider.overrideWith(() {
+                ctrl = _TestVodKromaController(
+                  KromaAppState(isLoadingData: false),
+                );
+                return ctrl;
+              }),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const Scaffold(body: SeriesDetailDialog(series: series)),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Right-click "Temporada 1" -> mark full season 1 as watched
+        await tester.tap(
+          find.text('Temporada 1'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Marcar temporada 1 como vista'), findsOneWidget);
+        expect(find.text('Marcar temporada 1 como no vista'), findsNothing);
+
+        await tester.tap(find.text('Marcar temporada 1 como vista'));
+        await tester.pumpAndSettle();
+
+        // Both episodes in season 1 show "Visto", CTA jumps to T02 · E01
+        expect(find.text('Visto'), findsNWidgets(2));
+        expect(find.text('Siguiente: T02 · E01'), findsOneWidget);
+
+        // Live controller Continue Watching points to T02 · E01 at 0:00
+        expect(ctrl.state.seriesHomeData.continueWatching.length, 1);
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.seasonNumber,
+          2,
+        );
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.episodeNumber,
+          1,
+        );
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.resumePositionSec,
+          0,
+        );
+
+        // 2. Mark T02E01 watched to test partial season menu (both options visible)
+        await tester.tap(find.text('Temporada 2'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.text('Breaking Bad S02E01'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Marcar como visto'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.text('Temporada 2'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Marcar temporada 2 como vista'), findsOneWidget);
+        expect(find.text('Marcar temporada 2 como no vista'), findsOneWidget);
+
+        // Mark full season 2 as watched -> whole series watched -> removed from Continue Watching
+        await tester.tap(find.text('Marcar temporada 2 como vista'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Visto'), findsNWidgets(2));
+        expect(ctrl.state.seriesHomeData.continueWatching, isEmpty);
+
+        // 3. Long-press Enter on "Temporada 2" -> unmark full season 2
+        final s2Tab = tester.element(find.text('Temporada 2'));
+        Focus.of(s2Tab).requestFocus();
+        await tester.pumpAndSettle();
+
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Marcar temporada 2 como no vista'), findsOneWidget);
+        expect(find.text('Marcar temporada 2 como vista'), findsNothing);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        // Season 2 unmarked while Season 1 stays watched -> Continue Watching points back to T02 · E01
+        expect(find.text('Visto'), findsNothing);
+        expect(find.text('Siguiente: T02 · E01'), findsOneWidget);
+        expect(ctrl.state.seriesHomeData.continueWatching.length, 1);
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.seasonNumber,
+          2,
+        );
+        expect(
+          ctrl.state.seriesHomeData.continueWatching.first.episodeNumber,
+          1,
+        );
+
+        expect(
+          repo.episodes
+              .where((e) => e.seasonNumber == 1)
+              .every((e) => e.isWatched),
+          isTrue,
+        );
+        expect(
+          repo.episodes
+              .where((e) => e.seasonNumber == 2)
+              .every((e) => !e.isWatched),
+          isTrue,
+        );
+        expect(ctrl.playedVods, isEmpty);
+      },
+    );
   });
 }
 
 class _FakeSeriesRepository extends IptvRepository {
-  final List<VodItem> _episodes;
-  _FakeSeriesRepository(this._episodes);
+  List<VodItem> episodes;
+  int _clockMs = 10000;
+
+  _FakeSeriesRepository(List<VodItem> initialEpisodes)
+      : episodes = [...initialEpisodes];
 
   @override
   Future<List<VodItem>> getEpisodesForSeries(
@@ -785,13 +1132,46 @@ class _FakeSeriesRepository extends IptvRepository {
     int? playlistId,
     SeriesSummary? seriesSummary,
   }) async =>
-      _episodes;
+      [...episodes];
+
+  @override
+  Future<int?> setEpisodesWatched(
+    List<VodItem> targets, {
+    required bool watched,
+  }) async {
+    final ids = targets.map((e) => e.id).whereType<int>().toSet();
+    final ts = watched ? (++_clockMs) : null;
+    episodes = episodes.map((e) {
+      if (e.id != null && ids.contains(e.id)) {
+        return e.copyWith(
+          isWatched: watched,
+          resumePositionSec: 0,
+          lastWatchedMs: ts,
+          clearLastWatchedMs: !watched,
+        );
+      }
+      return e;
+    }).toList();
+    return ts;
+  }
 }
 
 class _TestVodKromaController extends KromaController {
   final KromaAppState _initial;
+  final List<VodItem> playedVods = [];
+
   _TestVodKromaController(this._initial);
 
   @override
   KromaAppState build() => _initial;
+
+  @override
+  Future<void> playVod(
+    VodItem item, {
+    bool isSoftwareFallback = false,
+    bool startFromBeginning = false,
+    List<VodItem>? seriesEpisodes,
+  }) async {
+    playedVods.add(item);
+  }
 }
