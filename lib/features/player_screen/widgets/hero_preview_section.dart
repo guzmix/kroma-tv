@@ -114,6 +114,10 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                         controls: NoVideoControls,
                                         fill: Colors.black,
                                         fit: BoxFit.cover,
+                                        subtitleViewConfiguration:
+                                            const SubtitleViewConfiguration(
+                                          visible: false,
+                                        ),
                                       ),
                                       if (state.isBuffering)
                                         const Center(

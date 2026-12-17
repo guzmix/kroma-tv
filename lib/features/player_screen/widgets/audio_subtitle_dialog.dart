@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tv_focusable.dart';
+import '../../../data/models/subtitle_appearance.dart';
 import '../../../data/models/vod_audio_subtitle_pref.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
@@ -17,9 +18,11 @@ class AudioSubtitleDialog extends ConsumerWidget {
   final Track? activeTrackOverride;
   final String? seriesNameOverride;
   final SeriesAudioSubtitlePref? savedSeriesPrefOverride;
+  final SubtitleAppearance? subtitleAppearanceOverride;
   final ValueChanged<VodAudioSubtitlePreset>? onSelectPresetOverride;
   final ValueChanged<AudioTrack>? onSelectAudioOverride;
   final ValueChanged<SubtitleTrack>? onSelectSubtitleOverride;
+  final ValueChanged<SubtitleAppearance>? onChangeSubtitleAppearanceOverride;
 
   const AudioSubtitleDialog({
     super.key,
@@ -27,9 +30,11 @@ class AudioSubtitleDialog extends ConsumerWidget {
     this.activeTrackOverride,
     this.seriesNameOverride,
     this.savedSeriesPrefOverride,
+    this.subtitleAppearanceOverride,
     this.onSelectPresetOverride,
     this.onSelectAudioOverride,
     this.onSelectSubtitleOverride,
+    this.onChangeSubtitleAppearanceOverride,
   });
 
   static Future<void> show(BuildContext context) {
@@ -58,6 +63,9 @@ class AudioSubtitleDialog extends ConsumerWidget {
             ? (state?.playingVod?.seriesName ?? state?.playingVod?.cleanTitle)
             : null);
     final savedPref = savedSeriesPrefOverride ?? state?.activeSeriesAudioPref;
+    final subtitleAppearance = subtitleAppearanceOverride ??
+        state?.subtitleAppearance ??
+        const SubtitleAppearance();
 
     final audioTracks = VodTrackMatcher.realAudioTracks(tracks.audio);
     final subTracks = VodTrackMatcher.realSubtitleTracks(tracks.subtitle);
@@ -68,7 +76,7 @@ class AudioSubtitleDialog extends ConsumerWidget {
 
     final screen = MediaQuery.sizeOf(context);
     final modalW = (screen.width - 40).clamp(320.0, 680.0);
-    final modalH = (screen.height - 40).clamp(320.0, 580.0);
+    final modalH = (screen.height - 32).clamp(340.0, 650.0);
 
     Future<void> handlePreset(VodAudioSubtitlePreset preset) async {
       if (onSelectPresetOverride != null) {
@@ -92,6 +100,14 @@ class AudioSubtitleDialog extends ConsumerWidget {
         onSelectSubtitleOverride!(track);
       } else {
         await ctrl?.setSubtitleTrack(track);
+      }
+    }
+
+    Future<void> handleAppearance(SubtitleAppearance next) async {
+      if (onChangeSubtitleAppearanceOverride != null) {
+        onChangeSubtitleAppearanceOverride!(next);
+      } else {
+        await ctrl?.updateSubtitleAppearance(next);
       }
     }
 
@@ -325,6 +341,64 @@ class AudioSubtitleDialog extends ConsumerWidget {
                             ),
                           ],
                         ),
+
+                        const SizedBox(height: 18),
+                        const Divider(height: 1, color: AppColors.hairline),
+                        const SizedBox(height: 14),
+
+                        // Device-local Subtitle Appearance controls (live mpv / libass)
+                        const Text(
+                          'ASPECTO DE SUBTÍTULOS (ESTE DISPOSITIVO)',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.1,
+                            color: AppColors.inkMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _AppearanceOptionRow(
+                          label: 'Estilo',
+                          children: [
+                            for (final style in SubtitleStylePreset.values)
+                              _AppearanceChoiceChip(
+                                label: style.label,
+                                selected: subtitleAppearance.style == style,
+                                previewBadge: _StyleMiniPreview(style: style),
+                                onTap: () => handleAppearance(
+                                  subtitleAppearance.copyWith(style: style),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        _AppearanceOptionRow(
+                          label: 'Tamaño',
+                          children: [
+                            for (final size in SubtitleSizePreset.values)
+                              _AppearanceChoiceChip(
+                                label: size.label,
+                                selected: subtitleAppearance.size == size,
+                                onTap: () => handleAppearance(
+                                  subtitleAppearance.copyWith(size: size),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        _AppearanceOptionRow(
+                          label: 'Posición',
+                          children: [
+                            for (final pos in SubtitlePositionPreset.values)
+                              _AppearanceChoiceChip(
+                                label: pos.label,
+                                selected: subtitleAppearance.position == pos,
+                                onTap: () => handleAppearance(
+                                  subtitleAppearance.copyWith(position: pos),
+                                ),
+                              ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -479,6 +553,145 @@ class _ManualTrackTile extends StatelessWidget {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AppearanceOptionRow extends StatelessWidget {
+  final String label;
+  final List<Widget> children;
+
+  const _AppearanceOptionRow({
+    required this.label,
+    required this.children,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return FocusTraversalGroup(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 72,
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.inkSecondary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: children,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AppearanceChoiceChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final Widget? previewBadge;
+  final VoidCallback onTap;
+
+  const _AppearanceChoiceChip({
+    required this.label,
+    required this.selected,
+    this.previewBadge,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: const Duration(milliseconds: 100),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (selected
+                  ? AppColors.signalAmber.withValues(alpha: 0.16)
+                  : (highlighted
+                      ? AppColors.ink.withValues(alpha: 0.06)
+                      : AppColors.canvas.withValues(alpha: 0.55))),
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(
+            color: focused
+                ? AppColors.focusRing
+                : (selected
+                    ? AppColors.signalAmber.withValues(alpha: 0.65)
+                    : AppColors.hairline),
+            width: focused ? 1.8 : 1.0,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (previewBadge != null) ...[
+              previewBadge!,
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight:
+                    (selected || focused) ? FontWeight.w700 : FontWeight.w500,
+                color: selected || focused
+                    ? AppColors.ink
+                    : AppColors.inkSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StyleMiniPreview extends StatelessWidget {
+  final SubtitleStylePreset style;
+
+  const _StyleMiniPreview({required this.style});
+
+  @override
+  Widget build(BuildContext context) {
+    final isBoxed = style == SubtitleStylePreset.boxed;
+    final textColor = style == SubtitleStylePreset.cinemaYellow
+        ? const Color(0xFFFFE875)
+        : Colors.white;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      decoration: BoxDecoration(
+        color: isBoxed
+            ? Colors.black.withValues(alpha: 0.85)
+            : Colors.black.withValues(alpha: 0.25),
+        borderRadius: BorderRadius.circular(3),
+      ),
+      child: Text(
+        'Aa',
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          color: textColor,
+          shadows: isBoxed
+              ? null
+              : const [
+                  Shadow(color: Colors.black, blurRadius: 2, offset: Offset(0, 1)),
+                ],
         ),
       ),
     );

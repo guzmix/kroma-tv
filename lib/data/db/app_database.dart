@@ -11,6 +11,7 @@ import '../models/channel.dart';
 import '../models/cloud_sync_payload.dart';
 import '../models/epg_program.dart';
 import '../models/playlist_source.dart';
+import '../models/subtitle_appearance.dart';
 import '../models/vod_audio_subtitle_pref.dart';
 import '../models/vod_item.dart';
 import '../parsers/m3u_parser.dart';
@@ -54,7 +55,7 @@ class AppDatabase {
     final db = await databaseFactoryFfi.openDatabase(
       inMemoryDatabasePath,
       options: OpenDatabaseOptions(
-        version: 7,
+        version: 8,
         singleInstance: false,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
@@ -91,7 +92,7 @@ class AppDatabase {
 
     return openDatabase(
       dbPath,
-      version: 7,
+      version: 8,
       onConfigure: (db) async {
         await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA synchronous = NORMAL');
@@ -145,6 +146,9 @@ class AppDatabase {
           );
           await _createSeriesAudioPrefsTable(db);
           await _createEpisodeSegmentsCacheTable(db);
+        }
+        if (oldVersion < 8) {
+          await _createSettingsTable(db);
         }
       },
     );
@@ -360,6 +364,7 @@ class AppDatabase {
     await db.execute('CREATE INDEX IF NOT EXISTS idx_vod_type_pl_rank ON vod_items(content_type, playlist_id, rank_score DESC)');
     await _createSeriesAudioPrefsTable(db);
     await _createEpisodeSegmentsCacheTable(db);
+    await _createSettingsTable(db);
   }
 
   Future<void> _createSeriesAudioPrefsTable(Database db) async {
@@ -388,6 +393,15 @@ class AppDatabase {
         outro_end_ms INTEGER,
         source TEXT NOT NULL,
         fetched_at_ms INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  Future<void> _createSettingsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
       )
     ''');
   }
@@ -2564,6 +2578,46 @@ class AppDatabase {
       limit: 200,
     );
     return rows.map(SeriesAudioSubtitlePref.fromDbMap).toList();
+  }
+
+  // ---- Device-local Settings (never cloud-synced) ----
+
+  Future<String?> getSetting(String key) async {
+    final cleanKey = key.trim();
+    if (cleanKey.isEmpty) return null;
+    final db = await database;
+    final rows = await db.query(
+      'settings',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [cleanKey],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return rows.first['value'] as String?;
+  }
+
+  Future<void> setSetting(String key, String value) async {
+    final cleanKey = key.trim();
+    if (cleanKey.isEmpty) return;
+    final db = await database;
+    await db.insert(
+      'settings',
+      {'key': cleanKey, 'value': value},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<SubtitleAppearance> getSubtitleAppearance() async {
+    final raw = await getSetting(SubtitleAppearance.settingsStorageKey);
+    return SubtitleAppearance.fromJsonString(raw);
+  }
+
+  Future<void> saveSubtitleAppearance(SubtitleAppearance appearance) async {
+    await setSetting(
+      SubtitleAppearance.settingsStorageKey,
+      appearance.toJsonString(),
+    );
   }
 
   // ---- Episode Segments Cache (IntroDB / Chapters) ----
