@@ -9,6 +9,7 @@ import '../db/app_database.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
 import '../models/playlist_source.dart';
+import '../models/subtitle_settings.dart';
 import '../models/vod_audio_subtitle_pref.dart';
 import '../models/vod_item.dart';
 import '../services/episode_segments_service.dart';
@@ -299,6 +300,11 @@ class IptvRepository {
 
   Future<void> saveSeriesAudioPref(SeriesAudioSubtitlePref pref) =>
       _db.saveSeriesAudioPref(pref);
+
+  Future<SubtitleSettings> getSubtitleSettings() => _db.getSubtitleSettings();
+
+  Future<void> saveSubtitleSettings(SubtitleSettings settings) =>
+      _db.saveSubtitleSettings(settings);
 
   Future<EpisodeSegments?> getCachedEpisodeSegments(String cacheKey) =>
       _db.getCachedEpisodeSegments(cacheKey);

@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tv_focusable.dart';
+import '../../../data/models/subtitle_settings.dart';
 import '../../../data/models/vod_audio_subtitle_pref.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
@@ -17,9 +18,11 @@ class AudioSubtitleDialog extends ConsumerWidget {
   final Track? activeTrackOverride;
   final String? seriesNameOverride;
   final SeriesAudioSubtitlePref? savedSeriesPrefOverride;
+  final SubtitleSettings? subtitleSettingsOverride;
   final ValueChanged<VodAudioSubtitlePreset>? onSelectPresetOverride;
   final ValueChanged<AudioTrack>? onSelectAudioOverride;
   final ValueChanged<SubtitleTrack>? onSelectSubtitleOverride;
+  final ValueChanged<SubtitleSettings>? onChangeSubtitleSettingsOverride;
 
   const AudioSubtitleDialog({
     super.key,
@@ -27,9 +30,11 @@ class AudioSubtitleDialog extends ConsumerWidget {
     this.activeTrackOverride,
     this.seriesNameOverride,
     this.savedSeriesPrefOverride,
+    this.subtitleSettingsOverride,
     this.onSelectPresetOverride,
     this.onSelectAudioOverride,
     this.onSelectSubtitleOverride,
+    this.onChangeSubtitleSettingsOverride,
   });
 
   static Future<void> show(BuildContext context) {
@@ -58,6 +63,9 @@ class AudioSubtitleDialog extends ConsumerWidget {
             ? (state?.playingVod?.seriesName ?? state?.playingVod?.cleanTitle)
             : null);
     final savedPref = savedSeriesPrefOverride ?? state?.activeSeriesAudioPref;
+    final subtitleSettings = subtitleSettingsOverride ??
+        state?.subtitleSettings ??
+        const SubtitleSettings();
 
     final audioTracks = VodTrackMatcher.realAudioTracks(tracks.audio);
     final subTracks = VodTrackMatcher.realSubtitleTracks(tracks.subtitle);
@@ -68,7 +76,7 @@ class AudioSubtitleDialog extends ConsumerWidget {
 
     final screen = MediaQuery.sizeOf(context);
     final modalW = (screen.width - 40).clamp(320.0, 680.0);
-    final modalH = (screen.height - 40).clamp(320.0, 580.0);
+    final modalH = (screen.height - 40).clamp(320.0, 640.0);
 
     Future<void> handlePreset(VodAudioSubtitlePreset preset) async {
       if (onSelectPresetOverride != null) {
@@ -92,6 +100,14 @@ class AudioSubtitleDialog extends ConsumerWidget {
         onSelectSubtitleOverride!(track);
       } else {
         await ctrl?.setSubtitleTrack(track);
+      }
+    }
+
+    Future<void> handleSubtitleSettings(SubtitleSettings next) async {
+      if (onChangeSubtitleSettingsOverride != null) {
+        onChangeSubtitleSettingsOverride!(next);
+      } else {
+        await ctrl?.updateSubtitleSettings(next);
       }
     }
 
@@ -325,6 +341,41 @@ class AudioSubtitleDialog extends ConsumerWidget {
                             ),
                           ],
                         ),
+
+                        const SizedBox(height: 18),
+                        const Divider(height: 1, color: AppColors.hairline),
+                        const SizedBox(height: 14),
+
+                        // Device-local Subtitle Size & Position controls (live)
+                        const Text(
+                          'SUBTÍTULOS (ESTE DISPOSITIVO)',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.1,
+                            color: AppColors.inkMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _SubtitleOptionRow<SubtitleSize>(
+                          label: 'Tamaño',
+                          options: SubtitleSize.values,
+                          selected: subtitleSettings.size,
+                          labelOf: (v) => v.label,
+                          onSelect: (size) => handleSubtitleSettings(
+                            subtitleSettings.copyWith(size: size),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        _SubtitleOptionRow<SubtitlePosition>(
+                          label: 'Posición',
+                          options: SubtitlePosition.values,
+                          selected: subtitleSettings.position,
+                          labelOf: (v) => v.label,
+                          onSelect: (position) => handleSubtitleSettings(
+                            subtitleSettings.copyWith(position: position),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -478,6 +529,110 @@ class _ManualTrackTile extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubtitleOptionRow<T> extends StatelessWidget {
+  final String label;
+  final List<T> options;
+  final T selected;
+  final String Function(T) labelOf;
+  final ValueChanged<T> onSelect;
+
+  const _SubtitleOptionRow({
+    required this.label,
+    required this.options,
+    required this.selected,
+    required this.labelOf,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        SizedBox(
+          width: 70,
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: AppColors.inkSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: FocusTraversalGroup(
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final option in options)
+                  _SubtitleChip(
+                    label: labelOf(option),
+                    selected: option == selected,
+                    onTap: () => onSelect(option),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SubtitleChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _SubtitleChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: const Duration(milliseconds: 100),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (selected
+                  ? AppColors.signalAmber.withValues(alpha: 0.16)
+                  : (highlighted
+                      ? AppColors.ink.withValues(alpha: 0.05)
+                      : AppColors.canvas.withValues(alpha: 0.55))),
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(
+            color: focused
+                ? AppColors.focusRing
+                : (selected
+                    ? AppColors.signalAmber.withValues(alpha: 0.65)
+                    : AppColors.hairline),
+            width: focused ? 1.8 : 1.0,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: (selected || focused) ? FontWeight.w700 : FontWeight.w500,
+            color: selected
+                ? AppColors.signalAmber
+                : (focused ? AppColors.ink : AppColors.inkSecondary),
           ),
         ),
       ),

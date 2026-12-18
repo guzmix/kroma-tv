@@ -12,6 +12,7 @@ import '../data/models/channel.dart';
 import '../data/models/epg_program.dart';
 import '../data/models/playlist_source.dart';
 import '../data/models/stream_metrics.dart';
+import '../data/models/subtitle_settings.dart';
 import '../data/models/video_quality_profile.dart';
 import '../data/models/vod_audio_subtitle_pref.dart';
 import '../data/models/vod_item.dart';
@@ -93,6 +94,7 @@ class KromaAppState {
   final Duration playbackDuration;
   final Tracks availableTracks;
   final Track activeTrack;
+  final SubtitleSettings subtitleSettings;
 
   // Shared player & UI state
   final VideoQualityProfile activeQualityProfile;
@@ -165,6 +167,7 @@ class KromaAppState {
     this.playbackDuration = Duration.zero,
     this.availableTracks = const Tracks(),
     this.activeTrack = const Track(),
+    this.subtitleSettings = const SubtitleSettings(),
     this.activeQualityProfile = const VideoQualityProfile(
       preset: VideoQualityPreset.auto,
     ),
@@ -280,6 +283,7 @@ class KromaAppState {
     Duration? playbackDuration,
     Tracks? availableTracks,
     Track? activeTrack,
+    SubtitleSettings? subtitleSettings,
     VideoQualityProfile? activeQualityProfile,
     StreamMetrics? streamMetrics,
     bool? isGuideOpen,
@@ -387,6 +391,7 @@ class KromaAppState {
       playbackDuration: playbackDuration ?? this.playbackDuration,
       availableTracks: availableTracks ?? this.availableTracks,
       activeTrack: activeTrack ?? this.activeTrack,
+      subtitleSettings: subtitleSettings ?? this.subtitleSettings,
       activeQualityProfile: activeQualityProfile ?? this.activeQualityProfile,
       streamMetrics: streamMetrics ?? this.streamMetrics,
       isGuideOpen: isGuideOpen ?? this.isGuideOpen,
@@ -559,6 +564,8 @@ class KromaController extends Notifier<KromaAppState> {
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
     await _qualityEngine.configurePlayerBaseline(player);
+    final savedSubtitleSettings = await _repo.getSubtitleSettings();
+    state = state.copyWith(subtitleSettings: savedSubtitleSettings);
     final prefs = await SharedPreferences.getInstance();
     final savedPlId = prefs.getInt('kroma_active_playlist_id');
     await reloadLibrary(preferredPlaylistId: savedPlId);
@@ -2006,6 +2013,15 @@ class KromaController extends Notifier<KromaAppState> {
     await _repo.saveSeriesAudioPref(pref);
     state = state.copyWith(activeSeriesAudioPref: pref);
     _scheduleCloudSync();
+  }
+
+  /// Updates device-local subtitle size & position for `SubtitleView`,
+  /// persists it in `AppDatabase.settings` (never cloud-synced), and lets
+  /// `Video` / `SubtitleView` reflect it live.
+  Future<void> updateSubtitleSettings(SubtitleSettings settings) async {
+    if (state.subtitleSettings == settings) return;
+    state = state.copyWith(subtitleSettings: settings);
+    await _repo.saveSubtitleSettings(settings);
   }
 
   Future<void> _persistActiveVodResume({bool markCompleted = false}) async {

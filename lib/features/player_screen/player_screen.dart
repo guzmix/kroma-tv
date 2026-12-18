@@ -59,6 +59,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _liveGuideNode = FocusNode(debugLabel: 'LiveGuideSurface');
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
   final VodCatalogFocusHandle _vodFocusHandle = VodCatalogFocusHandle();
+  final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
   final FocusNode _videoSurfaceNode = FocusNode(debugLabel: 'VideoSurface');
   final FocusNode _osdBarNode = FocusNode(debugLabel: 'OsdControlsBar');
   final FocusNode _osdTitleNode = FocusNode(debugLabel: 'OsdTitle');
@@ -1094,6 +1095,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final state = ref.watch(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
     ref.listen(kromaControllerProvider, (previous, next) {
+      if (previous?.subtitleSettings.padding != next.subtitleSettings.padding) {
+        _videoKey.currentState
+            ?.setSubtitleViewPadding(next.subtitleSettings.padding);
+      }
       final enteredVideoMode = next.hasActivePlayback &&
           !next.isGuideOpen &&
           (previous == null ||
@@ -1284,9 +1289,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       color: Colors.black,
                       child: state.hasActivePlayback
                           ? Video(
+                              key: _videoKey,
                               controller: ctrl.videoController,
                               controls: NoVideoControls,
                               fill: Colors.black,
+                              subtitleViewConfiguration: state.subtitleSettings
+                                  .toSubtitleViewConfiguration(),
                             )
                           : const SizedBox.shrink(),
                     ),

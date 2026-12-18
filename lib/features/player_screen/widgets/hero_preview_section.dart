@@ -7,6 +7,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/channel_name_normalizer.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
+import '../../../data/models/subtitle_settings.dart';
 import '../../../player/iptv_player_controller.dart';
 import 'volume_scroll_listener.dart';
 
@@ -28,12 +29,21 @@ class HeroPreviewSection extends ConsumerStatefulWidget {
 }
 
 class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
+  final GlobalKey<VideoState> _miniVideoKey = GlobalKey<VideoState>();
   bool _hoveringPlayer = false;
 
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    ref.listen<SubtitleSettings>(
+      kromaControllerProvider.select((s) => s.subtitleSettings),
+      (previous, next) {
+        if (previous?.padding != next.padding) {
+          _miniVideoKey.currentState?.setSubtitleViewPadding(next.padding);
+        }
+      },
+    );
 
     final channel = state.highlightedChannel ?? state.playingChannel;
     final program = state.selectedProgram;
@@ -110,10 +120,14 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                     fit: StackFit.expand,
                                     children: [
                                       Video(
+                                        key: _miniVideoKey,
                                         controller: ctrl.videoController,
                                         controls: NoVideoControls,
                                         fill: Colors.black,
                                         fit: BoxFit.cover,
+                                        subtitleViewConfiguration: state
+                                            .subtitleSettings
+                                            .toSubtitleViewConfiguration(),
                                       ),
                                       if (state.isBuffering)
                                         const Center(

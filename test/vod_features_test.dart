@@ -10,6 +10,7 @@ import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/cloud_sync_payload.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
+import 'package:kroma_tv/data/models/subtitle_settings.dart';
 import 'package:kroma_tv/data/models/vod_audio_subtitle_pref.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
@@ -22,6 +23,7 @@ import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 
 VodItem _makeEpisode({
   int? id,
@@ -1131,6 +1133,202 @@ void main() {
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
         );
         expect(settingsTable, hasLength(1));
+      },
+    );
+  });
+
+  group('4. SubtitleSettings (native Flutter SubtitleView), local persistence & AudioSubtitleDialog controls', () {
+    test(
+      'SubtitleSettings defaults match media_kit_video SubtitleViewConfiguration style 1:1 with slightly raised bottom padding',
+      () {
+        const mediaKitDefault = SubtitleViewConfiguration();
+        const settings = SubtitleSettings();
+        final config = settings.toSubtitleViewConfiguration();
+
+        expect(settings.size, SubtitleSize.normal);
+        expect(settings.position, SubtitlePosition.standard);
+
+        // Exact 1:1 visual styling match with media_kit_video default
+        expect(config.visible, mediaKitDefault.visible);
+        expect(config.textAlign, mediaKitDefault.textAlign);
+        expect(config.textScaler, isNull);
+        expect(config.style.fontSize, mediaKitDefault.style.fontSize);
+        expect(config.style.height, mediaKitDefault.style.height);
+        expect(config.style.letterSpacing, mediaKitDefault.style.letterSpacing);
+        expect(config.style.wordSpacing, mediaKitDefault.style.wordSpacing);
+        expect(config.style.color, mediaKitDefault.style.color);
+        expect(config.style.fontWeight, mediaKitDefault.style.fontWeight);
+        expect(
+          config.style.backgroundColor,
+          mediaKitDefault.style.backgroundColor,
+        );
+        expect(config.padding.left, mediaKitDefault.padding.left);
+        expect(config.padding.top, mediaKitDefault.padding.top);
+        expect(config.padding.right, mediaKitDefault.padding.right);
+
+        // Raised slightly above the original 24.0 bottom padding
+        expect(config.padding.bottom, greaterThan(mediaKitDefault.padding.bottom));
+        expect(config.padding.bottom, SubtitlePosition.standard.bottomPadding);
+
+        // Low position reproduces media_kit_video's original padding 1:1
+        const lowSettings = SubtitleSettings(position: SubtitlePosition.low);
+        expect(
+          lowSettings.toSubtitleViewConfiguration().padding,
+          mediaKitDefault.padding,
+        );
+
+        // Strictly monotonic size and position steps
+        final sizes = SubtitleSize.values.map((s) => s.fontSize).toList();
+        for (var i = 1; i < sizes.length; i++) {
+          expect(sizes[i], greaterThan(sizes[i - 1]));
+        }
+        final positions =
+            SubtitlePosition.values.map((p) => p.bottomPadding).toList();
+        for (var i = 1; i < positions.length; i++) {
+          expect(positions[i], greaterThan(positions[i - 1]));
+        }
+
+        // JSON serialization & safe fallback
+        const custom = SubtitleSettings(
+          size: SubtitleSize.xlarge,
+          position: SubtitlePosition.high,
+        );
+        expect(
+          SubtitleSettings.fromJsonString(custom.toJsonString()),
+          custom,
+        );
+        expect(
+          SubtitleSettings.fromJsonString('invalid-json'),
+          const SubtitleSettings(),
+        );
+        expect(
+          SubtitleSettings.fromJsonString(null),
+          const SubtitleSettings(),
+        );
+      },
+    );
+
+    test(
+      'AppDatabase persists SubtitleSettings locally in settings table without touching CloudSyncPayload',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(() => db.closeForTesting());
+
+        expect(await db.getSubtitleSettings(), const SubtitleSettings());
+
+        const custom = SubtitleSettings(
+          size: SubtitleSize.large,
+          position: SubtitlePosition.veryHigh,
+        );
+        await db.saveSubtitleSettings(custom);
+        expect(await db.getSubtitleSettings(), custom);
+
+        // Must never leak into CloudSyncPayload or be overwritten by cloud sync
+        final payload = await db.exportCloudSyncPayload();
+        final encoded = jsonEncode(payload.toSupabaseRow('uid-1'));
+        expect(encoded.contains('subtitle_settings'), isFalse);
+        expect(encoded.contains('very_high'), isFalse);
+
+        await db.applyCloudSyncPayload(const CloudSyncPayload());
+        expect(await db.getSubtitleSettings(), custom);
+      },
+    );
+
+    testWidgets(
+      'AudioSubtitleDialog updates SubtitleSettings live via tap and TV keyboard without closing dialog',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final tracks = Tracks(
+          audio: [
+            AudioTrack('1', 'Castellano', 'es'),
+            AudioTrack('2', 'English', 'en'),
+          ],
+          subtitle: [
+            SubtitleTrack('10', 'Español', 'es'),
+            SubtitleTrack('11', 'English', 'en'),
+          ],
+        );
+
+        var currentSettings = const SubtitleSettings();
+        final updates = <SubtitleSettings>[];
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: StatefulBuilder(
+                  builder: (context, setState) => AudioSubtitleDialog(
+                    tracksOverride: tracks,
+                    activeTrackOverride: Track(
+                      audio: tracks.audio[0],
+                      subtitle: SubtitleTrack.no(),
+                    ),
+                    seriesNameOverride: 'Andor',
+                    subtitleSettingsOverride: currentSettings,
+                    onChangeSubtitleSettingsOverride: (next) {
+                      updates.add(next);
+                      setState(() => currentSettings = next);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('SUBTÍTULOS (ESTE DISPOSITIVO)'), findsOneWidget);
+        expect(find.text('Tamaño'), findsOneWidget);
+        expect(find.text('Posición'), findsOneWidget);
+
+        // Tap size "Grande" -> applies live and keeps dialog open
+        await tester.ensureVisible(find.text('Grande'));
+        await tester.tap(find.text('Grande'));
+        await tester.pumpAndSettle();
+
+        expect(updates.last.size, SubtitleSize.large);
+        expect(updates.last.position, SubtitlePosition.standard);
+        expect(find.byType(AudioSubtitleDialog), findsOneWidget);
+
+        // Tap position "Alta" -> updates position live while keeping size
+        await tester.ensureVisible(find.text('Alta'));
+        await tester.tap(find.text('Alta'));
+        await tester.pumpAndSettle();
+
+        expect(
+          currentSettings,
+          const SubtitleSettings(
+            size: SubtitleSize.large,
+            position: SubtitlePosition.high,
+          ),
+        );
+        expect(find.byType(AudioSubtitleDialog), findsOneWidget);
+
+        // Activate "Muy alta" via TV keyboard (Enter)
+        final veryHighFocus = find.ancestor(
+          of: find.text('Muy alta'),
+          matching: find.byType(Focus),
+        );
+        Focus.of(tester.element(find.text('Muy alta'))).requestFocus();
+        await tester.pump();
+        expect(veryHighFocus, findsWidgets);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+
+        expect(
+          currentSettings,
+          const SubtitleSettings(
+            size: SubtitleSize.large,
+            position: SubtitlePosition.veryHigh,
+          ),
+        );
+        expect(find.byType(AudioSubtitleDialog), findsOneWidget);
       },
     );
   });
