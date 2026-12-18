@@ -308,6 +308,7 @@ class CloudSyncPayload {
   final List<CloudVodRef> favoriteVods;
   final List<CloudVodProgress> vodProgress;
   final List<CloudSeriesAudioPref> seriesAudioPrefs;
+  final String syncEpoch;
   final DateTime? updatedAtUtc;
 
   const CloudSyncPayload({
@@ -318,8 +319,33 @@ class CloudSyncPayload {
     this.favoriteVods = const [],
     this.vodProgress = const [],
     this.seriesAudioPrefs = const [],
+    this.syncEpoch = '',
     this.updatedAtUtc,
   });
+
+  CloudSyncPayload copyWith({
+    List<CloudPlaylistEntry>? playlists,
+    List<CloudChannelRef>? favoriteChannels,
+    List<String>? hiddenGroups,
+    List<CloudChannelRef>? recentChannels,
+    List<CloudVodRef>? favoriteVods,
+    List<CloudVodProgress>? vodProgress,
+    List<CloudSeriesAudioPref>? seriesAudioPrefs,
+    String? syncEpoch,
+    DateTime? updatedAtUtc,
+  }) {
+    return CloudSyncPayload(
+      playlists: playlists ?? this.playlists,
+      favoriteChannels: favoriteChannels ?? this.favoriteChannels,
+      hiddenGroups: hiddenGroups ?? this.hiddenGroups,
+      recentChannels: recentChannels ?? this.recentChannels,
+      favoriteVods: favoriteVods ?? this.favoriteVods,
+      vodProgress: vodProgress ?? this.vodProgress,
+      seriesAudioPrefs: seriesAudioPrefs ?? this.seriesAudioPrefs,
+      syncEpoch: syncEpoch ?? this.syncEpoch,
+      updatedAtUtc: updatedAtUtc ?? this.updatedAtUtc,
+    );
+  }
 
   bool get isEmpty =>
       playlists.isEmpty &&
@@ -431,8 +457,9 @@ class CloudSyncPayload {
       hiddenGroups: hiddenSet.toList()..sort(),
       recentChannels: mergedRecents.take(40).toList(),
       favoriteVods: favVodMap.values.toList(),
-      vodProgress: mergedProgress.take(200).toList(),
-      seriesAudioPrefs: mergedAudioPrefs.take(200).toList(),
+      vodProgress: mergedProgress.take(2000).toList(),
+      seriesAudioPrefs: mergedAudioPrefs.take(500).toList(),
+      syncEpoch: remote.syncEpoch.isNotEmpty ? remote.syncEpoch : syncEpoch,
       updatedAtUtc: DateTime.now().toUtc(),
     );
   }
@@ -452,6 +479,7 @@ class CloudSyncPayload {
           ...vodProgress.map((e) => e.toJson()),
           ...seriesAudioPrefs.map((e) => e.toJson()),
         ],
+        'sync_epoch': syncEpoch,
         'updated_at': (updatedAtUtc ?? DateTime.now().toUtc()).toIso8601String(),
       };
 
@@ -515,6 +543,7 @@ class CloudSyncPayload {
       favoriteVods: parseList(row['favorite_vods'], CloudVodRef.fromJson),
       vodProgress: parsedProgress,
       seriesAudioPrefs: audioPrefByKey.values.toList(),
+      syncEpoch: (row['sync_epoch'] as String?) ?? '',
       updatedAtUtc: updatedRaw != null ? DateTime.tryParse(updatedRaw) : null,
     );
   }

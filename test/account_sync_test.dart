@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kroma_tv/core/config/supabase_config.dart';
+import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/cloud_sync_payload.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
 import 'package:kroma_tv/data/services/account_sync_service.dart';
@@ -322,6 +323,7 @@ void main() {
 
       const payload = CloudSyncPayload(
         hiddenGroups: ['Oculto'],
+        syncEpoch: 'ep_1700000000000',
         playlists: [
           CloudPlaylistEntry(
             name: 'Principal',
@@ -336,6 +338,101 @@ void main() {
       expect(fetched, isNotNull);
       expect(fetched!.playlists.single.name, 'Principal');
       expect(fetched.hiddenGroups, ['Oculto']);
+      expect(fetched.syncEpoch, 'ep_1700000000000');
+    });
+  });
+
+  group('AppDatabase.applyCloudSyncPayload(replaceLocal: true)', () {
+    test('wipes stale local favorites/progress/watched and mirrors cloud state', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+
+      final rawDb = await db.database;
+      final plId = await rawDb.insert('playlists', {
+        'name': 'Lista',
+        'type': 'm3uUrl',
+        'url_or_path': 'https://iptv.test/main.m3u',
+        'user_agent': 'VLC/3.0',
+      });
+
+      // Local stale watched episode + favorite that should be wiped
+      await rawDb.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': 'Old Show S01E01',
+        'clean_title': 'Old Show',
+        'normalized_title': 'oldshow',
+        'group_name': 'Series',
+        'stream_url': 'https://vod/old_s1e1.mkv',
+        'series_name': 'Old Show',
+        'season_number': 1,
+        'episode_number': 1,
+        'is_favorite': 1,
+        'resume_position_sec': 300,
+        'duration_sec': 2400,
+        'last_watched_ms': 999999999,
+        'is_watched': 1,
+      });
+
+      // Target episode that cloud marks as watched
+      await rawDb.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': 'El Mentalista S06E04',
+        'clean_title': 'El Mentalista',
+        'normalized_title': 'elmentalista',
+        'group_name': 'Series',
+        'stream_url': 'https://vod/mentalista_s6e4.mkv',
+        'series_name': 'El Mentalista',
+        'season_number': 6,
+        'episode_number': 4,
+        'is_favorite': 0,
+        'resume_position_sec': 0,
+        'duration_sec': 2500,
+        'last_watched_ms': null,
+        'is_watched': 0,
+      });
+
+      await rawDb.insert('hidden_groups', {'group_name': 'OldHidden'});
+
+      const cloudPayload = CloudSyncPayload(
+        syncEpoch: 'ep_master_1',
+        hiddenGroups: ['CloudHidden'],
+        favoriteVods: [
+          CloudVodRef(
+            contentType: 'series',
+            streamUrl: 'https://vod/mentalista_s6e4.mkv',
+            normalizedTitle: 'elmentalista',
+            seriesName: 'El Mentalista',
+            seasonNumber: 6,
+            episodeNumber: 4,
+          ),
+        ],
+        vodProgress: [
+          CloudVodProgress(
+            contentType: 'series',
+            streamUrl: 'https://vod/mentalista_s6e4.mkv',
+            normalizedTitle: 'elmentalista',
+            seriesName: 'El Mentalista',
+            seasonNumber: 6,
+            episodeNumber: 4,
+            resumePositionSec: 0,
+            durationSec: 2500,
+            lastWatchedMs: 5000,
+            isWatched: true,
+          ),
+        ],
+      );
+
+      await db.applyCloudSyncPayload(cloudPayload, replaceLocal: true);
+
+      final exported = await db.exportCloudSyncPayload();
+      expect(exported.hiddenGroups, ['CloudHidden']);
+      expect(exported.favoriteVods.length, 1);
+      expect(exported.favoriteVods.single.streamUrl, 'https://vod/mentalista_s6e4.mkv');
+      expect(exported.vodProgress.length, 1);
+      expect(exported.vodProgress.single.streamUrl, 'https://vod/mentalista_s6e4.mkv');
+      expect(exported.vodProgress.single.isWatched, isTrue);
     });
   });
 }

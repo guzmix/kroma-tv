@@ -26,8 +26,12 @@ create table if not exists public.user_account_state (
   recent_channels jsonb not null default '[]'::jsonb,
   favorite_vods jsonb not null default '[]'::jsonb,
   vod_progress jsonb not null default '[]'::jsonb,
+  sync_epoch text not null default '',
   updated_at timestamptz not null default now()
 );
+
+alter table public.user_account_state
+  add column if not exists sync_epoch text not null default '';
 
 alter table public.user_account_state enable row level security;
 

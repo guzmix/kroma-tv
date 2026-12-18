@@ -9,6 +9,7 @@ import '../../core/config/supabase_config.dart';
 import '../../player/iptv_player_controller.dart';
 import '../db/app_database.dart';
 import '../models/cloud_sync_payload.dart';
+import '../models/playlist_source.dart';
 import '../repositories/iptv_repository.dart';
 
 class AccountSession {
@@ -64,11 +65,15 @@ class CloudSyncResult {
   final int importedPlaylists;
   final int totalCloudPlaylists;
   final DateTime syncedAt;
+  final bool appliedRemote;
+  final bool replacedLocalFromCloud;
 
   const CloudSyncResult({
     required this.importedPlaylists,
     required this.totalCloudPlaylists,
     required this.syncedAt,
+    this.appliedRemote = false,
+    this.replacedLocalFromCloud = false,
   });
 }
 
@@ -364,10 +369,14 @@ final accountSyncProvider =
 class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
   static const _prefSessionKey = 'kroma_account_session_v1';
   static const _prefLastSyncKey = 'kroma_account_last_sync_ms';
+  static const _prefSyncEpochKey = 'kroma_account_sync_epoch_v1';
 
   final SupabaseAccountClient _client = SupabaseAccountClient();
   Timer? _pushDebounce;
   bool _syncInFlight = false;
+
+  String _generateSyncEpoch() =>
+      'ep_${DateTime.now().toUtc().millisecondsSinceEpoch}';
 
   @override
   AccountSyncSnapshot build() {
@@ -410,11 +419,12 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
   Future<void> _silentStartupSync() async {
     try {
-      final result = await syncNow();
-      if (result.importedPlaylists > 0) {
-        await ref
-            .read(kromaControllerProvider.notifier)
-            .reloadLibrary(autoSelectFirstGroup: true);
+      final result = await syncNow(allowSeedEmptyCloud: false);
+      if (result.importedPlaylists > 0 || result.appliedRemote) {
+        await ref.read(kromaControllerProvider.notifier).reloadLibrary(
+              autoSelectFirstGroup:
+                  result.importedPlaylists > 0 || result.replacedLocalFromCloud,
+            );
       }
     } catch (_) {
       // Silent on startup (e.g. offline); user can manually sync in Account dialog.
@@ -487,7 +497,11 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       await _persistSession(session);
       state = state.copyWith(session: session, isBusy: false);
 
-      final result = await syncNow(onProgress: onProgress);
+      final result = await syncNow(
+        onProgress: onProgress,
+        isInitialLogin: true,
+        allowSeedEmptyCloud: true,
+      );
       await ref
           .read(kromaControllerProvider.notifier)
           .reloadLibrary(autoSelectFirstGroup: true);
@@ -504,13 +518,21 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     }
   }
 
-  /// Full bidirectional sync:
-  /// 1. Pull remote state from Supabase.
-  /// 2. Import any missing cloud playlists locally (auto-configures new device).
-  /// 3. Merge & apply favorites, hidden groups, recents, and VOD resume progress.
-  /// 4. Push merged state back to Supabase.
+  /// Synchronizes local state with Supabase.
+  ///
+  /// Authority rules:
+  /// - If the cloud is empty and [allowSeedEmptyCloud] is true (first login or
+  ///   explicit manual sync after a cloud reset), this device uploads its local
+  ///   state as the new authoritative epoch.
+  /// - If the cloud already has data AND ([isInitialLogin] is true OR the
+  ///   cloud's `syncEpoch` differs from this device's last known epoch), this
+  ///   device discards its local state and adopts the cloud state verbatim.
+  /// - Otherwise (same epoch on an already-synced device), merges changes
+  ///   bidirectionally and pushes the merged state back to Supabase.
   Future<CloudSyncResult> syncNow({
     void Function(String status)? onProgress,
+    bool isInitialLogin = false,
+    bool allowSeedEmptyCloud = true,
   }) async {
     if (_syncInFlight) {
       return CloudSyncResult(
@@ -535,18 +557,89 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       final session = await _ensureFreshSession();
       final db = AppDatabase.instance;
       final repo = IptvRepository(db: db);
+      final prefs = await SharedPreferences.getInstance();
+      final localEpoch = prefs.getString(_prefSyncEpochKey) ?? '';
 
       final remote = await _client.fetchState(state.config, session);
       final localBefore = await db.exportCloudSyncPayload();
-      final merged = remote != null
-          ? localBefore.mergeWith(remote)
-          : localBefore;
 
-      // 1. Auto-import any cloud playlists not yet present on this device
-      final localKeys = localBefore.playlists.map((p) => p.naturalKey).toSet();
+      // Case 1: Cloud is empty (first login or post-reset).
+      if (remote == null || remote.isEmpty) {
+        if (!allowSeedEmptyCloud && localEpoch.isEmpty) {
+          state = state.copyWith(
+            isSyncing: false,
+            clearSyncProgress: true,
+            clearError: true,
+          );
+          return CloudSyncResult(
+            importedPlaylists: 0,
+            totalCloudPlaylists: 0,
+            syncedAt: state.lastSyncAt ?? DateTime.now(),
+          );
+        }
+
+        final newEpoch =
+            localEpoch.isNotEmpty ? localEpoch : _generateSyncEpoch();
+        final seeded = localBefore.copyWith(
+          syncEpoch: newEpoch,
+          updatedAtUtc: DateTime.now().toUtc(),
+        );
+        state = state.copyWith(syncProgress: 'Subiendo datos de este dispositivo...');
+        onProgress?.call('Subiendo datos de este dispositivo...');
+        await _client.upsertState(state.config, session, seeded);
+
+        final now = DateTime.now();
+        await prefs.setString(_prefSyncEpochKey, newEpoch);
+        await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
+
+        state = state.copyWith(
+          isSyncing: false,
+          clearSyncProgress: true,
+          lastSyncAt: now,
+          clearError: true,
+        );
+        return CloudSyncResult(
+          importedPlaylists: 0,
+          totalCloudPlaylists: seeded.playlists.length,
+          syncedAt: now,
+          appliedRemote: false,
+        );
+      }
+
+      // Case 2: Cloud has data. Decide between cloud-authoritative replace vs
+      // same-epoch bidirectional merge.
+      final epochChanged =
+          remote.syncEpoch.isNotEmpty && remote.syncEpoch != localEpoch;
+      final shouldReplaceLocal = isInitialLogin || epochChanged;
+
+      final targetPayload = shouldReplaceLocal
+          ? remote
+          : localBefore.mergeWith(remote);
+
+      // 1. Sync playlists: on replaceLocal, remove stale local non-file
+      // playlists not present in the cloud snapshot, then import missing ones.
+      if (shouldReplaceLocal && remote.playlists.isNotEmpty) {
+        final remoteKeys = remote.playlists.map((p) => p.naturalKey).toSet();
+        final existingPlaylists = await db.getPlaylists();
+        for (final pl in existingPlaylists) {
+          if (pl.type == PlaylistType.m3uFile || pl.id == null) continue;
+          final key = CloudPlaylistEntry.fromSource(pl).naturalKey;
+          if (!remoteKeys.contains(key)) {
+            await db.deletePlaylist(pl.id!);
+          }
+        }
+      }
+
+      final currentLocalPlaylists = shouldReplaceLocal
+          ? (await db.getPlaylists())
+              .where((p) => p.type != PlaylistType.m3uFile)
+              .map((p) => CloudPlaylistEntry.fromSource(p).naturalKey)
+              .toSet()
+          : localBefore.playlists.map((p) => p.naturalKey).toSet();
+
       int importedCount = 0;
-      for (final entry in merged.playlists) {
-        if (localKeys.contains(entry.naturalKey)) continue;
+      for (final entry in targetPayload.playlists) {
+        if (currentLocalPlaylists.contains(entry.naturalKey)) continue;
         final label = 'Descargando lista "${entry.name}"...';
         state = state.copyWith(syncProgress: label);
         onProgress?.call(label);
@@ -565,20 +658,35 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
         }
       }
 
-      // 2. Apply merged favorites, hidden groups, recents & VOD progress locally
-      if (remote != null && !remote.isEmpty) {
-        state = state.copyWith(syncProgress: 'Aplicando favoritos e historial...');
-        onProgress?.call('Aplicando favoritos e historial...');
-        await db.applyCloudSyncPayload(merged);
+      // 2. Apply cloud preferences/progress locally
+      state = state.copyWith(syncProgress: 'Aplicando favoritos e historial...');
+      onProgress?.call('Aplicando favoritos e historial...');
+      await db.applyCloudSyncPayload(
+        targetPayload,
+        replaceLocal: shouldReplaceLocal,
+      );
+
+      // 3. Push merged state back only when doing same-epoch bidirectional sync.
+      // When replacing local from cloud, the cloud is already authoritative.
+      final effectiveEpoch = remote.syncEpoch.isNotEmpty
+          ? remote.syncEpoch
+          : (localEpoch.isNotEmpty ? localEpoch : _generateSyncEpoch());
+
+      if (!shouldReplaceLocal) {
+        state = state.copyWith(syncProgress: 'Guardando copia en la nube...');
+        onProgress?.call('Guardando copia en la nube...');
+        await _client.upsertState(
+          state.config,
+          session,
+          targetPayload.copyWith(
+            syncEpoch: effectiveEpoch,
+            updatedAtUtc: DateTime.now().toUtc(),
+          ),
+        );
       }
 
-      // 3. Push authoritative merged state back to Supabase
-      state = state.copyWith(syncProgress: 'Guardando copia en la nube...');
-      onProgress?.call('Guardando copia en la nube...');
-      await _client.upsertState(state.config, session, merged);
-
       final now = DateTime.now();
-      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefSyncEpochKey, effectiveEpoch);
       await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
 
       state = state.copyWith(
@@ -589,8 +697,10 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       );
       return CloudSyncResult(
         importedPlaylists: importedCount,
-        totalCloudPlaylists: merged.playlists.length,
+        totalCloudPlaylists: targetPayload.playlists.length,
         syncedAt: now,
+        appliedRemote: true,
+        replacedLocalFromCloud: shouldReplaceLocal,
       );
     } catch (e) {
       final msg = e.toString().replaceFirst('Exception: ', '');
@@ -618,18 +728,61 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
   Future<void> _pushLocalStateQuietly() async {
     if (_syncInFlight || !state.isConfigured || state.session == null) return;
     _syncInFlight = true;
+    var needsCloudReplace = false;
     try {
       final session = await _ensureFreshSession();
-      final payload = await AppDatabase.instance.exportCloudSyncPayload();
-      await _client.upsertState(state.config, session, payload);
-      final now = DateTime.now();
       final prefs = await SharedPreferences.getInstance();
+      final localEpoch = prefs.getString(_prefSyncEpochKey) ?? '';
+      final remote = await _client.fetchState(state.config, session);
+
+      // Never overwrite an externally reset/empty cloud from a background push
+      // on an old device that has no matching epoch.
+      if (remote == null || remote.isEmpty) {
+        if (localEpoch.isEmpty) return;
+        final payload = (await AppDatabase.instance.exportCloudSyncPayload())
+            .copyWith(syncEpoch: localEpoch, updatedAtUtc: DateTime.now().toUtc());
+        await _client.upsertState(state.config, session, payload);
+      } else if (remote.syncEpoch.isNotEmpty && remote.syncEpoch != localEpoch) {
+        // Another master device reset the cloud — adopt it instead of clobbering.
+        needsCloudReplace = true;
+        return;
+      } else {
+        final effectiveEpoch =
+            remote.syncEpoch.isNotEmpty ? remote.syncEpoch : localEpoch;
+        final local = await AppDatabase.instance.exportCloudSyncPayload();
+        final lastSyncUtc = state.lastSyncAt?.toUtc();
+        final remoteIsNewer = remote.updatedAtUtc != null &&
+            (lastSyncUtc == null ||
+                remote.updatedAtUtc!
+                    .isAfter(lastSyncUtc.add(const Duration(seconds: 2))));
+
+        final toPush = remoteIsNewer
+            ? local.mergeWith(remote).copyWith(syncEpoch: effectiveEpoch)
+            : local.copyWith(
+                syncEpoch: effectiveEpoch,
+                updatedAtUtc: DateTime.now().toUtc(),
+              );
+
+        if (remoteIsNewer) {
+          await AppDatabase.instance.applyCloudSyncPayload(toPush);
+        }
+        await _client.upsertState(state.config, session, toPush);
+        if (effectiveEpoch.isNotEmpty) {
+          await prefs.setString(_prefSyncEpochKey, effectiveEpoch);
+        }
+      }
+
+      final now = DateTime.now();
       await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
       state = state.copyWith(lastSyncAt: now, clearError: true);
     } catch (_) {
       // Non-blocking: local SQLite remains source of truth until next online sync.
     } finally {
       _syncInFlight = false;
+    }
+
+    if (needsCloudReplace) {
+      unawaited(_silentStartupSync());
     }
   }
 
@@ -642,6 +795,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_prefSessionKey);
     await prefs.remove(_prefLastSyncKey);
+    await prefs.remove(_prefSyncEpochKey);
     state = state.copyWith(
       clearSession: true,
       clearLastSync: true,

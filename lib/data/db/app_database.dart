@@ -3083,7 +3083,7 @@ class AppDatabase {
         'episode_number',
       ],
       where: 'is_favorite = 1',
-      limit: 500,
+      limit: 2000,
     );
     final favoriteVods = favVodRows
         .map(
@@ -3114,7 +3114,7 @@ class AppDatabase {
       ],
       where: 'last_watched_ms IS NOT NULL AND (resume_position_sec > 0 OR is_watched = 1)',
       orderBy: 'last_watched_ms DESC',
-      limit: 200,
+      limit: 2000,
     );
     final vodProgress = vodProgRows
         .map(
@@ -3136,7 +3136,7 @@ class AppDatabase {
     final audioPrefRows = await db.query(
       'series_audio_prefs',
       orderBy: 'updated_at_ms DESC',
-      limit: 200,
+      limit: 500,
     );
     final seriesAudioPrefs = audioPrefRows
         .map(
@@ -3168,11 +3168,35 @@ class AppDatabase {
     );
   }
 
-  /// Applies merged cloud preferences (hidden groups, favorites, recents, VOD
-  /// resume progress) onto existing local channels & VOD rows.
-  Future<void> applyCloudSyncPayload(CloudSyncPayload payload) async {
+  /// Applies cloud preferences (hidden groups, favorites, recents, VOD
+  /// resume progress, watched flags, series audio prefs) onto existing local
+  /// channels & VOD rows.
+  ///
+  /// When [replaceLocal] is true, all local preferences/progress/watched flags
+  /// are wiped first so the device becomes an exact mirror of [payload].
+  Future<void> applyCloudSyncPayload(
+    CloudSyncPayload payload, {
+    bool replaceLocal = false,
+  }) async {
     final db = await database;
     await db.transaction((txn) async {
+      if (replaceLocal) {
+        await txn.delete('hidden_groups');
+        await txn.update(
+          'channels',
+          {'is_favorite': 0, 'last_watched_ms': null},
+        );
+        await txn.update(
+          'vod_items',
+          {
+            'is_favorite': 0,
+            'resume_position_sec': 0,
+            'last_watched_ms': null,
+            'is_watched': 0,
+          },
+        );
+        await txn.delete('series_audio_prefs');
+      }
       for (final group in payload.hiddenGroups) {
         if (group.trim().isEmpty) continue;
         await txn.insert(
