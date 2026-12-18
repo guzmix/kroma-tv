@@ -64,6 +64,10 @@ class AppDatabase {
           final temp = AppDatabase._(db);
           await temp._createBaseSchema(db);
         },
+        onOpen: (db) async {
+          final temp = AppDatabase._(db);
+          await temp._backfillXtreamSeriesIds(db);
+        },
       ),
     );
     return AppDatabase._(db);
@@ -101,6 +105,9 @@ class AppDatabase {
       },
       onCreate: (db, version) async {
         await _createBaseSchema(db);
+      },
+      onOpen: (db) async {
+        await _backfillXtreamSeriesIds(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -295,6 +302,27 @@ class AppDatabase {
         await batch.commit(noResult: true);
       }
     });
+  }
+
+  /// Backfills legacy Xtream series rows whose `xtream_series_id` is NULL/empty
+  /// by deriving it from the `xtream-series://<id>` placeholder stream URL.
+  Future<int> backfillXtreamSeriesIds() async {
+    final db = await database;
+    return _backfillXtreamSeriesIds(db);
+  }
+
+  Future<int> _backfillXtreamSeriesIds(Database db) async {
+    return db.rawUpdate(
+      '''
+      UPDATE vod_items
+      SET xtream_series_id = TRIM(SUBSTR(stream_url, ?))
+      WHERE content_type = 'series'
+        AND (xtream_series_id IS NULL OR TRIM(xtream_series_id) = '')
+        AND stream_url LIKE 'xtream-series://%'
+        AND LENGTH(TRIM(SUBSTR(stream_url, ?))) > 0
+      ''',
+      [xtreamSeriesUrlPrefix.length + 1, xtreamSeriesUrlPrefix.length + 1],
+    );
   }
 
   Future<void> _safeAddColumn(Database db, String table, String colDef) async {
@@ -1456,6 +1484,7 @@ class AppDatabase {
         MAX(director) AS dir_txt,
         MAX(imdb_id) AS imdb,
         MAX(xtream_series_id) AS xt_sid,
+        MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
         COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
         SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
         MAX(is_favorite) AS fav,
@@ -1474,6 +1503,9 @@ class AppDatabase {
   }
 
   SeriesSummary _seriesFromAggRow(Map<String, Object?> r) {
+    final rawXtSid = (r['xt_sid'] as String?)?.trim() ?? '';
+    final urlXtSid = (r['xt_sid_url'] as String?)?.trim() ?? '';
+    final xtSid = rawXtSid.isNotEmpty ? rawXtSid : urlXtSid;
     return SeriesSummary(
       playlistId: (r['pl_id'] as int?) ?? 0,
       seriesName: (r['s_name'] as String?) ?? 'Serie',
@@ -1496,7 +1528,7 @@ class AppDatabase {
       castNames: r['cast_txt'] as String?,
       director: r['dir_txt'] as String?,
       imdbId: r['imdb'] as String?,
-      xtreamSeriesId: r['xt_sid'] as String?,
+      xtreamSeriesId: xtSid.isEmpty ? null : xtSid,
       seasonCount: (r['seasons_cnt'] as int?) ?? 1,
       episodeCount: (r['real_ep_cnt'] as int?) ?? 0,
       isFavorite: ((r['fav'] as int?) ?? 0) == 1,
@@ -2163,6 +2195,7 @@ class AppDatabase {
         MAX(director) AS dir_txt,
         MAX(imdb_id) AS imdb,
         MAX(xtream_series_id) AS xt_sid,
+        MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
         COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
         SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
         MAX(is_favorite) AS fav,
@@ -2200,14 +2233,75 @@ class AppDatabase {
         ? "content_type = 'series' AND playlist_id = ? AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'"
         : "content_type = 'series' AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'";
     final args = playlistId != null ? [playlistId, seriesName] : [seriesName];
-    final rows = await db.query(
+    var rows = await db.query(
       'vod_items',
       where: where,
       whereArgs: args,
       orderBy:
           'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
     );
+    if (rows.isEmpty) {
+      final normalized = ChannelNameNormalizer.normalize(seriesName);
+      if (normalized.isNotEmpty) {
+        final normWhere = playlistId != null
+            ? "content_type = 'series' AND playlist_id = ? AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'"
+            : "content_type = 'series' AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'";
+        final normArgs = playlistId != null ? [playlistId, normalized] : [normalized];
+        rows = await db.query(
+          'vod_items',
+          where: normWhere,
+          whereArgs: normArgs,
+          orderBy:
+              'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
+        );
+      }
+    }
     return rows.map(VodItem.fromMap).toList();
+  }
+
+  /// Finds the playlist owning the Xtream series id for [seriesName].
+  /// Needed when aggregated summaries mix playlists or the caller only has an
+  /// episode/item without a [SeriesSummary].
+  Future<({int playlistId, String xtreamSeriesId})?>
+      findXtreamSeriesReference(
+    String seriesName, {
+    String? normalizedTitle,
+    int? preferredPlaylistId,
+  }) async {
+    final db = await database;
+    final cleanName = seriesName.trim();
+    final normalized = (normalizedTitle ?? '').trim().isNotEmpty
+        ? normalizedTitle!.trim()
+        : ChannelNameNormalizer.normalize(cleanName);
+    final rows = await db.query(
+      'vod_items',
+      columns: ['playlist_id', 'xtream_series_id', 'stream_url'],
+      where:
+          "content_type = 'series' AND ((xtream_series_id IS NOT NULL AND TRIM(xtream_series_id) != '') OR stream_url LIKE 'xtream-series://%') AND (COALESCE(series_name, clean_title) = ? OR (normalized_title = ? AND ? != ''))",
+      whereArgs: [cleanName, normalized, normalized],
+      orderBy: 'playlist_id ASC',
+    );
+    if (rows.isEmpty) return null;
+    Map<String, Object?>? chosen;
+    if (preferredPlaylistId != null) {
+      for (final row in rows) {
+        if ((row['playlist_id'] as int?) == preferredPlaylistId) {
+          chosen = row;
+          break;
+        }
+      }
+    }
+    chosen ??= rows.first;
+    final playlistId = chosen['playlist_id'] as int?;
+    var xtreamId = (chosen['xtream_series_id'] as String?)?.trim() ?? '';
+    if (xtreamId.isEmpty) {
+      xtreamId = deriveXtreamSeriesIdFromStreamUrl(
+            chosen['stream_url'] as String?,
+          ) ??
+          '';
+    }
+    if (playlistId == null || xtreamId.isEmpty) return null;
+    return (playlistId: playlistId, xtreamSeriesId: xtreamId);
   }
 
   Future<void> replaceSeriesEpisodes(
@@ -2952,6 +3046,7 @@ class AppDatabase {
         MAX(director) AS dir_txt,
         MAX(imdb_id) AS imdb,
         MAX(xtream_series_id) AS xt_sid,
+        MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
         COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
         SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
         MAX(is_favorite) AS fav,

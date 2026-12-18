@@ -21,6 +21,16 @@ extension VodSortModeLabel on VodSortMode {
   }
 }
 
+const String xtreamSeriesUrlPrefix = 'xtream-series://';
+
+/// Derives the Xtream series id stored in legacy placeholder stream URLs.
+String? deriveXtreamSeriesIdFromStreamUrl(String? streamUrl) {
+  final raw = (streamUrl ?? '').trim();
+  if (!raw.startsWith(xtreamSeriesUrlPrefix)) return null;
+  final id = raw.substring(xtreamSeriesUrlPrefix.length).trim();
+  return id.isEmpty ? null : id;
+}
+
 class VodItem {
   final int? id;
   final int playlistId;
@@ -270,6 +280,11 @@ class VodItem {
 
   factory VodItem.fromMap(Map<String, Object?> map) {
     final typeStr = (map['content_type'] as String?) ?? MediaContentType.movie.name;
+    final rawStreamUrl = (map['stream_url'] as String?) ?? '';
+    final storedXtreamId = (map['xtream_series_id'] as String?)?.trim() ?? '';
+    final resolvedXtreamId = storedXtreamId.isNotEmpty
+        ? storedXtreamId
+        : deriveXtreamSeriesIdFromStreamUrl(rawStreamUrl);
     return VodItem(
       id: map['id'] as int?,
       playlistId: (map['playlist_id'] as int?) ?? 0,
@@ -283,7 +298,7 @@ class VodItem {
       groupName: (map['group_name'] as String?) ?? 'VOD',
       platform: (map['platform'] as String?) ?? 'Otros',
       canonicalGenre: (map['canonical_genre'] as String?) ?? 'Otros',
-      streamUrl: (map['stream_url'] as String?) ?? '',
+      streamUrl: rawStreamUrl,
       posterUrl: map['poster_url'] as String?,
       backdropUrl: map['backdrop_url'] as String?,
       year: map['year'] as int?,
@@ -301,7 +316,7 @@ class VodItem {
       runtime: map['runtime'] as String?,
       imdbId: map['imdb_id'] as String?,
       xtreamVodId: map['xtream_vod_id'] as String?,
-      xtreamSeriesId: map['xtream_series_id'] as String?,
+      xtreamSeriesId: resolvedXtreamId,
       seriesName: map['series_name'] as String?,
       seasonNumber: map['season_number'] as int?,
       episodeNumber: map['episode_number'] as int?,
@@ -382,6 +397,9 @@ class SeriesSummary {
   List<String> get directorList => VodItem._splitPeople(director);
 
   SeriesSummary copyWith({
+    int? playlistId,
+    String? seriesName,
+    String? normalizedTitle,
     String? posterUrl,
     String? backdropUrl,
     int? year,
@@ -397,13 +415,14 @@ class SeriesSummary {
     String? castNames,
     String? director,
     String? imdbId,
+    String? xtreamSeriesId,
     bool? isFavorite,
     bool? metadataFetched,
   }) {
     return SeriesSummary(
-      playlistId: playlistId,
-      seriesName: seriesName,
-      normalizedTitle: normalizedTitle,
+      playlistId: playlistId ?? this.playlistId,
+      seriesName: seriesName ?? this.seriesName,
+      normalizedTitle: normalizedTitle ?? this.normalizedTitle,
       groupName: groupName,
       platform: platform,
       canonicalGenre: canonicalGenre,
@@ -422,7 +441,7 @@ class SeriesSummary {
       castNames: castNames ?? this.castNames,
       director: director ?? this.director,
       imdbId: imdbId ?? this.imdbId,
-      xtreamSeriesId: xtreamSeriesId,
+      xtreamSeriesId: xtreamSeriesId ?? this.xtreamSeriesId,
       seasonCount: seasonCount,
       episodeCount: episodeCount,
       isFavorite: isFavorite ?? this.isFavorite,
