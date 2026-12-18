@@ -104,6 +104,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   bool _hasAddons = false;
   bool _addonsLoaded = false;
   Future<void>? _addonsLoadFuture;
+  int _externalSearchSeq = 0;
 
   @override
   void initState() {
@@ -302,11 +303,26 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   }
 
   Future<void> _runExternalSearch(String q, int token) async {
+    final launchedQuery = q.trim();
+    final seq = ++_externalSearchSeq;
+    if (mounted && token == _searchToken) {
+      setState(() {
+        _externalLoading = true;
+        _externalError = null;
+        _externalSearched = false;
+        _externalResults = const [];
+      });
+    }
     try {
       final rows = await (widget.cinemetaSearchOverride != null
-          ? widget.cinemetaSearchOverride!(q)
-          : MediaMetadataService.instance.searchCinemetaMovies(q));
-      if (!mounted || token != _searchToken) return;
+          ? widget.cinemetaSearchOverride!(launchedQuery)
+          : MediaMetadataService.instance.searchCinemetaMovies(launchedQuery));
+      if (!mounted ||
+          token != _searchToken ||
+          seq != _externalSearchSeq ||
+          launchedQuery != _ctrl.text.trim()) {
+        return;
+      }
       final shouldFocus = _pendingFocusExternal &&
           (_activeTab == _SearchFilterTab.addons ||
               (!_hasAddons && _filteredItems.isEmpty));
@@ -323,7 +339,12 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         });
       }
     } catch (_) {
-      if (!mounted || token != _searchToken) return;
+      if (!mounted ||
+          token != _searchToken ||
+          seq != _externalSearchSeq ||
+          launchedQuery != _ctrl.text.trim()) {
+        return;
+      }
       _pendingFocusExternal = false;
       setState(() {
         _externalResults = const [];
@@ -392,6 +413,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     final q = value.trim();
     if (q.isEmpty) {
       _searchToken++;
+      _externalSearchSeq++;
       setState(() {
         _results = const UnifiedSearchResults();
         _selectedIdx = 0;
@@ -411,6 +433,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
       _externalError = null;
     });
     final token = ++_searchToken;
+    _externalSearchSeq++;
     _debounce = Timer(const Duration(milliseconds: 140), () {
       _executeSearch(q, token);
     });
@@ -848,7 +871,9 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
 
                 const Divider(height: 1, color: AppColors.hairline),
 
-                if (_searching && !isAddonsTab)
+                if (isAddonsTab)
+                  Flexible(child: _buildAddonsTabPanel(queryText))
+                else if (_searching)
                   const Padding(
                     padding: EdgeInsets.all(24),
                     child: SizedBox(
@@ -869,8 +894,6 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                       style: TextStyle(color: AppColors.inkMuted, fontSize: 12.8),
                     ),
                   )
-                else if (isAddonsTab)
-                  Flexible(child: _buildAddonsTabPanel(queryText))
                 else if (items.isEmpty)
                   Flexible(child: _buildEmptyCatalogWithExternal(queryText))
                 else

@@ -1245,6 +1245,8 @@ void main() {
       find.textContaining('No se pudo buscar en Cinemeta'),
       findsOneWidget,
     );
+    expect(find.text('Sin resultados en tu catálogo IPTV.'), findsNothing);
+    expect(find.text('Reintentar'), findsOneWidget);
     await tester.tap(find.text('Reintentar'));
     await tester.pumpAndSettle();
     expect(calls, 2);
@@ -1252,6 +1254,59 @@ void main() {
       find.textContaining('Sin resultados de películas en addons'),
       findsOneWidget,
     );
+    expect(find.text('Sin resultados en tu catálogo IPTV.'), findsNothing);
+  });
+
+  testWidgets('Addons tab discards stale Cinemeta responses after query changes',
+      (tester) async {
+    await _installSubtitleAddon();
+    final matrixCompleter = Completer<List<CinemetaMovie>>();
+    final matrix2Completer = Completer<List<CinemetaMovie>>();
+    final queries = <String>[];
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: QuickSearchOverlay(
+              searchOverride: (_) async => const UnifiedSearchResults(),
+              cinemetaSearchOverride: (q) {
+                queries.add(q);
+                if (q == 'matrix') return matrixCompleter.future;
+                return matrix2Completer.future;
+              },
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'matrix');
+    await tester.pump(const Duration(milliseconds: 180));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(queries, ['matrix']);
+
+    await tester.enterText(find.byType(TextField), 'matrix2');
+    await tester.pump(const Duration(milliseconds: 180));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(queries, ['matrix', 'matrix2']);
+    expect(find.text('Buscando películas en addons...'), findsOneWidget);
+
+    matrixCompleter.complete(const [
+      CinemetaMovie(imdbId: 'tt0000001', name: 'Matrix'),
+    ]);
+    await tester.pump();
+    expect(find.text('Matrix'), findsNothing);
+    expect(find.text('Buscando películas en addons...'), findsOneWidget);
+
+    matrix2Completer.complete(const [
+      CinemetaMovie(imdbId: 'tt0000002', name: 'Matrix 2'),
+    ]);
+    await tester.pumpAndSettle();
+    expect(queries, ['matrix', 'matrix2']);
+    expect(find.text('Matrix 2'), findsOneWidget);
+    expect(find.text('Matrix'), findsNothing);
   });
 
   group('AudioSubtitleDialog addon subtitles', () {
@@ -1381,8 +1436,520 @@ void main() {
     });
   });
 
+  group('Real controller external playback & subtitles', () {
+    test(
+        'external play uses sid=auto, opend stream, enables Spanish embedded subs and applies addon SubtitleTrack.data with headers',
+        () async {
+      await _installSubtitleAddon();
+      const srt = '1\n00:00:01,000 --> 00:00:02,000\nHola mundo\n';
+      final subtitleDataRequests = <http.Request>[];
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/subtitles/movie/tt7654321.json')) {
+          return _jsonResponse({
+            'subtitles': [
+              {
+                'id': 'es-1',
+                'url': 'https://subs.test/es.srt',
+                'lang': 'spa',
+                'headers': const {'X-Sub-Token': 'sub-secret'},
+              },
+            ],
+          });
+        }
+        if (req.url.toString() == 'https://subs.test/es.srt') {
+          subtitleDataRequests.add(req);
+          return http.Response(srt, 200);
+        }
+        return http.Response('not found', 404);
+      });
+      final fake = _FakePlatformPlayer();
+      final player = Player(platformPlayer: fake);
+      final properties = <String, String>{};
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _RealController(
+              player,
+              addonHttpClient: client,
+              onSetProperty: (key, value) => properties[key] = value,
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _RealController;
+
+      await ctrl.playExternalStream(
+        title: 'Matrix',
+        url: 'https://debrid.test/matrix.mkv',
+        headers: const {
+          'X-Debrid-Token': 'deb-token',
+          'User-Agent': 'KromaTestAgent',
+        },
+        imdbId: 'tt7654321',
+      );
+
+      expect(properties['sid'], 'auto');
+      expect(fake.openedMedia, hasLength(1));
+      expect(fake.openedMedia.single.uri, contains('matrix.mkv'));
+      expect(
+        fake.openedMedia.single.httpHeaders?['X-Debrid-Token'],
+        'deb-token',
+      );
+      expect(fake.openPlay.single, isTrue);
+
+      await _waitUntil(() => ctrl.state.externalSubtitles.isNotEmpty);
+      expect(ctrl.state.externalSubtitles.single.id, 'es-1');
+      expect(ctrl.state.externalSubtitles.single.displayLabel,
+          contains('OpenSubs'));
+
+      const tracks = Tracks(
+        audio: [AudioTrack('1', 'English', 'en')],
+        subtitle: [
+          SubtitleTrack('10', 'Español', 'es'),
+          SubtitleTrack('11', 'English', 'en'),
+        ],
+      );
+      fake.emitTracks(tracks);
+      await _flush();
+      expect(fake.subtitleCalls, isNotEmpty);
+      expect(fake.subtitleCalls.last.id, '10');
+      expect(fake.subtitleCalls.last.data, isFalse);
+
+      final source = ctrl.state.externalSubtitles.single;
+      await ctrl.setExternalSubtitle(source);
+      expect(subtitleDataRequests, hasLength(1));
+      expect(subtitleDataRequests.single.headers['X-Sub-Token'], 'sub-secret');
+      expect(fake.subtitleCalls.last.data, isTrue);
+      expect(fake.subtitleCalls.last.id, contains('Hola mundo'));
+      expect(fake.subtitleCalls.last.title, contains('OpenSubs'));
+      expect(ctrl.state.activeExternalSubtitleId, 'es-1');
+      expect(ctrl.state.externalSubtitleApplyError, isNull);
+
+      fake.emitTracks(const Tracks(
+        audio: [
+          AudioTrack('1', 'English', 'en'),
+          AudioTrack('2', 'Español', 'es-ES'),
+        ],
+        subtitle: [
+          SubtitleTrack('10', 'Español', 'es'),
+          SubtitleTrack('11', 'English', 'en'),
+        ],
+      ));
+      await _flush();
+      expect(fake.subtitleCalls.last.data, isTrue);
+      expect(fake.subtitleCalls.last.id, contains('Hola mundo'));
+      expect(ctrl.state.activeExternalSubtitleId, 'es-1');
+    });
+
+    test(
+        'IPTV playback clears external subtitle state, uses sid=no and keeps embedded subs disabled by default',
+        () async {
+      await _installSubtitleAddon();
+      var listRequests = 0;
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/subtitles/movie/tt7654321.json')) {
+          listRequests++;
+          return _jsonResponse({
+            'subtitles': [
+              {
+                'id': 'es-1',
+                'url': 'https://subs.test/es.srt',
+                'lang': 'spa',
+              },
+            ],
+          });
+        }
+        if (req.url.toString() == 'https://subs.test/es.srt') {
+          return http.Response('1\n00:00:01,000 --> 00:00:02,000\nHola', 200);
+        }
+        return http.Response('not found', 404);
+      });
+      final fake = _FakePlatformPlayer();
+      final player = Player(platformPlayer: fake);
+      final properties = <String, String>{};
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _RealController(
+              player,
+              addonHttpClient: client,
+              onSetProperty: (key, value) => properties[key] = value,
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _RealController;
+
+      await ctrl.playExternalStream(
+        title: 'Matrix',
+        url: 'https://debrid.test/matrix.mkv',
+        imdbId: 'tt7654321',
+      );
+      expect(properties['sid'], 'auto');
+      await _waitUntil(() => ctrl.state.externalSubtitles.isNotEmpty);
+      await ctrl.setExternalSubtitle(ctrl.state.externalSubtitles.single);
+      expect(ctrl.state.activeExternalSubtitleId, 'es-1');
+      properties.clear();
+      final listRequestsBefore = listRequests;
+
+      const iptvMovie = VodItem(
+        id: 42,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Matrix IPTV',
+        cleanTitle: 'Matrix IPTV',
+        normalizedTitle: 'matrix iptv',
+        groupName: 'Peliculas',
+        streamUrl: 'https://iptv.test/matrix.mp4',
+        imdbId: 'tt7654321',
+      );
+      await ctrl.playVod(iptvMovie);
+      expect(properties['sid'], 'no');
+      expect(fake.openedMedia.last.uri, contains('iptv.test/matrix.mp4'));
+      expect(ctrl.state.playingVod?.id, 42);
+      expect(ctrl.state.externalSubtitles, isEmpty);
+      expect(ctrl.state.externalSubtitlesLoading, isFalse);
+      expect(ctrl.state.externalSubtitlesError, isNull);
+      expect(ctrl.state.activeExternalSubtitleId, isNull);
+      expect(ctrl.state.externalSubtitleApplyError, isNull);
+      expect(listRequests, listRequestsBefore);
+
+      final subtitleCallsBefore = fake.subtitleCalls.length;
+      fake.emitTracks(const Tracks(
+        audio: [AudioTrack('1', 'English', 'en')],
+        subtitle: [SubtitleTrack('10', 'Español', 'es')],
+      ));
+      await _flush();
+      expect(fake.subtitleCalls.length, greaterThan(subtitleCallsBefore));
+      expect(fake.subtitleCalls.last.id, 'no');
+    });
+
+    test(
+        'manual subtitle while addon fetch is pending is not overwritten by default or later tracks',
+        () async {
+      await _installSubtitleAddon();
+      final dataCompleter = Completer<http.Response>();
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/subtitles/movie/tt7654321.json')) {
+          return _jsonResponse({
+            'subtitles': [
+              {
+                'id': 'es-1',
+                'url': 'https://subs.test/es.srt',
+                'lang': 'spa',
+              },
+            ],
+          });
+        }
+        if (req.url.toString() == 'https://subs.test/es.srt') {
+          return dataCompleter.future;
+        }
+        return http.Response('not found', 404);
+      });
+      final fake = _FakePlatformPlayer();
+      final player = Player(platformPlayer: fake);
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _RealController(player, addonHttpClient: client),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _RealController;
+
+      await ctrl.playExternalStream(
+        title: 'Matrix',
+        url: 'https://debrid.test/matrix.mkv',
+        imdbId: 'tt7654321',
+      );
+      await _waitUntil(() => ctrl.state.externalSubtitles.isNotEmpty);
+      final source = ctrl.state.externalSubtitles.single;
+
+      final applyFuture = ctrl.setExternalSubtitle(source);
+      await _flush();
+
+      fake.emitTracks(const Tracks(
+        audio: [AudioTrack('1', 'English', 'en')],
+        subtitle: [SubtitleTrack('10', 'Español', 'es')],
+      ));
+      await _flush();
+      expect(fake.subtitleCalls, isEmpty);
+
+      dataCompleter.complete(
+        http.Response('1\n00:00:01,000 --> 00:00:02,000\nHola mundo', 200),
+      );
+      await applyFuture;
+      await _flush();
+      expect(fake.subtitleCalls, hasLength(1));
+      expect(fake.subtitleCalls.last.data, isTrue);
+      expect(fake.subtitleCalls.last.id, contains('Hola mundo'));
+      expect(ctrl.state.activeExternalSubtitleId, 'es-1');
+
+      await ctrl.setSubtitleTrack(const SubtitleTrack('11', 'English', 'en'));
+      expect(fake.subtitleCalls.last.id, '11');
+      expect(ctrl.state.activeExternalSubtitleId, isNull);
+      fake.emitTracks(const Tracks(
+        audio: [
+          AudioTrack('1', 'English', 'en'),
+          AudioTrack('2', 'Español', 'es-ES'),
+        ],
+        subtitle: [SubtitleTrack('10', 'Español', 'es')],
+      ));
+      await _flush();
+      expect(fake.subtitleCalls.last.id, '11');
+      expect(fake.subtitleCalls.last.data, isFalse);
+    });
+
+    test(
+        'external presets apply addon Spanish subtitle and then embedded English subtitle',
+        () async {
+      await _installSubtitleAddon();
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/subtitles/movie/tt7654321.json')) {
+          return _jsonResponse({
+            'subtitles': [
+              {
+                'id': 'es-1',
+                'url': 'https://subs.test/es.srt',
+                'lang': 'spa',
+              },
+            ],
+          });
+        }
+        if (req.url.toString() == 'https://subs.test/es.srt') {
+          return http.Response('1\n00:00:01,000 --> 00:00:02,000\nHola', 200);
+        }
+        return http.Response('not found', 404);
+      });
+      final fake = _FakePlatformPlayer();
+      final player = Player(platformPlayer: fake);
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _RealController(player, addonHttpClient: client),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _RealController;
+
+      await ctrl.playExternalStream(
+        title: 'Matrix',
+        url: 'https://debrid.test/matrix.mkv',
+        imdbId: 'tt7654321',
+      );
+      await _waitUntil(() => ctrl.state.externalSubtitles.isNotEmpty);
+      fake.emitTracks(const Tracks(
+        audio: [
+          AudioTrack('1', 'English', 'en'),
+          AudioTrack('2', 'Español', 'es-ES'),
+        ],
+        subtitle: [SubtitleTrack('11', 'English', 'en')],
+      ));
+      await _flush();
+
+      await ctrl.applyVodAudioSubtitlePreset(
+        VodAudioSubtitlePreset.englishSpanishSubs,
+      );
+      expect(fake.audioCalls.last.id, '1');
+      expect(fake.subtitleCalls.last.data, isTrue);
+      expect(fake.subtitleCalls.last.id, contains('Hola'));
+      expect(ctrl.state.activeExternalSubtitleId, 'es-1');
+
+      await ctrl.applyVodAudioSubtitlePreset(
+        VodAudioSubtitlePreset.englishEnglishSubs,
+      );
+      expect(fake.audioCalls.last.id, '1');
+      expect(fake.subtitleCalls.last.data, isFalse);
+      expect(fake.subtitleCalls.last.id, '11');
+      expect(ctrl.state.activeExternalSubtitleId, isNull);
+    });
+
+    test(
+        'switching from external to IPTV aborts in-flight external preset without touching IPTV tracks',
+        () async {
+      await _installSubtitleAddon();
+      final subtitleRequestStarted = Completer<void>();
+      final subtitleResponse = Completer<http.Response>();
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/subtitles/movie/tt7654321.json')) {
+          if (!subtitleRequestStarted.isCompleted) {
+            subtitleRequestStarted.complete();
+          }
+          return subtitleResponse.future;
+        }
+        return http.Response('not found', 404);
+      });
+      final fake = _FakePlatformPlayer();
+      final player = Player(platformPlayer: fake);
+      final properties = <String, String>{};
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _RealController(
+              player,
+              addonHttpClient: client,
+              onSetProperty: (key, value) => properties[key] = value,
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _RealController;
+
+      await ctrl.playExternalStream(
+        title: 'Matrix',
+        url: 'https://debrid.test/matrix.mkv',
+        imdbId: 'tt7654321',
+      );
+      await subtitleRequestStarted.future.timeout(const Duration(seconds: 2));
+      fake.emitTracks(const Tracks(
+        audio: [
+          AudioTrack('1', 'English', 'en'),
+          AudioTrack('2', 'Español', 'es-ES'),
+        ],
+        subtitle: [SubtitleTrack('11', 'English', 'en')],
+      ));
+      await _flush();
+
+      final presetFuture = ctrl.applyVodAudioSubtitlePreset(
+        VodAudioSubtitlePreset.englishSpanishSubs,
+      );
+      await _flush();
+
+      const iptvMovie = VodItem(
+        id: 43,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Matrix IPTV',
+        cleanTitle: 'Matrix IPTV',
+        normalizedTitle: 'matrix iptv',
+        groupName: 'Peliculas',
+        streamUrl: 'https://iptv.test/matrix2.mp4',
+        imdbId: 'tt7654321',
+      );
+      await ctrl.playVod(iptvMovie);
+      expect(properties['sid'], 'no');
+      final audioAfterSwitch = fake.audioCalls.length;
+      final subtitleAfterSwitch = fake.subtitleCalls.length;
+
+      subtitleResponse.complete(_jsonResponse({'subtitles': const []}));
+      await presetFuture;
+      await _flush();
+
+      expect(fake.audioCalls.length, audioAfterSwitch);
+      expect(fake.subtitleCalls.length, subtitleAfterSwitch);
+      expect(ctrl.state.playingVod?.id, 43);
+      expect(ctrl.state.activeExternalSubtitleId, isNull);
+      expect(ctrl.state.externalSubtitles, isEmpty);
+    });
+  });
 }
 
+Future<void> _installSubtitleAddon() async {
+  await StremioAddonService.instance.addAddon(
+    'https://addon.test/KEY/manifest.json',
+    httpClient: MockClient(
+      (_) async => http.Response(
+        _manifestJson(
+          id: 'subs',
+          name: 'OpenSubs',
+          resources: const ['stream', 'subtitles'],
+          types: const ['movie'],
+        ),
+        200,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      ),
+    ),
+  );
+}
+
+http.Response _jsonResponse(Object body) => http.Response(
+      jsonEncode(body),
+      200,
+      headers: const {'content-type': 'application/json; charset=utf-8'},
+    );
+
+Future<void> _flush() async {
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(const Duration(milliseconds: 5));
+}
+
+Future<void> _waitUntil(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final sw = Stopwatch()..start();
+  while (!condition()) {
+    if (sw.elapsed > timeout) {
+      fail('Timed out waiting for condition');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+class _RealController extends KromaController {
+  _RealController(
+    Player player, {
+    http.Client? addonHttpClient,
+    void Function(String property, String value)? onSetProperty,
+  }) {
+    debugPlayerOverride = player;
+    debugAddonHttpClientOverride = addonHttpClient;
+    debugSkipBoot = true;
+    debugPropertySetter = onSetProperty;
+  }
+}
+
+class _FakePlatformPlayer extends PlatformPlayer {
+  _FakePlatformPlayer()
+      : super(configuration: const PlayerConfiguration());
+
+  final List<Media> openedMedia = [];
+  final List<bool> openPlay = [];
+  final List<AudioTrack> audioCalls = [];
+  final List<SubtitleTrack> subtitleCalls = [];
+  final List<String> stopCalls = [];
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    openPlay.add(play);
+    if (playable is Media) openedMedia.add(playable);
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls.add('stop');
+  }
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {
+    audioCalls.add(track);
+    state = state.copyWith(track: state.track.copyWith(audio: track));
+    if (!trackController.isClosed) trackController.add(state.track);
+  }
+
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {
+    subtitleCalls.add(track);
+    state = state.copyWith(track: state.track.copyWith(subtitle: track));
+    if (!trackController.isClosed) trackController.add(state.track);
+  }
+
+  void emitTracks(Tracks tracks) {
+    state = state.copyWith(tracks: tracks);
+    if (!tracksController.isClosed) tracksController.add(tracks);
+  }
+}
 
 class _TestExternalPlaybackController extends KromaController {
   VodItem? played;
