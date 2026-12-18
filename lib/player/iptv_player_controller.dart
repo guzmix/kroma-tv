@@ -1686,7 +1686,7 @@ class KromaController extends Notifier<KromaAppState> {
 
     final episodes = seriesEpisodes ??
         (item.contentType == MediaContentType.series && item.seriesName != null
-            ? await _repo.getEpisodesForSeries(item.seriesName!)
+            ? await _loadEpisodesForPlayback(item)
             : const <VodItem>[]);
 
     SeriesAudioSubtitlePref? savedSeriesPref;
@@ -2223,6 +2223,28 @@ class KromaController extends Notifier<KromaAppState> {
     showToast('Eliminado de Continuar viendo');
   }
 
+  /// Loads series episodes for playback, resolving a [SeriesSummary] on-demand
+  /// when the local cache is empty so the next-episode list is still available.
+  Future<List<VodItem>> _loadEpisodesForPlayback(VodItem episode) async {
+    final name = (episode.seriesName ?? episode.cleanTitle).trim();
+    if (name.isEmpty) return const [];
+    SeriesSummary? summary;
+    try {
+      summary = await resolveSeriesForVodItem(episode);
+    } catch (_) {
+      // Fall back to the repository's own DB lookup below.
+    }
+    try {
+      return await _repo.getEpisodesForSeries(
+        name,
+        playlistId: summary?.playlistId ?? episode.playlistId,
+        seriesSummary: summary,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
   /// Resolves a [SeriesSummary] for a series episode (used by Continue Watching "Más información").
   Future<SeriesSummary> resolveSeriesForVodItem(VodItem episode) async {
     final name = (episode.seriesName ?? episode.cleanTitle).trim();
@@ -2256,6 +2278,7 @@ class KromaController extends Notifier<KromaAppState> {
       voteCount: episode.voteCount,
       plot: episode.plot,
       genres: episode.genres,
+      xtreamSeriesId: episode.xtreamSeriesId,
       metadataFetched: episode.metadataFetched,
       seasonCount: episode.seasonNumber ?? 1,
       episodeCount: 1,

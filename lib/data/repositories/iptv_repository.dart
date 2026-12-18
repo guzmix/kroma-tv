@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 
 import '../../core/constants/app_constants.dart';
+import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../db/app_database.dart';
 import '../models/channel.dart';
@@ -33,8 +34,18 @@ class ImportProgress {
 
 class IptvRepository {
   final AppDatabase _db;
+  final http.Client? xtreamHttpClient;
+  final Duration xtreamTimeout;
+  final Duration xtreamRetryBackoff;
+  final int xtreamMaxAttempts;
 
-  IptvRepository({AppDatabase? db}) : _db = db ?? AppDatabase.instance;
+  IptvRepository({
+    AppDatabase? db,
+    this.xtreamHttpClient,
+    this.xtreamTimeout = const Duration(seconds: 20),
+    this.xtreamRetryBackoff = const Duration(milliseconds: 500),
+    this.xtreamMaxAttempts = 3,
+  }) : _db = db ?? AppDatabase.instance;
 
   Future<List<PlaylistSource>> getPlaylists() => _db.getPlaylists();
 
@@ -190,34 +201,102 @@ class IptvRepository {
     int? playlistId,
     SeriesSummary? seriesSummary,
   }) async {
+    final cleanName = seriesName.trim();
+    final preferredPlaylistId = playlistId ?? seriesSummary?.playlistId;
     final cached = await _db.getEpisodesForSeries(
-      seriesName,
-      playlistId: playlistId ?? seriesSummary?.playlistId,
+      cleanName,
+      playlistId: preferredPlaylistId,
     );
     if (cached.isNotEmpty) return cached;
+    if (preferredPlaylistId != null) {
+      final anyCached = await _db.getEpisodesForSeries(cleanName);
+      if (anyCached.isNotEmpty) return anyCached;
+    }
 
-    // On-demand fetch of Xtream seasons & episodes (`get_series_info`) when clicking a series!
-    if (seriesSummary != null && seriesSummary.isXtreamBacked) {
-      final playlists = await _db.getPlaylists();
-      final pl = playlists
-          .where((p) => p.id == seriesSummary.playlistId)
-          .firstOrNull;
-      if (pl != null && pl.hasXtreamCredentials) {
-        final fetched = await XtreamClient.fetchSeriesEpisodes(
-          serverUrl: pl.xtreamServerUrl!,
-          username: pl.xtreamUsername!,
-          password: pl.xtreamPassword!,
-          playlistId: pl.id!,
-          series: seriesSummary,
-          userAgent: pl.userAgent,
+    // Resolve the summary on-demand (also from the player path, which does not
+    // pass one) so Xtream series can always fetch and cache their episodes.
+    final summary = seriesSummary ??
+        await _db.getSeriesSummaryByName(
+          cleanName,
+          playlistId: preferredPlaylistId,
         );
-        if (fetched.isNotEmpty) {
-          await _db.replaceSeriesEpisodes(pl.id!, seriesName, fetched);
-          return _db.getEpisodesForSeries(seriesName, playlistId: pl.id);
-        }
+
+    // Prefer the DB row that owns the Xtream series id: aggregated summaries
+    // may combine MIN(playlist_id) with MAX(xtream_series_id) from different
+    // playlists when the same series exists in more than one list.
+    final xtreamRef = await _db.findXtreamSeriesReference(
+      cleanName,
+      normalizedTitle: summary?.normalizedTitle,
+      preferredPlaylistId: preferredPlaylistId ?? summary?.playlistId,
+    );
+    final sourcePlaylistId = xtreamRef?.playlistId ??
+        (summary != null && summary.isXtreamBacked ? summary.playlistId : null);
+    final seriesId = xtreamRef?.xtreamSeriesId ??
+        (summary != null && summary.isXtreamBacked
+            ? summary.xtreamSeriesId
+            : null);
+    if (sourcePlaylistId == null ||
+        seriesId == null ||
+        seriesId.trim().isEmpty) {
+      return const [];
+    }
+
+    final playlists = await _db.getPlaylists();
+    PlaylistSource? pl = playlists
+        .where((p) => p.id == sourcePlaylistId)
+        .firstOrNull;
+    if (pl == null || !pl.hasXtreamCredentials) {
+      final xtreamPlaylists =
+          playlists.where((p) => p.hasXtreamCredentials).toList();
+      if (xtreamPlaylists.length == 1) {
+        pl = xtreamPlaylists.first;
       }
     }
-    return cached;
+    if (pl == null || !pl.hasXtreamCredentials) {
+      throw const XtreamSeriesEpisodesException(
+        'La lista de esta serie no tiene credenciales Xtream válidas para cargar los episodios.',
+      );
+    }
+
+    final targetName = (summary != null && summary.seriesName.trim().isNotEmpty)
+        ? summary.seriesName.trim()
+        : cleanName;
+    final fetchSummary = (summary ??
+            SeriesSummary(
+              playlistId: pl.id!,
+              seriesName: targetName,
+              normalizedTitle: ChannelNameNormalizer.normalize(targetName),
+              groupName: 'Series',
+              seasonCount: 1,
+              episodeCount: 0,
+            ))
+        .copyWith(
+          playlistId: pl.id,
+          xtreamSeriesId: seriesId.trim(),
+        );
+
+    final fetched = await XtreamClient.fetchSeriesEpisodes(
+      serverUrl: pl.xtreamServerUrl!,
+      username: pl.xtreamUsername!,
+      password: pl.xtreamPassword!,
+      playlistId: pl.id!,
+      series: fetchSummary,
+      userAgent: pl.userAgent,
+      httpClient: xtreamHttpClient,
+      maxAttempts: xtreamMaxAttempts,
+      timeout: xtreamTimeout,
+      retryBackoff: xtreamRetryBackoff,
+    );
+    if (fetched.isNotEmpty) {
+      await _db.replaceSeriesEpisodes(pl.id!, targetName, fetched);
+      final result = await _db.getEpisodesForSeries(
+        targetName,
+        playlistId: pl.id,
+      );
+      if (result.isNotEmpty) return result;
+      return fetched;
+    }
+    return const [];
   }
 
   /// Auto-detects embedded Xtream credentials on an already-imported playlist and hydrates its Movies & Series.

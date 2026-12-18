@@ -351,64 +351,117 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   List<VodItem> _episodes = const [];
   int _selectedSeason = 1;
   bool _loadingEpisodes = true;
+  String? _episodesError;
   bool _contextMenuOpen = false;
   final FocusNode _firstEpisodeFocusNode =
       FocusNode(debugLabel: 'FirstSeriesEpisode');
   final FocusNode _primaryPlayFocusNode =
       FocusNode(debugLabel: 'SeriesPrimaryPlayCta');
+  final FocusNode _retryFocusNode =
+      FocusNode(debugLabel: 'SeriesEpisodesRetry');
 
   @override
   void initState() {
     super.initState();
     _series = widget.series;
-    Future.microtask(_loadData);
+    Future.microtask(() => _loadData(showLoading: false));
   }
 
   @override
   void dispose() {
     _firstEpisodeFocusNode.dispose();
     _primaryPlayFocusNode.dispose();
+    _retryFocusNode.dispose();
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    final repo = ref.read(iptvRepositoryProvider);
-    final eps = await repo.getEpisodesForSeries(
-      _series.seriesName,
-      playlistId: _series.playlistId,
-      seriesSummary: _series,
-    );
-    if (mounted) {
-      final seasons = eps.map((e) => e.seasonNumber ?? 1).toSet().toList()
-        ..sort();
-      final primaryEp =
-          VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(eps);
-      final defaultSeason = primaryEp != null
-          ? (primaryEp.seasonNumber ?? 1)
-          : (seasons.isNotEmpty ? seasons.first : 1);
+  String _formatEpisodesError(Object error) {
+    final text = error.toString().replaceFirst('Exception: ', '').trim();
+    if (text.isEmpty || text.contains('Exception:')) {
+      return 'No se pudieron cargar los episodios. Comprueba tu conexión e inténtalo de nuevo.';
+    }
+    return text;
+  }
+
+  void _focusNodeSoon(FocusNode node) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (node.canRequestFocus) node.requestFocus();
+    });
+  }
+
+  void _focusPrimaryOrEpisode() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_primaryPlayFocusNode.canRequestFocus) {
+        _primaryPlayFocusNode.requestFocus();
+      } else if (_firstEpisodeFocusNode.canRequestFocus) {
+        _firstEpisodeFocusNode.requestFocus();
+      }
+    });
+  }
+
+  Future<void> _loadData({bool showLoading = true}) async {
+    if (showLoading && mounted) {
       setState(() {
-        _episodes = eps;
-        _selectedSeason = defaultSeason;
+        _loadingEpisodes = true;
+        _episodesError = null;
+      });
+    }
+    final repo = ref.read(iptvRepositoryProvider);
+    try {
+      final eps = await repo.getEpisodesForSeries(
+        _series.seriesName,
+        playlistId: _series.playlistId,
+        seriesSummary: _series,
+      );
+      if (!mounted) return;
+      if (eps.isEmpty) {
+        setState(() {
+          _episodes = const [];
+          _loadingEpisodes = false;
+          _episodesError =
+              'No hay episodios disponibles para esta serie. Vuelve a intentarlo.';
+        });
+        _focusNodeSoon(_retryFocusNode);
+      } else {
+        final seasons = eps.map((e) => e.seasonNumber ?? 1).toSet().toList()
+          ..sort();
+        final primaryEp =
+            VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(eps);
+        final defaultSeason = primaryEp != null
+            ? (primaryEp.seasonNumber ?? 1)
+            : (seasons.isNotEmpty ? seasons.first : 1);
+        setState(() {
+          _episodes = eps;
+          _selectedSeason = defaultSeason;
+          _loadingEpisodes = false;
+          _episodesError = null;
+        });
+        _focusPrimaryOrEpisode();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _episodes = const [];
         _loadingEpisodes = false;
+        _episodesError = _formatEpisodesError(e);
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (_primaryPlayFocusNode.canRequestFocus) {
-          _primaryPlayFocusNode.requestFocus();
-        } else if (_firstEpisodeFocusNode.canRequestFocus) {
-          _firstEpisodeFocusNode.requestFocus();
-        }
-      });
+      _focusNodeSoon(_retryFocusNode);
     }
     final needsCast =
         !_series.metadataFetched ||
         _series.castNames == null ||
         _series.castNames!.isEmpty;
     if (needsCast) {
-      final enriched = await ref
-          .read(kromaControllerProvider.notifier)
-          .enrichSeriesIfNeeded(_series, fetchCastIfMissing: true);
-      if (mounted) setState(() => _series = enriched);
+      try {
+        final enriched = await ref
+            .read(kromaControllerProvider.notifier)
+            .enrichSeriesIfNeeded(_series, fetchCastIfMissing: true);
+        if (mounted) setState(() => _series = enriched);
+      } catch (_) {
+        // Metadata enrichment is best-effort and must not block episodes.
+      }
     }
   }
 
@@ -876,7 +929,9 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                           color: AppColors.ink,
                         ),
                       )
-                    : FocusTraversalGroup(
+                    : _episodesError != null
+                        ? _buildEpisodesError()
+                        : FocusTraversalGroup(
                         child: ListView.separated(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
@@ -1034,6 +1089,119 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                           },
                         ),
                       ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEpisodesError() {
+    final message = _episodesError ??
+        'No se pudieron cargar los episodios. Inténtalo de nuevo.';
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: FocusTraversalGroup(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.error_outline_rounded,
+                size: 34,
+                color: AppColors.signalAmber,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  height: 1.4,
+                  color: AppColors.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  TvFocusable(
+                    focusNode: _retryFocusNode,
+                    onTap: () {
+                      _loadData();
+                    },
+                    builder: (context, highlighted, focused) =>
+                        AnimatedContainer(
+                      duration: const Duration(milliseconds: 110),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: focused ? Colors.white : AppColors.ink,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color:
+                              focused ? AppColors.focusRing : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.refresh_rounded,
+                            size: 17,
+                            color: AppColors.canvas,
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Reintentar',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.canvas,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  TvFocusable(
+                    onTap: () => Navigator.of(context).pop(),
+                    builder: (context, highlighted, focused) =>
+                        AnimatedContainer(
+                      duration: const Duration(milliseconds: 110),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: focused
+                            ? AppColors.surfaceLift
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: focused
+                              ? AppColors.focusRing
+                              : AppColors.hairlineStrong,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: const Text(
+                        'Cerrar',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.ink,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

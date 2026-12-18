@@ -2200,14 +2200,69 @@ class AppDatabase {
         ? "content_type = 'series' AND playlist_id = ? AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'"
         : "content_type = 'series' AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'";
     final args = playlistId != null ? [playlistId, seriesName] : [seriesName];
-    final rows = await db.query(
+    var rows = await db.query(
       'vod_items',
       where: where,
       whereArgs: args,
       orderBy:
           'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
     );
+    if (rows.isEmpty) {
+      final normalized = ChannelNameNormalizer.normalize(seriesName);
+      if (normalized.isNotEmpty) {
+        final normWhere = playlistId != null
+            ? "content_type = 'series' AND playlist_id = ? AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'"
+            : "content_type = 'series' AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'";
+        final normArgs = playlistId != null ? [playlistId, normalized] : [normalized];
+        rows = await db.query(
+          'vod_items',
+          where: normWhere,
+          whereArgs: normArgs,
+          orderBy:
+              'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
+        );
+      }
+    }
     return rows.map(VodItem.fromMap).toList();
+  }
+
+  /// Finds the playlist owning the Xtream series id for [seriesName].
+  /// Needed when aggregated summaries mix playlists or the caller only has an
+  /// episode/item without a [SeriesSummary].
+  Future<({int playlistId, String xtreamSeriesId})?>
+      findXtreamSeriesReference(
+    String seriesName, {
+    String? normalizedTitle,
+    int? preferredPlaylistId,
+  }) async {
+    final db = await database;
+    final cleanName = seriesName.trim();
+    final normalized = (normalizedTitle ?? '').trim().isNotEmpty
+        ? normalizedTitle!.trim()
+        : ChannelNameNormalizer.normalize(cleanName);
+    final rows = await db.query(
+      'vod_items',
+      columns: ['playlist_id', 'xtream_series_id'],
+      where:
+          "content_type = 'series' AND xtream_series_id IS NOT NULL AND TRIM(xtream_series_id) != '' AND (COALESCE(series_name, clean_title) = ? OR (normalized_title = ? AND ? != ''))",
+      whereArgs: [cleanName, normalized, normalized],
+      orderBy: 'playlist_id ASC',
+    );
+    if (rows.isEmpty) return null;
+    Map<String, Object?>? chosen;
+    if (preferredPlaylistId != null) {
+      for (final row in rows) {
+        if ((row['playlist_id'] as int?) == preferredPlaylistId) {
+          chosen = row;
+          break;
+        }
+      }
+    }
+    chosen ??= rows.first;
+    final playlistId = chosen['playlist_id'] as int?;
+    final xtreamId = (chosen['xtream_series_id'] as String?)?.trim() ?? '';
+    if (playlistId == null || xtreamId.isEmpty) return null;
+    return (playlistId: playlistId, xtreamSeriesId: xtreamId);
   }
 
   Future<void> replaceSeriesEpisodes(

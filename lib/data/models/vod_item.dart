@@ -382,6 +382,9 @@ class SeriesSummary {
   List<String> get directorList => VodItem._splitPeople(director);
 
   SeriesSummary copyWith({
+    int? playlistId,
+    String? seriesName,
+    String? normalizedTitle,
     String? posterUrl,
     String? backdropUrl,
     int? year,
@@ -397,13 +400,14 @@ class SeriesSummary {
     String? castNames,
     String? director,
     String? imdbId,
+    String? xtreamSeriesId,
     bool? isFavorite,
     bool? metadataFetched,
   }) {
     return SeriesSummary(
-      playlistId: playlistId,
-      seriesName: seriesName,
-      normalizedTitle: normalizedTitle,
+      playlistId: playlistId ?? this.playlistId,
+      seriesName: seriesName ?? this.seriesName,
+      normalizedTitle: normalizedTitle ?? this.normalizedTitle,
       groupName: groupName,
       platform: platform,
       canonicalGenre: canonicalGenre,
@@ -422,7 +426,7 @@ class SeriesSummary {
       castNames: castNames ?? this.castNames,
       director: director ?? this.director,
       imdbId: imdbId ?? this.imdbId,
-      xtreamSeriesId: xtreamSeriesId,
+      xtreamSeriesId: xtreamSeriesId ?? this.xtreamSeriesId,
       seasonCount: seasonCount,
       episodeCount: episodeCount,
       isFavorite: isFavorite ?? this.isFavorite,

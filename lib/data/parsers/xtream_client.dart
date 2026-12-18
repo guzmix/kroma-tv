@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:http/http.dart' as http;
@@ -9,6 +11,22 @@ import '../models/channel.dart';
 import '../models/vod_item.dart';
 import '../services/vod_taxonomy.dart';
 import 'm3u_parser.dart';
+
+class XtreamSeriesEpisodesException implements Exception {
+  final String message;
+  final int? statusCode;
+
+  const XtreamSeriesEpisodesException(this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+Map<String, dynamic>? _decodeXtreamSeriesInfoBytes(List<int> bytes) {
+  final decoded = jsonDecode(utf8.decode(bytes, allowMalformed: true));
+  if (decoded is Map) return Map<String, dynamic>.from(decoded);
+  return null;
+}
 
 class XtreamCredentials {
   final String serverUrl;
@@ -503,6 +521,11 @@ class XtreamClient {
   }
 
   /// Fetches all seasons and playable episodes for one Xtream Series (`get_series_info`).
+  ///
+  /// Retries transient timeouts/network errors and 5xx/429 responses with
+  /// exponential backoff, decodes the JSON payload off the UI isolate, and
+  /// throws [XtreamSeriesEpisodesException] with a user-friendly message
+  /// instead of silently returning an empty list.
   static Future<List<VodItem>> fetchSeriesEpisodes({
     required String serverUrl,
     required String username,
@@ -510,9 +533,17 @@ class XtreamClient {
     required int playlistId,
     required SeriesSummary series,
     String userAgent = AppConstants.defaultUserAgent,
+    http.Client? httpClient,
+    int maxAttempts = 3,
+    Duration timeout = const Duration(seconds: 20),
+    Duration retryBackoff = const Duration(milliseconds: 500),
   }) async {
-    final seriesId = series.xtreamSeriesId;
-    if (seriesId == null || seriesId.isEmpty) return const [];
+    final seriesId = series.xtreamSeriesId?.trim();
+    if (seriesId == null || seriesId.isEmpty) {
+      throw const XtreamSeriesEpisodesException(
+        'No se pudo identificar esta serie en el proveedor Xtream.',
+      );
+    }
 
     final base = _normalizeBaseUrl(serverUrl);
     final u = Uri.encodeQueryComponent(username);
@@ -521,13 +552,82 @@ class XtreamClient {
       '$base/player_api.php?username=$u&password=$p&action=get_series_info&series_id=$seriesId',
     );
 
-    final resp = await http
-        .get(uri, headers: {'User-Agent': userAgent})
-        .timeout(const Duration(seconds: 25));
-    if (resp.statusCode != 200) return const [];
+    final client = httpClient ?? http.Client();
+    final ownsClient = httpClient == null;
+    final attempts = maxAttempts < 1 ? 1 : maxAttempts;
+    http.Response? resp;
+    XtreamSeriesEpisodesException? lastError;
+    try {
+      for (var attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          final candidate = await client
+              .get(uri, headers: {'User-Agent': userAgent})
+              .timeout(timeout);
+          if (candidate.statusCode == 200) {
+            resp = candidate;
+            break;
+          }
+          final transient = candidate.statusCode == 408 ||
+              candidate.statusCode == 429 ||
+              candidate.statusCode >= 500;
+          final statusError = XtreamSeriesEpisodesException(
+            transient
+                ? 'El proveedor no está disponible para cargar los episodios (HTTP ${candidate.statusCode}). Inténtalo de nuevo.'
+                : 'El proveedor rechazó la carga de episodios (HTTP ${candidate.statusCode}).',
+            statusCode: candidate.statusCode,
+          );
+          if (!transient) throw statusError;
+          lastError = statusError;
+        } on XtreamSeriesEpisodesException {
+          rethrow;
+        } on TimeoutException {
+          lastError = const XtreamSeriesEpisodesException(
+            'Tiempo de espera agotado al cargar los episodios. Comprueba tu conexión e inténtalo de nuevo.',
+          );
+        } on SocketException {
+          lastError = const XtreamSeriesEpisodesException(
+            'No se pudo conectar con el proveedor para cargar los episodios. Comprueba tu conexión.',
+          );
+        } on http.ClientException {
+          lastError = const XtreamSeriesEpisodesException(
+            'Se perdió la conexión al cargar los episodios. Inténtalo de nuevo.',
+          );
+        } on Exception {
+          lastError = const XtreamSeriesEpisodesException(
+            'No se pudieron cargar los episodios de esta serie. Inténtalo de nuevo.',
+          );
+        }
+        if (attempt < attempts) {
+          await Future<void>.delayed(retryBackoff * (1 << (attempt - 1)));
+        }
+      }
+    } finally {
+      if (ownsClient) client.close();
+    }
 
-    final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
-    if (decoded is! Map) return const [];
+    if (resp == null) {
+      throw lastError ??
+          const XtreamSeriesEpisodesException(
+            'No se pudieron cargar los episodios de esta serie. Inténtalo de nuevo.',
+          );
+    }
+
+    Map<String, dynamic>? decoded;
+    final bodyBytes = resp.bodyBytes;
+    try {
+      decoded = await Isolate.run(
+        () => _decodeXtreamSeriesInfoBytes(bodyBytes),
+      );
+    } on FormatException {
+      throw const XtreamSeriesEpisodesException(
+        'El proveedor devolvió una respuesta inválida al cargar los episodios.',
+      );
+    }
+    if (decoded == null) {
+      throw const XtreamSeriesEpisodesException(
+        'El proveedor devolvió una respuesta inválida al cargar los episodios.',
+      );
+    }
 
     final seriesInfo = decoded['info'] is Map ? decoded['info'] as Map : null;
     final infoCastRaw =
@@ -611,6 +711,12 @@ class XtreamClient {
       for (final item in episodesNode) {
         if (item is Map) addEpisodeMap(item, 1);
       }
+    }
+
+    if (episodes.isEmpty) {
+      throw const XtreamSeriesEpisodesException(
+        'El proveedor no devolvió episodios para esta serie.',
+      );
     }
 
     episodes.sort((a, b) {
