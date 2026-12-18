@@ -23,6 +23,7 @@ import '../data/services/episode_segments_service.dart';
 import '../data/services/media_metadata_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
+import 'vod_stream_headers.dart';
 
 enum ChannelSortMode { number, nameAsc, favoritesFirst }
 
@@ -471,7 +472,7 @@ class KromaController extends Notifier<KromaAppState> {
   // Reliable VOD resume seek fallback once libmpv reports valid duration
   int? _pendingResumeVodId;
   int _pendingResumeSec = 0;
-  Map<String, String> _activeVodExtraHeaders = const {};
+  final VodExtraHeaders _vodExtraHeaders = VodExtraHeaders();
 
   /// Returns true when a libmpv error log is a transient/recoverable decoder
   /// fallback or mid-GOP frame warning (e.g. hwdec falling back to swdec or
@@ -1672,9 +1673,10 @@ class KromaController extends Notifier<KromaAppState> {
     bool isSoftwareFallback = false,
     Map<String, String>? extraHeaders,
   }) async {
-    _activeVodExtraHeaders = Map<String, String>.unmodifiable({
-      ...?extraHeaders,
-    });
+    final activeVodHeaders = _vodExtraHeaders.resolve(
+      item,
+      explicit: extraHeaders,
+    );
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -1733,7 +1735,7 @@ class KromaController extends Notifier<KromaAppState> {
 
     String? extraHeaderIgnoreCase(String name) {
       final target = name.toLowerCase();
-      for (final entry in _activeVodExtraHeaders.entries) {
+      for (final entry in activeVodHeaders.entries) {
         if (entry.key.trim().toLowerCase() == target &&
             entry.value.trim().isNotEmpty) {
           return entry.value.trim();
@@ -1785,7 +1787,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (_streamLoadEpoch != epoch) return;
 
     final httpHeaders = <String, String>{};
-    for (final entry in _activeVodExtraHeaders.entries) {
+    for (final entry in activeVodHeaders.entries) {
       final key = entry.key.trim();
       final value = entry.value.trim();
       if (key.isEmpty || value.isEmpty) continue;
@@ -1858,7 +1860,6 @@ class KromaController extends Notifier<KromaAppState> {
     await playVod(
       vod,
       seriesEpisodes: state.playingSeriesEpisodes,
-      extraHeaders: _activeVodExtraHeaders,
     );
   }
 
@@ -2749,6 +2750,7 @@ class KromaController extends Notifier<KromaAppState> {
     bool isReconnect = false,
     bool isSoftwareFallback = false,
   }) async {
+    _vodExtraHeaders.clear();
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -3145,7 +3147,6 @@ class KromaController extends Notifier<KromaAppState> {
             vod,
             seriesEpisodes: state.playingSeriesEpisodes,
             isSoftwareFallback: true,
-            extraHeaders: _activeVodExtraHeaders,
           );
           return;
         }

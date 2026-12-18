@@ -7,13 +7,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
+import 'package:kroma_tv/core/widgets/tv_focusable.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/stremio_addon.dart';
+import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/services/media_metadata_service.dart';
 import 'package:kroma_tv/data/services/stremio_addon_service.dart';
 import 'package:kroma_tv/features/addons/stremio_addons_dialog.dart';
 import 'package:kroma_tv/features/addons/stremio_streams_dialog.dart';
 import 'package:kroma_tv/features/player_screen/widgets/quick_search_overlay.dart';
+import 'package:kroma_tv/player/vod_stream_headers.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -342,6 +345,69 @@ void main() {
     });
   });
 
+  group('External stream headers binding', () {
+    VodItem externalMovie(String url) => VodItem(
+          playlistId: 0,
+          contentType: MediaContentType.movie,
+          title: 'Matrix',
+          cleanTitle: 'Matrix',
+          normalizedTitle: 'matrix',
+          groupName: 'Addons externos',
+          streamUrl: url,
+          metadataFetched: true,
+        );
+
+    VodItem iptvMovie(int id) => VodItem(
+          id: id,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Pelicula IPTV',
+          cleanTitle: 'Pelicula IPTV',
+          normalizedTitle: 'pelicula iptv',
+          groupName: 'Peliculas',
+          streamUrl: 'https://iptv.test/movie/$id.mp4',
+        );
+
+    test('retry and software fallback keep external headers; next IPTV play does not inherit them',
+        () {
+      final headers = VodExtraHeaders();
+      final external = externalMovie('https://debrid.test/watch/1');
+      const original = {
+        'User-Agent': 'AddonUA/1.0',
+        'Referer': 'https://ref.test/',
+        'X-Debrid-Token': 'secret-token',
+      };
+
+      final initial = headers.resolve(external, explicit: original);
+      expect(initial['X-Debrid-Token'], 'secret-token');
+
+      // Retry and software fallback call playVod without explicit headers.
+      final retry = headers.resolve(external);
+      final fallback = headers.resolve(external);
+      expect(retry, equals(initial));
+      expect(fallback, equals(initial));
+      expect(fallback['X-Debrid-Token'], 'secret-token');
+
+      // A later IPTV VOD item starts clean.
+      final iptv = iptvMovie(42);
+      final iptvHeaders = headers.resolve(iptv);
+      expect(iptvHeaders, isEmpty);
+      expect(iptvHeaders.containsKey('X-Debrid-Token'), isFalse);
+
+      // Returning to the old external item without re-binding stays clean.
+      final staleExternal = headers.resolve(external);
+      expect(staleExternal, isEmpty);
+    });
+
+    test('clear resets active headers when switching to live TV', () {
+      final headers = VodExtraHeaders();
+      final external = externalMovie('https://debrid.test/watch/1');
+      headers.resolve(external, explicit: const {'X-Token': 'abc'});
+      headers.clear();
+      expect(headers.resolve(external), isEmpty);
+    });
+  });
+
   group('Addons UI widgets', () {
     testWidgets('QuickSearch shows external movie results and loading/error/empty',
         (tester) async {
@@ -459,9 +525,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Instalados (0)'), findsOneWidget);
+      expect(
+        tester.widget<TvTextField>(find.byType(TvTextField)).obscureText,
+        isTrue,
+      );
 
       await tester.tap(find.text('URL del manifest'));
       await tester.pumpAndSettle();
+      expect(
+        tester.widget<EditableText>(find.byType(EditableText)).obscureText,
+        isTrue,
+      );
       await tester.enterText(
         find.byType(EditableText),
         'https://torrentio.test/$secret/manifest.json',

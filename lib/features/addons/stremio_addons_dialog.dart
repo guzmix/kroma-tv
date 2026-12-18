@@ -218,6 +218,7 @@ class _StremioAddonsDialogState extends State<StremioAddonsDialog> {
                       controller: _urlCtrl,
                       labelText: 'URL del manifest',
                       hintText: 'https://.../manifest.json',
+                      obscureText: true,
                       enabled: !_busy,
                       onSubmitted: (_) => _add(),
                     ),
