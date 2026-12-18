@@ -5,6 +5,7 @@ import 'package:media_kit/media_kit.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/tv_focusable.dart';
+import '../../../data/models/stremio_addon.dart';
 import '../../../data/models/subtitle_settings.dart';
 import '../../../data/models/vod_audio_subtitle_pref.dart';
 import '../../../data/models/vod_item.dart';
@@ -19,9 +20,17 @@ class AudioSubtitleDialog extends ConsumerWidget {
   final String? seriesNameOverride;
   final SeriesAudioSubtitlePref? savedSeriesPrefOverride;
   final SubtitleSettings? subtitleSettingsOverride;
+  final bool? externalPlaybackOverride;
+  final List<StremioSubtitleSource>? externalSubtitlesOverride;
+  final bool? externalSubtitlesLoadingOverride;
+  final String? externalSubtitlesErrorOverride;
+  final String? activeExternalSubtitleIdOverride;
+  final String? externalSubtitleApplyErrorOverride;
   final ValueChanged<VodAudioSubtitlePreset>? onSelectPresetOverride;
   final ValueChanged<AudioTrack>? onSelectAudioOverride;
   final ValueChanged<SubtitleTrack>? onSelectSubtitleOverride;
+  final ValueChanged<StremioSubtitleSource>? onSelectExternalSubtitleOverride;
+  final VoidCallback? onRetryExternalSubtitlesOverride;
   final ValueChanged<SubtitleSettings>? onChangeSubtitleSettingsOverride;
 
   const AudioSubtitleDialog({
@@ -31,9 +40,17 @@ class AudioSubtitleDialog extends ConsumerWidget {
     this.seriesNameOverride,
     this.savedSeriesPrefOverride,
     this.subtitleSettingsOverride,
+    this.externalPlaybackOverride,
+    this.externalSubtitlesOverride,
+    this.externalSubtitlesLoadingOverride,
+    this.externalSubtitlesErrorOverride,
+    this.activeExternalSubtitleIdOverride,
+    this.externalSubtitleApplyErrorOverride,
     this.onSelectPresetOverride,
     this.onSelectAudioOverride,
     this.onSelectSubtitleOverride,
+    this.onSelectExternalSubtitleOverride,
+    this.onRetryExternalSubtitlesOverride,
     this.onChangeSubtitleSettingsOverride,
   });
 
@@ -66,6 +83,23 @@ class AudioSubtitleDialog extends ConsumerWidget {
     final subtitleSettings = subtitleSettingsOverride ??
         state?.subtitleSettings ??
         const SubtitleSettings();
+    final playingVod = state?.playingVod;
+    final isExternalPlayback = externalPlaybackOverride ??
+        (playingVod != null &&
+            playingVod.id == null &&
+            playingVod.contentType == MediaContentType.movie);
+    final externalSubtitles =
+        externalSubtitlesOverride ?? state?.externalSubtitles ?? const [];
+    final externalSubtitlesLoading =
+        externalSubtitlesLoadingOverride ??
+        state?.externalSubtitlesLoading ??
+        false;
+    final externalSubtitlesError =
+        externalSubtitlesErrorOverride ?? state?.externalSubtitlesError;
+    final activeExternalSubtitleId =
+        activeExternalSubtitleIdOverride ?? state?.activeExternalSubtitleId;
+    final externalSubtitleApplyError =
+        externalSubtitleApplyErrorOverride ?? state?.externalSubtitleApplyError;
 
     final audioTracks = VodTrackMatcher.realAudioTracks(tracks.audio);
     final subTracks = VodTrackMatcher.realSubtitleTracks(tracks.subtitle);
@@ -100,6 +134,22 @@ class AudioSubtitleDialog extends ConsumerWidget {
         onSelectSubtitleOverride!(track);
       } else {
         await ctrl?.setSubtitleTrack(track);
+      }
+    }
+
+    Future<void> handleExternalSubtitle(StremioSubtitleSource source) async {
+      if (onSelectExternalSubtitleOverride != null) {
+        onSelectExternalSubtitleOverride!(source);
+      } else {
+        await ctrl?.setExternalSubtitle(source);
+      }
+    }
+
+    Future<void> handleRetryExternalSubtitles() async {
+      if (onRetryExternalSubtitlesOverride != null) {
+        onRetryExternalSubtitlesOverride!();
+      } else {
+        await ctrl?.reloadExternalSubtitles();
       }
     }
 
@@ -335,6 +385,105 @@ class AudioSubtitleDialog extends ConsumerWidget {
                                                   track.id,
                                           onTap: () => handleSubtitle(track),
                                         ),
+                                    if (isExternalPlayback) ...[
+                                      const SizedBox(height: 10),
+                                      const Text(
+                                        'SUBTÍTULOS DE ADDONS',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 1.1,
+                                          color: AppColors.inkMuted,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                      if (externalSubtitlesLoading)
+                                        const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            vertical: 8,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              SizedBox(
+                                                width: 14,
+                                                height: 14,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                  color: AppColors.inkMuted,
+                                                ),
+                                              ),
+                                              SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  'Buscando subtítulos en addons...',
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    color: AppColors.inkMuted,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      else if (externalSubtitlesError != null) ...[
+                                        Text(
+                                          externalSubtitlesError,
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            height: 1.35,
+                                            color: AppColors.inkSecondary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        _ManualTrackTile(
+                                          label: 'Reintentar subtítulos',
+                                          selected: false,
+                                          onTap:
+                                              handleRetryExternalSubtitles,
+                                        ),
+                                      ] else if (externalSubtitles.isEmpty)
+                                        const Padding(
+                                          padding: EdgeInsets.only(
+                                            top: 4,
+                                            left: 6,
+                                          ),
+                                          child: Text(
+                                            'Sin subtítulos de addons para esta película',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: AppColors.inkMuted,
+                                            ),
+                                          ),
+                                        )
+                                      else
+                                        for (final source
+                                            in externalSubtitles)
+                                          _ManualTrackTile(
+                                            label: source.displayLabel,
+                                            selected:
+                                                activeExternalSubtitleId ==
+                                                    source.id,
+                                            onTap: () =>
+                                                handleExternalSubtitle(source),
+                                          ),
+                                      if (externalSubtitleApplyError !=
+                                          null) ...[
+                                        const SizedBox(height: 4),
+                                        Padding(
+                                          padding:
+                                              const EdgeInsets.only(left: 6),
+                                          child: Text(
+                                            externalSubtitleApplyError,
+                                            style: const TextStyle(
+                                              fontSize: 11.5,
+                                              height: 1.35,
+                                              color: AppColors.onAirRed,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ],
                                 ),
                               ),
