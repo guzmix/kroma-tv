@@ -3,13 +3,19 @@ import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/db/app_database.dart';
+import '../../../data/models/stremio_addon.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/media_metadata_service.dart';
+import '../../../data/services/stremio_addon_service.dart';
 import '../../../data/services/vod_taxonomy.dart';
 import '../../../player/iptv_player_controller.dart';
+import '../../addons/stremio_streams_dialog.dart';
 import '../../vod/widgets/vod_detail_dialogs.dart';
 import '../../vod/widgets/vod_poster_card.dart';
 
@@ -46,6 +52,12 @@ class QuickSearchOverlay extends ConsumerStatefulWidget {
   final ValueChanged<PersonShelfCard>? onOpenPerson;
   final VoidCallback? onClose;
   final Future<UnifiedSearchResults> Function(String query)? searchOverride;
+  final Future<List<CinemetaMovie>> Function(String query)?
+      cinemetaSearchOverride;
+  final StremioAddonService? stremioAddonService;
+  final http.Client? stremioHttpClient;
+  final Future<void> Function(StremioStreamSource source, CinemetaMovie movie)?
+      onPlayStremioStream;
 
   const QuickSearchOverlay({
     super.key,
@@ -55,6 +67,10 @@ class QuickSearchOverlay extends ConsumerStatefulWidget {
     this.onOpenPerson,
     this.onClose,
     this.searchOverride,
+    this.cinemetaSearchOverride,
+    this.stremioAddonService,
+    this.stremioHttpClient,
+    this.onPlayStremioStream,
   });
 
   @override
@@ -65,6 +81,8 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   final _ctrl = TextEditingController();
   final _focusNode = FocusNode(debugLabel: 'QuickSearchInput');
   final _resultsFocusNode = FocusNode(debugLabel: 'QuickSearchResults');
+  final _externalFirstFocusNode =
+      FocusNode(debugLabel: 'QuickSearchExternalFirst');
   final _scrollCtrl = ScrollController();
   Timer? _debounce;
   UnifiedSearchResults _results = const UnifiedSearchResults();
@@ -74,6 +92,11 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   bool _searching = false;
   bool _resultsFocused = false;
   bool _pendingFocusResults = false;
+  bool _pendingFocusExternal = false;
+  List<CinemetaMovie> _externalResults = const [];
+  bool _externalLoading = false;
+  bool _externalSearched = false;
+  String? _externalError;
 
   @override
   void initState() {
@@ -99,6 +122,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     _ctrl.dispose();
     _focusNode.dispose();
     _resultsFocusNode.dispose();
+    _externalFirstFocusNode.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -143,11 +167,25 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     if (!mounted || token != _searchToken) return;
     final shouldFocusResults = _pendingFocusResults;
     _pendingFocusResults = false;
+    final catalogEmpty = res.movies.isEmpty &&
+        res.series.isEmpty &&
+        res.liveHits.isEmpty &&
+        res.people.isEmpty;
+    final shouldSearchExternal = catalogEmpty && q.trim().length >= 2;
     setState(() {
       _results = res;
       _selectedIdx = 0;
       _searching = false;
+      _externalResults = const [];
+      _externalError = null;
+      _externalSearched = false;
+      _externalLoading = shouldSearchExternal;
     });
+    if (shouldSearchExternal) {
+      await _runExternalSearch(q, token);
+      return;
+    }
+    _pendingFocusExternal = false;
     if (shouldFocusResults && _filteredItems.isNotEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _resultsFocusNode.requestFocus();
@@ -155,9 +193,87 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     }
   }
 
+  Future<void> _runExternalSearch(String q, int token) async {
+    try {
+      final rows = await (widget.cinemetaSearchOverride != null
+          ? widget.cinemetaSearchOverride!(q)
+          : MediaMetadataService.instance.searchCinemetaMovies(q));
+      if (!mounted || token != _searchToken) return;
+      final shouldFocus = _pendingFocusExternal;
+      _pendingFocusExternal = false;
+      setState(() {
+        _externalResults = rows;
+        _externalLoading = false;
+        _externalSearched = true;
+        _externalError = null;
+      });
+      if (shouldFocus && rows.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _focusExternalList();
+        });
+      }
+    } catch (_) {
+      if (!mounted || token != _searchToken) return;
+      _pendingFocusExternal = false;
+      setState(() {
+        _externalResults = const [];
+        _externalLoading = false;
+        _externalSearched = true;
+        _externalError =
+            'No se pudo buscar en Cinemeta. Comprueba tu conexión e inténtalo de nuevo.';
+      });
+    }
+  }
+
+  void _retryExternalSearch() {
+    final q = _ctrl.text.trim();
+    if (q.length < 2 || _externalLoading) return;
+    setState(() {
+      _externalLoading = true;
+      _externalError = null;
+      _externalSearched = false;
+      _externalResults = const [];
+    });
+    _runExternalSearch(q, _searchToken);
+  }
+
+  void _focusExternalList() {
+    if (_externalFirstFocusNode.canRequestFocus) {
+      _externalFirstFocusNode.requestFocus();
+    }
+  }
+
+  Future<void> _activateExternalMovie(CinemetaMovie movie) async {
+    final navContext = Navigator.of(context, rootNavigator: true).context;
+    final controller = ref.read(kromaControllerProvider.notifier);
+    final playOverride = widget.onPlayStremioStream;
+    _closeOverlay();
+    await showDialog<void>(
+      context: navContext,
+      barrierColor: Colors.black.withValues(alpha: 0.78),
+      builder: (_) => StremioStreamsDialog(
+        movie: movie,
+        service: widget.stremioAddonService,
+        httpClient: widget.stremioHttpClient,
+        onPlay: (source) async {
+          if (playOverride != null) {
+            await playOverride(source, movie);
+          } else {
+            await controller.playExternalStream(
+              title: movie.name,
+              url: source.url,
+              headers: source.headers,
+            );
+          }
+        },
+      ),
+    );
+  }
+
   void _onChanged(String value) {
     _debounce?.cancel();
     _pendingFocusResults = false;
+    _pendingFocusExternal = false;
     final q = value.trim();
     if (q.isEmpty) {
       _searchToken++;
@@ -165,10 +281,20 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         _results = const UnifiedSearchResults();
         _selectedIdx = 0;
         _searching = false;
+        _externalResults = const [];
+        _externalLoading = false;
+        _externalSearched = false;
+        _externalError = null;
       });
       return;
     }
-    setState(() => _searching = true);
+    setState(() {
+      _searching = true;
+      _externalResults = const [];
+      _externalLoading = false;
+      _externalSearched = false;
+      _externalError = null;
+    });
     final token = ++_searchToken;
     _debounce = Timer(const Duration(milliseconds: 140), () {
       _executeSearch(q, token);
@@ -186,20 +312,25 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
       _debounce?.cancel();
       final token = ++_searchToken;
       _pendingFocusResults = true;
+      _pendingFocusExternal = true;
       setState(() => _searching = true);
       _focusNode.unfocus();
       _executeSearch(q, token);
       return;
     }
 
-    if (_searching) {
+    if (_searching || _externalLoading) {
       _pendingFocusResults = true;
+      _pendingFocusExternal = true;
       _focusNode.unfocus();
       return;
     }
 
     if (_filteredItems.isNotEmpty) {
       _focusResultsList();
+    } else if (_externalResults.isNotEmpty) {
+      _focusNode.unfocus();
+      _focusExternalList();
     }
   }
 
@@ -382,6 +513,8 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                       if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
                         if (items.isNotEmpty) {
                           _focusResultsList();
+                        } else if (_externalResults.isNotEmpty) {
+                          _focusExternalList();
                         }
                         return KeyEventResult.handled;
                       }
@@ -533,13 +666,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                     ),
                   )
                 else if (items.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.all(22),
-                    child: Text(
-                      'Sin resultados para esta búsqueda.',
-                      style: TextStyle(color: AppColors.inkMuted, fontSize: 13),
-                    ),
-                  )
+                  Flexible(child: _buildEmptyCatalogWithExternal(queryText))
                 else
                   Flexible(
                     child: Focus(
@@ -626,6 +753,200 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                   ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEmptyCatalogWithExternal(String queryText) {
+    final hasAddonsHint = queryText.trim().length >= 2;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Sin resultados en tu catálogo IPTV.',
+            style: TextStyle(color: AppColors.inkMuted, fontSize: 12.8),
+          ),
+          if (hasAddonsHint) ...[
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: AppColors.hairline),
+            const SizedBox(height: 12),
+            const Row(
+              children: [
+                Icon(
+                  Icons.extension_outlined,
+                  size: 17,
+                  color: AppColors.signalAmber,
+                ),
+                SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    'En addons',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 3),
+            const Text(
+              'Resultados externos de Cinemeta (solo películas). No se guardan en tu biblioteca.',
+              style: TextStyle(fontSize: 11.3, color: AppColors.inkMuted),
+            ),
+            const SizedBox(height: 10),
+            if (_externalLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                    SizedBox(width: 10),
+                    Text(
+                      'Buscando películas en addons...',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (_externalError != null)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _externalError!,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: AppColors.inkSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TvFocusable(
+                    onTap: _retryExternalSearch,
+                    builder: (context, highlighted, focused) =>
+                        AnimatedContainer(
+                      duration: const Duration(milliseconds: 110),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: focused ? Colors.white : AppColors.ink,
+                        borderRadius: BorderRadius.circular(7),
+                        border: Border.all(
+                          color: focused
+                              ? AppColors.focusRing
+                              : Colors.transparent,
+                          width: 2,
+                        ),
+                      ),
+                      child: const Text(
+                        'Reintentar',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.canvas,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else if (_externalSearched && _externalResults.isEmpty)
+              const Text(
+                'Sin resultados de películas en addons para esta búsqueda.',
+                style: TextStyle(fontSize: 12.5, color: AppColors.inkMuted),
+              )
+            else if (_externalResults.isNotEmpty)
+              FocusTraversalGroup(
+                child: Column(
+                  children: [
+                    for (var i = 0; i < _externalResults.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 1, color: AppColors.hairline),
+                      _buildExternalMovieTile(
+                        _externalResults[i],
+                        focusNode:
+                            i == 0 ? _externalFirstFocusNode : null,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExternalMovieTile(
+    CinemetaMovie movie, {
+    FocusNode? focusNode,
+  }) {
+    final meta = [
+      'Película',
+      if (movie.year != null) '${movie.year}',
+      if (movie.imdbRating != null) 'IMDb ${movie.imdbRating}',
+    ].join('   ');
+    return TvFocusable(
+      focusNode: focusNode,
+      onTap: () => _activateExternalMovie(movie),
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: const Duration(milliseconds: 110),
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (highlighted
+                  ? AppColors.surfaceLift.withValues(alpha: 0.5)
+                  : Colors.transparent),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: focused ? AppColors.focusRing : Colors.transparent,
+            width: 1.5,
+          ),
+        ),
+        child: ListTile(
+          dense: true,
+          leading: _SearchPosterThumb(
+            url: movie.posterUrl,
+            fallbackIcon: Icons.local_movies_outlined,
+          ),
+          title: Text(
+            movie.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              color: AppColors.ink,
+            ),
+          ),
+          subtitle: Text(
+            meta,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: AppColors.inkMuted),
+          ),
+          trailing: const Icon(
+            Icons.chevron_right_rounded,
+            size: 20,
+            color: AppColors.inkMuted,
           ),
         ),
       ),

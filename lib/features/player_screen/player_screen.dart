@@ -13,6 +13,7 @@ import '../../data/services/app_update_service.dart';
 import '../../player/iptv_player_controller.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
+import '../addons/stremio_addons_dialog.dart';
 import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
@@ -1196,6 +1197,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onOpenSearch: () => ctrl.toggleSearch(true),
                   onOpenShortcuts: _openShortcutsDialog,
                   onOpenVpnSettings: () => VpnControlDialog.show(context),
+                  onOpenStremioAddons: () => StremioAddonsDialog.show(context),
                   onOpenAccount: () => AccountDialog.show(context),
                   onCheckUpdates: () => _checkForUpdates(manual: true),
                   availableUpdateVersion: _availableUpdate?.latestVersion,
@@ -1382,7 +1384,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               TextButton(
                                 onPressed: () {
                                   if (state.playingVod != null) {
-                                    ctrl.playVod(state.playingVod!);
+                                    ctrl.retryCurrentVod();
                                   } else if (state.playingChannel != null) {
                                     ctrl.playChannel(state.playingChannel!);
                                   }

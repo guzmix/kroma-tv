@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/constants/app_constants.dart';
+import '../core/utils/channel_name_normalizer.dart';
 import '../core/utils/platform_capabilities.dart';
 import '../data/db/app_database.dart';
 import '../data/models/channel.dart';
@@ -22,6 +23,7 @@ import '../data/services/episode_segments_service.dart';
 import '../data/services/media_metadata_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
+import 'vod_stream_headers.dart';
 
 enum ChannelSortMode { number, nameAsc, favoritesFirst }
 
@@ -470,6 +472,7 @@ class KromaController extends Notifier<KromaAppState> {
   // Reliable VOD resume seek fallback once libmpv reports valid duration
   int? _pendingResumeVodId;
   int _pendingResumeSec = 0;
+  final VodExtraHeaders _vodExtraHeaders = VodExtraHeaders();
 
   /// Returns true when a libmpv error log is a transient/recoverable decoder
   /// fallback or mid-GOP frame warning (e.g. hwdec falling back to swdec or
@@ -1668,7 +1671,12 @@ class KromaController extends Notifier<KromaAppState> {
     bool startFromBeginning = false,
     List<VodItem>? seriesEpisodes,
     bool isSoftwareFallback = false,
+    Map<String, String>? extraHeaders,
   }) async {
+    final activeVodHeaders = _vodExtraHeaders.resolve(
+      item,
+      explicit: extraHeaders,
+    );
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -1725,18 +1733,36 @@ class KromaController extends Notifier<KromaAppState> {
       unawaited(_loadEpisodeSegments(item, epoch));
     }
 
+    String? extraHeaderIgnoreCase(String name) {
+      final target = name.toLowerCase();
+      for (final entry in activeVodHeaders.entries) {
+        if (entry.key.trim().toLowerCase() == target &&
+            entry.value.trim().isNotEmpty) {
+          return entry.value.trim();
+        }
+      }
+      return null;
+    }
+
+    final resolvedUserAgent =
+        (item.userAgent != null && item.userAgent!.trim().isNotEmpty)
+            ? item.userAgent!.trim()
+            : (extraHeaderIgnoreCase('user-agent') ??
+                AppConstants.defaultUserAgent);
+    final resolvedReferer =
+        (item.referrer != null && item.referrer!.trim().isNotEmpty)
+            ? item.referrer!.trim()
+            : extraHeaderIgnoreCase('referer');
+
     final platform = player.platform;
     if (platform is NativePlayer) {
-      final ua = (item.userAgent != null && item.userAgent!.isNotEmpty)
-          ? item.userAgent!
-          : AppConstants.defaultUserAgent;
       try {
         await platform.setProperty(
           'hwdec',
           isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
         );
-        await platform.setProperty('user-agent', ua);
-        await platform.setProperty('referrer', item.referrer ?? '');
+        await platform.setProperty('user-agent', resolvedUserAgent);
+        await platform.setProperty('referrer', resolvedReferer ?? '');
         await platform.setProperty(
           'start',
           shouldResume ? '+$resumeSec' : 'none',
@@ -1760,13 +1786,19 @@ class KromaController extends Notifier<KromaAppState> {
     }
     if (_streamLoadEpoch != epoch) return;
 
-    final httpHeaders = <String, String>{
-      'User-Agent': (item.userAgent != null && item.userAgent!.isNotEmpty)
-          ? item.userAgent!
-          : AppConstants.defaultUserAgent,
-      if (item.referrer != null && item.referrer!.isNotEmpty)
-        'Referer': item.referrer!,
-    };
+    final httpHeaders = <String, String>{};
+    for (final entry in activeVodHeaders.entries) {
+      final key = entry.key.trim();
+      final value = entry.value.trim();
+      if (key.isEmpty || value.isEmpty) continue;
+      final lower = key.toLowerCase();
+      if (lower == 'user-agent' || lower == 'referer') continue;
+      httpHeaders[key] = value;
+    }
+    httpHeaders['User-Agent'] = resolvedUserAgent;
+    if (resolvedReferer != null && resolvedReferer.isNotEmpty) {
+      httpHeaders['Referer'] = resolvedReferer;
+    }
 
     await player.open(
       Media(
@@ -1782,6 +1814,53 @@ class KromaController extends Notifier<KromaAppState> {
         'Reanudando desde ${_formatDuration(Duration(seconds: resumeSec))}',
       );
     }
+  }
+
+  /// Plays a direct external addon link without storing progress, favorites or
+  /// touching IPTV sync tables. The transient VodItem keeps id == null.
+  Future<void> playExternalStream({
+    required String title,
+    required String url,
+    Map<String, String> headers = const {},
+  }) async {
+    final cleanTitle = title.trim().isEmpty ? 'Enlace externo' : title.trim();
+    String? headerIgnoreCase(String name) {
+      final target = name.toLowerCase();
+      for (final entry in headers.entries) {
+        if (entry.key.trim().toLowerCase() == target &&
+            entry.value.trim().isNotEmpty) {
+          return entry.value.trim();
+        }
+      }
+      return null;
+    }
+
+    final item = VodItem(
+      playlistId: 0,
+      contentType: MediaContentType.movie,
+      title: cleanTitle,
+      cleanTitle: cleanTitle,
+      normalizedTitle: ChannelNameNormalizer.normalize(cleanTitle),
+      groupName: 'Addons externos',
+      streamUrl: url,
+      userAgent: headerIgnoreCase('user-agent'),
+      referrer: headerIgnoreCase('referer'),
+      metadataFetched: true,
+    );
+    await playVod(
+      item,
+      startFromBeginning: true,
+      extraHeaders: Map<String, String>.from(headers),
+    );
+  }
+
+  Future<void> retryCurrentVod() async {
+    final vod = state.playingVod;
+    if (vod == null) return;
+    await playVod(
+      vod,
+      seriesEpisodes: state.playingSeriesEpisodes,
+    );
   }
 
   Future<void> _loadEpisodeSegments(VodItem item, int epoch) async {
@@ -2671,6 +2750,7 @@ class KromaController extends Notifier<KromaAppState> {
     bool isReconnect = false,
     bool isSoftwareFallback = false,
   }) async {
+    _vodExtraHeaders.clear();
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();

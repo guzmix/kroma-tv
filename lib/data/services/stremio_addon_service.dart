@@ -1,0 +1,317 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../core/constants/app_constants.dart';
+import '../models/stremio_addon.dart';
+
+class StremioAddonService {
+  StremioAddonService._();
+  static final StremioAddonService instance = StremioAddonService._();
+
+  static const String prefsKey = 'kroma_stremio_addons_v1';
+
+  Future<List<StremioAddon>> loadAddons() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(prefsKey);
+    if (raw == null || raw.trim().isEmpty) return <StremioAddon>[];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return <StremioAddon>[];
+      final addons = <StremioAddon>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final addon = StremioAddon.fromStorageMap(
+          Map<String, dynamic>.from(item),
+        );
+        if (addon.manifestUrl.isNotEmpty &&
+            addon.id.isNotEmpty &&
+            addon.name.isNotEmpty &&
+            addon.supportsMovies) {
+          addons.add(addon);
+        }
+      }
+      return addons;
+    } catch (_) {
+      return <StremioAddon>[];
+    }
+  }
+
+  Future<void> _saveAddons(List<StremioAddon> addons) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      prefsKey,
+      jsonEncode(addons.map((a) => a.toStorageMap()).toList()),
+    );
+  }
+
+  Future<StremioAddon> addAddon(
+    String rawManifestUrl, {
+    http.Client? httpClient,
+    Duration timeout = const Duration(seconds: 10),
+  }) async {
+    final manifestUrl = rawManifestUrl.trim();
+    final uri = Uri.tryParse(manifestUrl);
+    if (uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty) {
+      throw const StremioAddonException(
+        'Introduce una URL de manifest http o https válida.',
+      );
+    }
+    if (uri.path.toLowerCase().endsWith('.torrent')) {
+      throw const StremioAddonException(
+        'La URL debe apuntar al manifest JSON del addon, no a un torrent.',
+      );
+    }
+
+    final client = httpClient ?? http.Client();
+    final ownsClient = httpClient == null;
+    http.Response resp;
+    try {
+      resp = await client
+          .get(
+            uri,
+            headers: const {
+              'Accept': 'application/json',
+              'User-Agent': AppConstants.defaultUserAgent,
+            },
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const StremioAddonException(
+        'Tiempo de espera agotado al validar el addon. Inténtalo de nuevo.',
+      );
+    } on SocketException {
+      throw const StremioAddonException(
+        'No se pudo conectar con el servidor del addon.',
+      );
+    } on http.ClientException {
+      throw const StremioAddonException(
+        'Se perdió la conexión al validar el addon.',
+      );
+    } catch (_) {
+      throw const StremioAddonException(
+        'No se pudo validar el manifest del addon.',
+      );
+    } finally {
+      if (ownsClient) client.close();
+    }
+
+    if (resp.statusCode != 200) {
+      throw StremioAddonException(
+        'El addon respondió con error (HTTP ${resp.statusCode}).',
+      );
+    }
+
+    Map<String, dynamic> manifest;
+    try {
+      final decoded = jsonDecode(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+      if (decoded is! Map) {
+        throw const FormatException();
+      }
+      manifest = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      throw const StremioAddonException(
+        'El addon no devolvió un manifest JSON válido.',
+      );
+    }
+
+    final addon = StremioAddon.fromManifest(manifest, manifestUrl);
+    if (addon.id.isEmpty || addon.name.isEmpty) {
+      throw const StremioAddonException(
+        'El manifest del addon no incluye id o nombre.',
+      );
+    }
+    if (!addon.supportsStream) {
+      throw const StremioAddonException(
+        'El manifest no declara un recurso de streams compatible.',
+      );
+    }
+    if (!addon.supportsMovies) {
+      throw const StremioAddonException(
+        'Este addon no ofrece enlaces de películas.',
+      );
+    }
+
+    final current = [...await loadAddons()];
+    current.removeWhere(
+      (existing) =>
+          existing.id == addon.id || existing.manifestUrl == addon.manifestUrl,
+    );
+    current.add(addon);
+    await _saveAddons(current);
+    return addon;
+  }
+
+  Future<void> removeAddon(String manifestUrl) async {
+    final current = [...await loadAddons()];
+    current.removeWhere((addon) => addon.manifestUrl == manifestUrl);
+    await _saveAddons(current);
+  }
+
+  Future<List<StremioStreamSource>> fetchStreamsFromAddon(
+    StremioAddon addon, {
+    required String imdbId,
+    http.Client? httpClient,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    if (!addon.supportsMovies) return const [];
+    final uri = addon.streamUriForMovie(imdbId);
+    final client = httpClient ?? http.Client();
+    final ownsClient = httpClient == null;
+    http.Response resp;
+    try {
+      resp = await client
+          .get(
+            uri,
+            headers: const {
+              'Accept': 'application/json',
+              'User-Agent': AppConstants.defaultUserAgent,
+            },
+          )
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const StremioAddonException(
+        'Tiempo de espera agotado al consultar el addon.',
+      );
+    } on SocketException {
+      throw const StremioAddonException(
+        'No se pudo conectar con el servidor del addon.',
+      );
+    } on http.ClientException {
+      throw const StremioAddonException(
+        'Se perdió la conexión al consultar el addon.',
+      );
+    } catch (_) {
+      throw const StremioAddonException(
+        'No se pudieron cargar los enlaces del addon.',
+      );
+    } finally {
+      if (ownsClient) client.close();
+    }
+
+    if (resp.statusCode != 200) {
+      throw StremioAddonException(
+        'El addon respondió con error (HTTP ${resp.statusCode}).',
+      );
+    }
+
+    Map<String, dynamic> root;
+    try {
+      final decoded = jsonDecode(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+      if (decoded is! Map) throw const FormatException();
+      root = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      throw const StremioAddonException(
+        'El addon devolvió una respuesta de streams inválida.',
+      );
+    }
+
+    final streams = root['streams'];
+    if (streams is! List) return const [];
+    final out = <StremioStreamSource>[];
+    for (final raw in streams) {
+      final source = parseDirectStream(raw, addon: addon);
+      if (source != null) out.add(source);
+    }
+    return out;
+  }
+
+  Future<StremioStreamsResult> fetchStreamsForAddons({
+    required List<StremioAddon> addons,
+    required String imdbId,
+    http.Client? httpClient,
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final movieAddons = addons.where((a) => a.supportsMovies).toList();
+    final results = await Future.wait(
+      movieAddons.map((addon) async {
+        try {
+          final sources = await fetchStreamsFromAddon(
+            addon,
+            imdbId: imdbId,
+            httpClient: httpClient,
+            timeout: timeout,
+          );
+          return (addonName: addon.name, sources: sources, failed: false);
+        } catch (_) {
+          return (
+            addonName: addon.name,
+            sources: const <StremioStreamSource>[],
+            failed: true,
+          );
+        }
+      }),
+    );
+    final sources = <StremioStreamSource>[];
+    final failed = <String>[];
+    for (final result in results) {
+      sources.addAll(result.sources);
+      if (result.failed) failed.add(result.addonName);
+    }
+    return StremioStreamsResult(sources: sources, failedAddons: failed);
+  }
+
+  /// Returns only playable direct http/https URLs. Magnet links, torrents and
+  /// entries exposing an infoHash are intentionally discarded.
+  static StremioStreamSource? parseDirectStream(
+    dynamic raw, {
+    required StremioAddon addon,
+  }) {
+    if (raw is! Map) return null;
+    final infoHash = raw['infoHash']?.toString().trim() ?? '';
+    if (infoHash.isNotEmpty) return null;
+
+    final url = raw['url']?.toString().trim() ?? '';
+    if (url.isEmpty) return null;
+    final lowerUrl = url.toLowerCase();
+    if (lowerUrl.startsWith('magnet:') || lowerUrl.contains('.torrent')) {
+      return null;
+    }
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        !(uri.scheme == 'http' || uri.scheme == 'https') ||
+        uri.host.isEmpty) {
+      return null;
+    }
+    if (uri.path.toLowerCase().endsWith('.torrent')) return null;
+
+    final headers = <String, String>{};
+    void addHeaderMap(dynamic candidate) {
+      if (candidate is! Map) return;
+      candidate.forEach((key, value) {
+        final k = key.toString().trim();
+        final v = value?.toString().trim() ?? '';
+        if (k.isNotEmpty && v.isNotEmpty) headers[k] = v;
+      });
+    }
+
+    addHeaderMap(raw['headers']);
+    final hints = raw['behaviorHints'];
+    if (hints is Map) {
+      addHeaderMap(hints['headers']);
+      final proxy = hints['proxyHeaders'];
+      if (proxy is Map) {
+        addHeaderMap(proxy['request']);
+      }
+    }
+
+    return StremioStreamSource(
+      addonId: addon.id,
+      addonName: addon.name,
+      url: url,
+      name: raw['name']?.toString().trim() ?? '',
+      title: raw['title']?.toString().trim() ?? '',
+      description: raw['description']?.toString().trim() ?? '',
+      headers: headers,
+    );
+  }
+}

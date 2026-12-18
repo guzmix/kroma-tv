@@ -1,10 +1,21 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
 import '../../core/utils/platform_capabilities.dart';
+import '../models/stremio_addon.dart';
 import '../models/vod_item.dart';
 import 'vod_taxonomy.dart';
+
+class MediaMetadataException implements Exception {
+  final String message;
+
+  const MediaMetadataException(this.message);
+
+  @override
+  String toString() => message;
+}
 
 class EnrichedMediaMetadata {
   final double? compositeRating;
@@ -181,6 +192,93 @@ class MediaMetadataService {
     } finally {
       _activeRequests--;
     }
+  }
+
+  /// Searches Cinemeta for movies only, used by external Stremio addons.
+  Future<List<CinemetaMovie>> searchCinemetaMovies(
+    String query, {
+    http.Client? httpClient,
+    Duration timeout = const Duration(seconds: 7),
+    int limit = 8,
+  }) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.length < 2) return const [];
+
+    final client = httpClient ?? http.Client();
+    final ownsClient = httpClient == null;
+    http.Response resp;
+    try {
+      final encoded = Uri.encodeComponent(cleanQuery);
+      final uri = Uri.parse(
+        'https://v3-cinemeta.strem.io/catalog/movie/top/search=$encoded.json',
+      );
+      resp = await client
+          .get(uri, headers: const {'Accept': 'application/json'})
+          .timeout(timeout);
+    } on TimeoutException {
+      throw const MediaMetadataException(
+        'Tiempo de espera agotado al buscar en Cinemeta.',
+      );
+    } catch (_) {
+      throw const MediaMetadataException(
+        'No se pudo conectar con Cinemeta. Comprueba tu conexión.',
+      );
+    } finally {
+      if (ownsClient) client.close();
+    }
+
+    if (resp.statusCode != 200) {
+      throw MediaMetadataException(
+        'Cinemeta respondió con error (HTTP ${resp.statusCode}).',
+      );
+    }
+
+    List<dynamic> metas;
+    try {
+      final decoded = jsonDecode(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+      final rawMetas = decoded is Map ? decoded['metas'] : null;
+      if (rawMetas is! List) {
+        throw const FormatException();
+      }
+      metas = rawMetas;
+    } catch (_) {
+      throw const MediaMetadataException(
+        'Cinemeta devolvió una respuesta inválida.',
+      );
+    }
+
+    final out = <CinemetaMovie>[];
+    final seen = <String>{};
+    for (final raw in metas) {
+      if (raw is! Map) continue;
+      final type = (raw['type']?.toString() ?? 'movie').trim().toLowerCase();
+      if (type.isNotEmpty && type != 'movie') continue;
+      final imdbId =
+          (raw['imdb_id']?.toString() ?? raw['id']?.toString() ?? '').trim();
+      if (!RegExp(r'^tt\d+$').hasMatch(imdbId) || !seen.add(imdbId)) continue;
+      final name = (raw['name']?.toString() ?? '').trim();
+      if (name.isEmpty) continue;
+      final ratingRaw = raw['imdbRating']?.toString().replaceAll(',', '.');
+      final rating = ratingRaw != null ? double.tryParse(ratingRaw) : null;
+      out.add(
+        CinemetaMovie(
+          imdbId: imdbId,
+          name: name,
+          year: _parseYearPrefix(
+            raw['releaseInfo']?.toString() ?? raw['year']?.toString(),
+          ),
+          posterUrl: raw['poster']?.toString(),
+          description: raw['description']?.toString(),
+          imdbRating: rating != null && rating > 0 && rating <= 10
+              ? double.parse(rating.toStringAsFixed(1))
+              : null,
+        ),
+      );
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   /// Resolves `https://letterboxd.com/imdb/ttXXXXXXX/` and extracts JSON-LD

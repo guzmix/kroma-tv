@@ -1393,6 +1393,7 @@ class _TestVodKromaController extends KromaController {
     bool isSoftwareFallback = false,
     bool startFromBeginning = false,
     List<VodItem>? seriesEpisodes,
+    Map<String, String>? extraHeaders,
   }) async {
     playedVods.add(item);
   }
