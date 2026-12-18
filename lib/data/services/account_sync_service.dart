@@ -61,6 +61,15 @@ class AccountSyncException implements Exception {
   String toString() => message;
 }
 
+/// Thrown when the persisted Supabase session no longer maps to a valid auth
+/// user (expired/invalid token, deleted user or orphan FK in user_account_state).
+class AccountSessionExpiredException extends AccountSyncException {
+  static const String defaultMessage =
+      'Tu sesión ha caducado. Vuelve a entrar con tu correo y el código de verificación.';
+
+  const AccountSessionExpiredException([super.message = defaultMessage]);
+}
+
 class CloudSyncResult {
   final int importedPlaylists;
   final int totalCloudPlaylists;
@@ -100,24 +109,79 @@ class SupabaseAccountClient {
     };
   }
 
+  bool _looksLikeOrphanSessionError(
+    String raw, {
+    String code = '',
+    String details = '',
+  }) {
+    final cleanCode = code.trim().toUpperCase();
+    final combined = '$code $raw $details'.toLowerCase();
+    if (cleanCode == '23503') return true;
+    if (combined.contains('user_account_state_user_id_fkey')) return true;
+    if (combined.contains('foreign key constraint') &&
+        (combined.contains('user_account_state') ||
+            combined.contains('auth.users'))) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _looksLikeExpiredTokenError(String raw, {String code = ''}) {
+    final cleanCode = code.trim().toUpperCase();
+    final lower = raw.toLowerCase();
+    if (cleanCode == 'PGRST301' ||
+        cleanCode == 'PGRST302' ||
+        cleanCode == 'PGRST303') {
+      return true;
+    }
+    return lower.contains('jwt expired') ||
+        lower.contains('invalid jwt') ||
+        lower.contains('user from sub claim in jwt does not exist') ||
+        lower.contains('invalid refresh token');
+  }
+
   String _extractErrorMessage(http.Response resp, String fallback) {
     try {
       final decoded = jsonDecode(resp.body);
       if (decoded is Map<String, dynamic>) {
+        final code = (decoded['code'] ?? '').toString();
+        final details = (decoded['details'] ?? '').toString();
+        final hint = (decoded['hint'] ?? '').toString();
+        if (_looksLikeOrphanSessionError(
+          '',
+          code: code,
+          details: '$details $hint',
+        )) {
+          return AccountSessionExpiredException.defaultMessage;
+        }
         final msg = (decoded['msg'] ??
                 decoded['error_description'] ??
                 decoded['message'] ??
                 decoded['error'])
             ?.toString();
         if (msg != null && msg.trim().isNotEmpty) {
-          return _localizeSupabaseError(msg.trim());
+          return _localizeSupabaseError(
+            msg.trim(),
+            code: code,
+            details: '$details $hint',
+          );
         }
       }
     } catch (_) {}
     return '$fallback (HTTP ${resp.statusCode})';
   }
 
-  String _localizeSupabaseError(String raw) {
+  String _localizeSupabaseError(
+    String raw, {
+    String code = '',
+    String details = '',
+  }) {
+    if (_looksLikeOrphanSessionError(raw, code: code, details: details)) {
+      return AccountSessionExpiredException.defaultMessage;
+    }
+    if (_looksLikeExpiredTokenError('$raw $details', code: code)) {
+      return AccountSessionExpiredException.defaultMessage;
+    }
     final lower = raw.toLowerCase();
     if (lower.contains('rate limit') || lower.contains('too many requests')) {
       return 'Demasiados intentos de correo. Espera unos minutos o configura un SMTP gratuito en Supabase.';
@@ -133,6 +197,17 @@ class SupabaseAccountClient {
       return 'Falta crear la tabla en Supabase. Ejecuta supabase/schema.sql en el SQL Editor.';
     }
     return raw;
+  }
+
+  Never _throwResponseError(http.Response resp, String fallback) {
+    if (resp.statusCode == 401 || resp.statusCode == 403) {
+      throw const AccountSessionExpiredException();
+    }
+    final message = _extractErrorMessage(resp, fallback);
+    if (message == AccountSessionExpiredException.defaultMessage) {
+      throw const AccountSessionExpiredException();
+    }
+    throw AccountSyncException(message);
   }
 
   /// Sends a passwordless 6-digit OTP email via Supabase GoTrue.
@@ -200,11 +275,34 @@ class SupabaseAccountClient {
         .timeout(const Duration(seconds: 15));
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw AccountSyncException(
-        _extractErrorMessage(resp, 'La sesión ha caducado. Vuelve a entrar'),
-      );
+      _throwResponseError(resp, 'La sesión ha caducado. Vuelve a entrar');
     }
     return _parseSessionResponse(resp.body, fallbackEmail: current.email);
+  }
+
+  /// Validates the access token against GoTrue and returns the real auth user id.
+  Future<String> fetchAuthUserId(
+    SupabaseConfig config,
+    String accessToken,
+  ) async {
+    final uri = Uri.parse('${config.normalizedUrl}/auth/v1/user');
+    final resp = await _http
+        .get(
+          uri,
+          headers: _headers(config, bearerToken: accessToken),
+        )
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode < 200 || resp.statusCode >= 300) {
+      _throwResponseError(resp, 'No se pudo validar la sesión');
+    }
+    try {
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map<String, dynamic>) {
+        final id = (decoded['id'] as String?)?.trim() ?? '';
+        if (id.isNotEmpty) return id;
+      }
+    } catch (_) {}
+    throw const AccountSessionExpiredException();
   }
 
   /// Best-effort logout on Supabase Auth.
@@ -239,9 +337,7 @@ class SupabaseAccountClient {
         .timeout(const Duration(seconds: 15));
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw AccountSyncException(
-        _extractErrorMessage(resp, 'No se pudo descargar la copia en la nube'),
-      );
+      _throwResponseError(resp, 'No se pudo descargar la copia en la nube');
     }
     final decoded = jsonDecode(resp.body);
     if (decoded is List && decoded.isNotEmpty && decoded.first is Map) {
@@ -274,9 +370,7 @@ class SupabaseAccountClient {
         .timeout(const Duration(seconds: 15));
 
     if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw AccountSyncException(
-        _extractErrorMessage(resp, 'No se pudo guardar en la nube'),
-      );
+      _throwResponseError(resp, 'No se pudo guardar en la nube');
     }
   }
 
@@ -371,9 +465,12 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
   static const _prefLastSyncKey = 'kroma_account_last_sync_ms';
   static const _prefSyncEpochKey = 'kroma_account_sync_epoch_v1';
 
-  final SupabaseAccountClient _client = SupabaseAccountClient();
+  final SupabaseAccountClient _client;
   Timer? _pushDebounce;
   bool _syncInFlight = false;
+
+  AccountSyncNotifier({SupabaseAccountClient? client})
+      : _client = client ?? SupabaseAccountClient();
 
   String _generateSyncEpoch() =>
       'ep_${DateTime.now().toUtc().millisecondsSinceEpoch}';
@@ -435,9 +532,32 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     required String url,
     required String anonKey,
   }) async {
+    final previous = state.config;
+    final cleanUrl = url.trim();
+    final normalizedInputUrl = cleanUrl.endsWith('/')
+        ? cleanUrl.substring(0, cleanUrl.length - 1)
+        : cleanUrl;
+    final inputKey = anonKey.trim();
     await SupabaseConfig.saveOverride(url: url, anonKey: anonKey);
     final updated = await SupabaseConfig.load();
-    state = state.copyWith(config: updated, clearError: true);
+    final serverChanged =
+        normalizedInputUrl != previous.normalizedUrl ||
+            inputKey != previous.anonKey.trim() ||
+            updated.normalizedUrl != previous.normalizedUrl ||
+            updated.anonKey.trim() != previous.anonKey.trim();
+    if (serverChanged) {
+      _pushDebounce?.cancel();
+      await _clearPersistedSession();
+      state = state.copyWith(
+        config: updated,
+        clearSession: true,
+        clearLastSync: true,
+        clearSyncProgress: true,
+        clearError: true,
+      );
+    } else {
+      state = state.copyWith(config: updated, clearError: true);
+    }
   }
 
   Future<void> sendOtpCode(String email) async {
@@ -506,6 +626,9 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
           .read(kromaControllerProvider.notifier)
           .reloadLibrary(autoSelectFirstGroup: true);
       return result;
+    } on AccountSessionExpiredException catch (e) {
+      await _invalidateOrphanSession(e.message);
+      rethrow;
     } catch (e) {
       final msg = e.toString().replaceFirst('Exception: ', '');
       state = state.copyWith(
@@ -554,7 +677,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     onProgress?.call('Sincronizando con la nube...');
 
     try {
-      final session = await _ensureFreshSession();
+      final session = await _ensureValidatedSession();
       final db = AppDatabase.instance;
       final repo = IptvRepository(db: db);
       final prefs = await SharedPreferences.getInstance();
@@ -702,6 +825,9 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
         appliedRemote: true,
         replacedLocalFromCloud: shouldReplaceLocal,
       );
+    } on AccountSessionExpiredException catch (e) {
+      await _invalidateOrphanSession(e.message);
+      rethrow;
     } catch (e) {
       final msg = e.toString().replaceFirst('Exception: ', '');
       state = state.copyWith(
@@ -730,7 +856,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     _syncInFlight = true;
     var needsCloudReplace = false;
     try {
-      final session = await _ensureFreshSession();
+      final session = await _ensureValidatedSession();
       final prefs = await SharedPreferences.getInstance();
       final localEpoch = prefs.getString(_prefSyncEpochKey) ?? '';
       final remote = await _client.fetchState(state.config, session);
@@ -775,6 +901,8 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       final now = DateTime.now();
       await prefs.setInt(_prefLastSyncKey, now.millisecondsSinceEpoch);
       state = state.copyWith(lastSyncAt: now, clearError: true);
+    } on AccountSessionExpiredException catch (e) {
+      await _invalidateOrphanSession(e.message);
     } catch (_) {
       // Non-blocking: local SQLite remains source of truth until next online sync.
     } finally {
@@ -792,10 +920,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     if (session != null && state.isConfigured) {
       await _client.signOut(state.config, session);
     }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_prefSessionKey);
-    await prefs.remove(_prefLastSyncKey);
-    await prefs.remove(_prefSyncEpochKey);
+    await _clearPersistedSession();
     state = state.copyWith(
       clearSession: true,
       clearLastSync: true,
@@ -803,6 +928,26 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       clearError: true,
       isBusy: false,
       isSyncing: false,
+    );
+  }
+
+  Future<void> _clearPersistedSession() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefSessionKey);
+    await prefs.remove(_prefLastSyncKey);
+    await prefs.remove(_prefSyncEpochKey);
+  }
+
+  Future<void> _invalidateOrphanSession(String message) async {
+    _pushDebounce?.cancel();
+    await _clearPersistedSession();
+    state = state.copyWith(
+      clearSession: true,
+      clearLastSync: true,
+      clearSyncProgress: true,
+      isBusy: false,
+      isSyncing: false,
+      lastError: message,
     );
   }
 
@@ -816,6 +961,18 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     await _persistSession(refreshed);
     state = state.copyWith(session: refreshed);
     return refreshed;
+  }
+
+  Future<AccountSession> _ensureValidatedSession() async {
+    final session = await _ensureFreshSession();
+    final actualUserId = await _client.fetchAuthUserId(
+      state.config,
+      session.accessToken,
+    );
+    if (actualUserId != session.userId) {
+      throw const AccountSessionExpiredException();
+    }
+    return session;
   }
 
   Future<void> _persistSession(AccountSession session) async {

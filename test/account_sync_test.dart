@@ -1,7 +1,9 @@
 import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/testing.dart';
 import 'package:kroma_tv/core/config/supabase_config.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
@@ -339,6 +341,222 @@ void main() {
       expect(fetched!.playlists.single.name, 'Principal');
       expect(fetched.hiddenGroups, ['Oculto']);
       expect(fetched.syncEpoch, 'ep_1700000000000');
+    });
+
+    test('fetchAuthUserId validates access token and rejects 401/403', () async {
+      final mock = MockClient((req) async {
+        expect(req.url.path, '/auth/v1/user');
+        if (req.headers['Authorization'] == 'Bearer good-token') {
+          return http.Response(jsonEncode({'id': 'uid-42'}), 200);
+        }
+        return http.Response(
+          jsonEncode({
+            'code': 'PGRST301',
+            'msg': 'JWT expired',
+          }),
+          401,
+        );
+      });
+
+      final client = SupabaseAccountClient(httpClient: mock);
+      expect(await client.fetchAuthUserId(config, 'good-token'), 'uid-42');
+
+      await expectLater(
+        client.fetchAuthUserId(config, 'expired-token'),
+        throwsA(
+          isA<AccountSessionExpiredException>().having(
+            (e) => e.message,
+            'message',
+            AccountSessionExpiredException.defaultMessage,
+          ),
+        ),
+      );
+    });
+
+    test('upsertState translates FK 23503 orphan session error', () async {
+      final mock = MockClient((req) async {
+        return http.Response(
+          jsonEncode({
+            'code': '23503',
+            'details':
+                'Key (user_id)=(00000000-0000-0000-0000-000000000000) is not present in table "users".',
+            'hint': null,
+            'message':
+                'insert or update on table "user_account_state" violates foreign key constraint "user_account_state_user_id_fkey"',
+          }),
+          409,
+        );
+      });
+
+      final client = SupabaseAccountClient(httpClient: mock);
+      final session = AccountSession(
+        userId: 'uid-orphan',
+        email: 'usuario@ejemplo.com',
+        accessToken: 'jwt-access',
+        refreshToken: 'jwt-refresh',
+        expiresAtUtc: DateTime.now().toUtc().add(const Duration(hours: 1)),
+      );
+
+      await expectLater(
+        client.upsertState(config, session, const CloudSyncPayload()),
+        throwsA(
+          isA<AccountSessionExpiredException>().having(
+            (e) => e.message,
+            'message',
+            AccountSessionExpiredException.defaultMessage,
+          ),
+        ),
+      );
+    });
+  });
+
+  group('AccountSyncNotifier orphan session recovery', () {
+    const verifyBody = {
+      'access_token': 'jwt-access',
+      'refresh_token': 'jwt-refresh',
+      'expires_in': 3600,
+      'user': {'id': 'uid-orphan', 'email': 'usuario@ejemplo.com'},
+    };
+
+    test('FK error during sync clears local session and surfaces actionable message',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'local_user_data': 'keep-me',
+      });
+      final mock = MockClient((req) async {
+        if (req.url.path == '/auth/v1/verify') {
+          return http.Response(jsonEncode(verifyBody), 200);
+        }
+        if (req.url.path == '/auth/v1/user') {
+          return http.Response(jsonEncode({'id': 'uid-orphan'}), 200);
+        }
+        if (req.url.path == '/rest/v1/user_account_state') {
+          return http.Response(
+            jsonEncode({
+              'code': '23503',
+              'details':
+                  'Key (user_id)=(uid-orphan) is not present in table "users".',
+              'message':
+                  'insert or update on table "user_account_state" violates foreign key constraint "user_account_state_user_id_fkey"',
+            }),
+            409,
+          );
+        }
+        return http.Response('unexpected', 500);
+      });
+      final client = SupabaseAccountClient(httpClient: mock);
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(client: client),
+          ),
+        ],
+      );
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      Object? thrown;
+      try {
+        await notifier.verifyOtpAndSync(
+          email: 'usuario@ejemplo.com',
+          code: '123456',
+        );
+      } catch (e) {
+        thrown = e;
+      }
+
+      expect(thrown, isA<AccountSessionExpiredException>());
+      expect(
+        thrown.toString(),
+        AccountSessionExpiredException.defaultMessage,
+      );
+      expect(thrown.toString(), isNot(contains('foreign key')));
+      final snap = container.read(accountSyncProvider);
+      expect(snap.session, isNull);
+      expect(snap.lastSyncAt, isNull);
+      expect(snap.lastError, AccountSessionExpiredException.defaultMessage);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('kroma_account_session_v1'), isNull);
+      expect(prefs.getInt('kroma_account_last_sync_ms'), isNull);
+      expect(prefs.getString('kroma_account_sync_epoch_v1'), isNull);
+      expect(prefs.getString('local_user_data'), 'keep-me');
+    });
+
+    test('401 from auth user validation clears orphan session', () async {
+      SharedPreferences.setMockInitialValues({});
+      final mock = MockClient((req) async {
+        if (req.url.path == '/auth/v1/verify') {
+          return http.Response(jsonEncode(verifyBody), 200);
+        }
+        if (req.url.path == '/auth/v1/user') {
+          return http.Response(
+            jsonEncode({'code': 'PGRST301', 'msg': 'JWT expired'}),
+            401,
+          );
+        }
+        return http.Response('unexpected', 500);
+      });
+      final client = SupabaseAccountClient(httpClient: mock);
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(client: client),
+          ),
+        ],
+      );
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await expectLater(
+        notifier.verifyOtpAndSync(
+          email: 'usuario@ejemplo.com',
+          code: '123456',
+        ),
+        throwsA(isA<AccountSessionExpiredException>()),
+      );
+      expect(container.read(accountSyncProvider).session, isNull);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('kroma_account_session_v1'), isNull);
+    });
+
+    test('saveServerConfig invalidates persisted session when server changes',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        'kroma_account_session_v1': jsonEncode({
+          'user_id': 'uid-old',
+          'email': 'usuario@ejemplo.com',
+          'access_token': 'old-token',
+          'refresh_token': '',
+          'expires_at_utc': '2030-01-01T00:00:00.000Z',
+        }),
+        'kroma_account_last_sync_ms': 1700000000000,
+        'kroma_account_sync_epoch_v1': 'ep_old',
+      });
+      final mock = MockClient(
+        (req) async => http.Response('unexpected', 500),
+      );
+      final client = SupabaseAccountClient(httpClient: mock);
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(client: client),
+          ),
+        ],
+      );
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.saveServerConfig(
+        url: 'https://otro-proyecto.supabase.co',
+        anonKey: 'otra-anon-key',
+      );
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getString('kroma_account_session_v1'), isNull);
+      expect(prefs.getInt('kroma_account_last_sync_ms'), isNull);
+      expect(prefs.getString('kroma_account_sync_epoch_v1'), isNull);
+      expect(container.read(accountSyncProvider).session, isNull);
+      expect(container.read(accountSyncProvider).lastSyncAt, isNull);
     });
   });
 
