@@ -2516,7 +2516,8 @@ class AppDatabase {
   }
 
   /// Marks one or more VOD items (single episode or full season) as watched or unwatched.
-  /// Returns the timestamp written (`nowMs` when watched, `null` when unwatched).
+  /// Returns the timestamp written. Unmarking writes a newer timestamp with
+  /// `is_watched = 0` so the tombstone syncs across devices.
   Future<int?> setVodEpisodesWatched(
     List<int> vodIds, {
     required bool watched,
@@ -2524,7 +2525,7 @@ class AppDatabase {
     final ids = vodIds.toSet().toList();
     if (ids.isEmpty) return null;
     final db = await database;
-    final nowMs = watched ? DateTime.now().millisecondsSinceEpoch : null;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
       final batch = txn.batch();
       for (final id in ids) {
@@ -2683,17 +2684,21 @@ class AppDatabase {
   }
 
   /// Removes a movie or an entire series from the Continue Watching shelf.
+  /// Writes a newer cleared tombstone so the removal also propagates in sync.
   Future<void> clearVodResume(VodItem item) async {
     final db = await database;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cleared = <String, Object?>{
+      'resume_position_sec': 0,
+      'is_watched': 0,
+      'last_watched_ms': nowMs,
+    };
     if (item.contentType == MediaContentType.series &&
         item.seriesName != null &&
         item.seriesName!.trim().isNotEmpty) {
       await db.update(
         'vod_items',
-        {
-          'resume_position_sec': 0,
-          'last_watched_ms': null,
-        },
+        cleared,
         where: "content_type = 'series' AND series_name = ?",
         whereArgs: [item.seriesName!.trim()],
       );
@@ -2702,10 +2707,7 @@ class AppDatabase {
     if (item.id == null) return;
     await db.update(
       'vod_items',
-      {
-        'resume_position_sec': 0,
-        'last_watched_ms': null,
-      },
+      cleared,
       where: 'id = ?',
       whereArgs: [item.id],
     );
@@ -3153,7 +3155,7 @@ class AppDatabase {
         'last_watched_ms',
         'is_watched',
       ],
-      where: 'last_watched_ms IS NOT NULL AND (resume_position_sec > 0 OR is_watched = 1)',
+      where: 'last_watched_ms IS NOT NULL',
       orderBy: 'last_watched_ms DESC',
       limit: 2000,
     );
@@ -3334,13 +3336,12 @@ class AppDatabase {
         if (prog.lastWatchedMs <= 0) continue;
         final watchedInt = prog.isWatched ? 1 : 0;
         final resumeSec = prog.isWatched ? 0 : prog.resumePositionSec;
-        int updated = 0;
-        if (prog.streamUrl.isNotEmpty) {
-          updated = await txn.rawUpdate(
+        Future<int> updateProgress(String where, List<Object?> whereArgs) {
+          return txn.rawUpdate(
             '''
             UPDATE vod_items
             SET is_watched = ?, resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
-            WHERE stream_url = ?
+            WHERE $where
               AND (last_watched_ms IS NULL OR last_watched_ms < ? OR (last_watched_ms = ? AND is_watched = 0 AND ? = 1))
             ''',
             [
@@ -3348,60 +3349,63 @@ class AppDatabase {
               resumeSec,
               prog.durationSec,
               prog.lastWatchedMs,
-              prog.streamUrl,
+              ...whereArgs,
               prog.lastWatchedMs,
               prog.lastWatchedMs,
               watchedInt,
             ],
           );
         }
+
+        int updated = 0;
+        if (prog.streamUrl.isNotEmpty) {
+          updated = await updateProgress('stream_url = ?', [prog.streamUrl]);
+        }
         if (updated == 0 && prog.normalizedTitle.isNotEmpty) {
           if (prog.seasonNumber != null && prog.episodeNumber != null) {
-            await txn.rawUpdate(
-              '''
-              UPDATE vod_items
-              SET is_watched = ?, resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
-              WHERE content_type = ?
-                AND normalized_title = ?
-                AND season_number = ?
-                AND episode_number = ?
-                AND (last_watched_ms IS NULL OR last_watched_ms < ? OR (last_watched_ms = ? AND is_watched = 0 AND ? = 1))
-              ''',
+            updated = await updateProgress(
+              'content_type = ? AND normalized_title = ? AND season_number = ? AND episode_number = ?',
               [
-                watchedInt,
-                resumeSec,
-                prog.durationSec,
-                prog.lastWatchedMs,
                 prog.contentType,
                 prog.normalizedTitle,
                 prog.seasonNumber,
                 prog.episodeNumber,
-                prog.lastWatchedMs,
-                prog.lastWatchedMs,
-                watchedInt,
               ],
             );
           } else {
-            await txn.rawUpdate(
-              '''
-              UPDATE vod_items
-              SET is_watched = ?, resume_position_sec = ?, duration_sec = ?, last_watched_ms = ?
-              WHERE content_type = ?
-                AND normalized_title = ?
-                AND (last_watched_ms IS NULL OR last_watched_ms < ? OR (last_watched_ms = ? AND is_watched = 0 AND ? = 1))
-              ''',
-              [
-                watchedInt,
-                resumeSec,
-                prog.durationSec,
-                prog.lastWatchedMs,
-                prog.contentType,
-                prog.normalizedTitle,
-                prog.lastWatchedMs,
-                prog.lastWatchedMs,
-                watchedInt,
-              ],
+            updated = await updateProgress(
+              'content_type = ? AND normalized_title = ?',
+              [prog.contentType, prog.normalizedTitle],
             );
+          }
+        }
+        if (updated == 0 &&
+            prog.contentType == 'series' &&
+            prog.seasonNumber != null &&
+            prog.episodeNumber != null &&
+            prog.seriesName != null &&
+            prog.seriesName!.trim().isNotEmpty) {
+          final targetSeriesNorm =
+              ChannelNameNormalizer.normalize(prog.seriesName!);
+          if (targetSeriesNorm.isNotEmpty) {
+            final candidates = await txn.query(
+              'vod_items',
+              columns: ['id', 'series_name', 'clean_title'],
+              where:
+                  "content_type = 'series' AND season_number = ? AND episode_number = ?",
+              whereArgs: [prog.seasonNumber, prog.episodeNumber],
+            );
+            for (final row in candidates) {
+              final rawSeries = (row['series_name'] as String?)?.trim() ?? '';
+              final candidateNorm = ChannelNameNormalizer.normalize(
+                rawSeries.isNotEmpty
+                    ? rawSeries
+                    : ((row['clean_title'] as String?) ?? ''),
+              );
+              if (candidateNorm != targetSeriesNorm) continue;
+              updated += await updateProgress('id = ?', [row['id']]);
+              if (updated > 0) break;
+            }
           }
         }
       }

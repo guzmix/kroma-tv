@@ -3,8 +3,8 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:kroma_tv/core/config/supabase_config.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/cloud_sync_payload.dart';
@@ -420,6 +420,8 @@ void main() {
 
     test('FK error during sync clears local session and surfaces actionable message',
         () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
       SharedPreferences.setMockInitialValues({
         'local_user_data': 'keep-me',
       });
@@ -448,7 +450,7 @@ void main() {
       final container = ProviderContainer.test(
         overrides: [
           accountSyncProvider.overrideWith(
-            () => AccountSyncNotifier(client: client),
+            () => AccountSyncNotifier(client: client, db: db),
           ),
         ],
       );
@@ -483,6 +485,8 @@ void main() {
     });
 
     test('401 from auth user validation clears orphan session', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
       SharedPreferences.setMockInitialValues({});
       final mock = MockClient((req) async {
         if (req.url.path == '/auth/v1/verify') {
@@ -500,7 +504,7 @@ void main() {
       final container = ProviderContainer.test(
         overrides: [
           accountSyncProvider.overrideWith(
-            () => AccountSyncNotifier(client: client),
+            () => AccountSyncNotifier(client: client, db: db),
           ),
         ],
       );
@@ -521,6 +525,8 @@ void main() {
 
     test('saveServerConfig invalidates persisted session when server changes',
         () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
       SharedPreferences.setMockInitialValues({
         'kroma_account_session_v1': jsonEncode({
           'user_id': 'uid-old',
@@ -539,7 +545,7 @@ void main() {
       final container = ProviderContainer.test(
         overrides: [
           accountSyncProvider.overrideWith(
-            () => AccountSyncNotifier(client: client),
+            () => AccountSyncNotifier(client: client, db: db),
           ),
         ],
       );
@@ -651,6 +657,442 @@ void main() {
       expect(exported.vodProgress.length, 1);
       expect(exported.vodProgress.single.streamUrl, 'https://vod/mentalista_s6e4.mkv');
       expect(exported.vodProgress.single.isWatched, isTrue);
+    });
+  });
+
+  group('VOD progress sync across stale epochs, unwatch tombstones and fallback matching', () {
+    Map<String, dynamic> verifyResponse() => {
+          'access_token': 'jwt-access',
+          'refresh_token': 'jwt-refresh',
+          'expires_in': 3600,
+          'user': {'id': 'uid-sync', 'email': 'usuario@ejemplo.com'},
+        };
+
+    Future<int> insertPlaylistAndEpisode(
+      AppDatabase db, {
+      String streamUrl = 'https://vod/show_s1e1.mkv',
+      String seriesName = 'Show',
+      String normalizedTitle = 'show',
+      int lastWatchedMs = 2000,
+      int isWatched = 1,
+      int resumeSec = 0,
+    }) async {
+      final raw = await db.database;
+      final plId = await raw.insert('playlists', {
+        'name': 'Lista',
+        'type': 'm3uUrl',
+        'url_or_path': 'https://iptv.test/main.m3u',
+        'user_agent': 'VLC/3.0',
+      });
+      return raw.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': '$seriesName S01E01',
+        'clean_title': seriesName,
+        'normalized_title': normalizedTitle,
+        'group_name': 'Series',
+        'stream_url': streamUrl,
+        'series_name': seriesName,
+        'season_number': 1,
+        'episode_number': 1,
+        'resume_position_sec': resumeSec,
+        'duration_sec': 2400,
+        'last_watched_ms': lastWatchedMs,
+        'is_watched': isWatched,
+      });
+    }
+
+    test('syncNow preserves and uploads newer local vodProgress on stale epoch',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await insertPlaylistAndEpisode(db, lastWatchedMs: 2000, isWatched: 1);
+
+      Map<String, Object?>? remoteRow;
+      final upserts = <Map<String, dynamic>>[];
+      final mock = MockClient((req) async {
+        if (req.url.path == '/auth/v1/verify') {
+          return http.Response(jsonEncode(verifyResponse()), 200);
+        }
+        if (req.url.path == '/auth/v1/user') {
+          return http.Response(jsonEncode({'id': 'uid-sync'}), 200);
+        }
+        if (req.method == 'GET' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          return http.Response(
+            jsonEncode(remoteRow == null ? [] : [remoteRow]),
+            200,
+          );
+        }
+        if (req.method == 'POST' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          upserts.add(body);
+          remoteRow = body;
+          return http.Response('', 201);
+        }
+        return http.Response('unexpected', 500);
+      });
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(
+              client: SupabaseAccountClient(httpClient: mock),
+              db: db,
+              reloadLibrary: (_) async {},
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      // Seed session + local data via empty-cloud first login.
+      await notifier.verifyOtpAndSync(
+        email: 'usuario@ejemplo.com',
+        code: '123456',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('kroma_account_sync_epoch_v1', 'ep_old');
+
+      // Remote has a newer epoch and an older unwatched value for the same item.
+      remoteRow = {
+        'playlists': const [],
+        'favorite_channels': const [],
+        'hidden_groups': ['CloudHidden'],
+        'recent_channels': const [],
+        'favorite_vods': const [],
+        'vod_progress': [
+          {
+            'content_type': 'series',
+            'stream_url': 'https://vod/show_s1e1.mkv',
+            'normalized_title': 'show',
+            'series_name': 'Show',
+            'season_number': 1,
+            'episode_number': 1,
+            'resume_position_sec': 0,
+            'duration_sec': 2400,
+            'last_watched_ms': 1000,
+            'is_watched': false,
+          },
+        ],
+        'sync_epoch': 'ep_remote_new',
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      upserts.clear();
+
+      await notifier.syncNow();
+
+      expect(upserts, hasLength(1));
+      final pushedProgress = (upserts.last['vod_progress'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((p) => p['content_type'] == 'series');
+      expect(pushedProgress['last_watched_ms'], 2000);
+      expect(pushedProgress['is_watched'], isTrue);
+      expect(upserts.last['sync_epoch'], 'ep_remote_new');
+      expect(
+        (upserts.last['hidden_groups'] as List).cast<String>(),
+        ['CloudHidden'],
+      );
+
+      final exported = await db.exportCloudSyncPayload();
+      expect(exported.hiddenGroups, ['CloudHidden']);
+      final localProgress = exported.vodProgress
+          .firstWhere((p) => p.streamUrl == 'https://vod/show_s1e1.mkv');
+      expect(localProgress.lastWatchedMs, 2000);
+      expect(localProgress.isWatched, isTrue);
+      expect(prefs.getString('kroma_account_sync_epoch_v1'), 'ep_remote_new');
+    });
+
+    test('silent push on stale epoch uploads local progress and reloads UI',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await insertPlaylistAndEpisode(db, lastWatchedMs: 2000, isWatched: 1);
+
+      Map<String, Object?>? remoteRow;
+      final upserts = <Map<String, dynamic>>[];
+      final mock = MockClient((req) async {
+        if (req.url.path == '/auth/v1/verify') {
+          return http.Response(jsonEncode(verifyResponse()), 200);
+        }
+        if (req.url.path == '/auth/v1/user') {
+          return http.Response(jsonEncode({'id': 'uid-sync'}), 200);
+        }
+        if (req.method == 'GET' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          return http.Response(
+            jsonEncode(remoteRow == null ? [] : [remoteRow]),
+            200,
+          );
+        }
+        if (req.method == 'POST' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          upserts.add(body);
+          remoteRow = body;
+          return http.Response('', 201);
+        }
+        return http.Response('unexpected', 500);
+      });
+      final reloads = <bool>[];
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(
+              client: SupabaseAccountClient(httpClient: mock),
+              db: db,
+              reloadLibrary: (autoSelect) async => reloads.add(autoSelect),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.verifyOtpAndSync(
+        email: 'usuario@ejemplo.com',
+        code: '123456',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('kroma_account_sync_epoch_v1', 'ep_old');
+      reloads.clear();
+
+      remoteRow = {
+        'playlists': const [],
+        'favorite_channels': const [],
+        'hidden_groups': ['CloudHidden'],
+        'recent_channels': const [],
+        'favorite_vods': const [],
+        'vod_progress': [
+          {
+            'content_type': 'series',
+            'stream_url': 'https://vod/show_s1e1.mkv',
+            'normalized_title': 'show',
+            'series_name': 'Show',
+            'season_number': 1,
+            'episode_number': 1,
+            'resume_position_sec': 0,
+            'duration_sec': 2400,
+            'last_watched_ms': 1000,
+            'is_watched': false,
+          },
+        ],
+        'sync_epoch': 'ep_remote_new',
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      upserts.clear();
+
+      await notifier.pushLocalStateNowForTesting();
+
+      expect(upserts, hasLength(1));
+      final pushedProgress = (upserts.last['vod_progress'] as List)
+          .cast<Map<String, dynamic>>()
+          .firstWhere((p) => p['content_type'] == 'series');
+      expect(pushedProgress['last_watched_ms'], 2000);
+      expect(pushedProgress['is_watched'], isTrue);
+      expect(upserts.last['sync_epoch'], 'ep_remote_new');
+      expect(reloads, isNotEmpty);
+      expect(reloads.last, isFalse);
+
+      final exported = await db.exportCloudSyncPayload();
+      expect(exported.hiddenGroups, ['CloudHidden']);
+      final localProgress = exported.vodProgress
+          .firstWhere((p) => p.streamUrl == 'https://vod/show_s1e1.mkv');
+      expect(localProgress.lastWatchedMs, 2000);
+      expect(localProgress.isWatched, isTrue);
+    });
+
+    test('initial login still fully replaces local progress from cloud',
+        () async {
+      SharedPreferences.setMockInitialValues({});
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await insertPlaylistAndEpisode(
+        db,
+        streamUrl: 'https://vod/local_only.mkv',
+        lastWatchedMs: 5000,
+        isWatched: 1,
+      );
+
+      final upserts = <Map<String, dynamic>>[];
+      final remoteRow = {
+        'playlists': const [],
+        'favorite_channels': const [],
+        'hidden_groups': ['CloudHidden'],
+        'recent_channels': const [],
+        'favorite_vods': const [],
+        'vod_progress': const [],
+        'sync_epoch': 'ep_cloud',
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      final mock = MockClient((req) async {
+        if (req.url.path == '/auth/v1/verify') {
+          return http.Response(jsonEncode(verifyResponse()), 200);
+        }
+        if (req.url.path == '/auth/v1/user') {
+          return http.Response(jsonEncode({'id': 'uid-sync'}), 200);
+        }
+        if (req.method == 'GET' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          return http.Response(jsonEncode([remoteRow]), 200);
+        }
+        if (req.method == 'POST' &&
+            req.url.path == '/rest/v1/user_account_state') {
+          upserts.add(jsonDecode(req.body) as Map<String, dynamic>);
+          return http.Response('', 201);
+        }
+        return http.Response('unexpected', 500);
+      });
+      final container = ProviderContainer.test(
+        overrides: [
+          accountSyncProvider.overrideWith(
+            () => AccountSyncNotifier(
+              client: SupabaseAccountClient(httpClient: mock),
+              db: db,
+              reloadLibrary: (_) async {},
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(accountSyncProvider.notifier);
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.verifyOtpAndSync(
+        email: 'usuario@ejemplo.com',
+        code: '123456',
+      );
+
+      expect(upserts, isEmpty);
+      final raw = await db.database;
+      final rows = await raw.query('vod_items');
+      expect(rows.single['is_watched'], 0);
+      expect(rows.single['last_watched_ms'], isNull);
+      expect(rows.single['resume_position_sec'], 0);
+    });
+
+    test('unwatching writes newer tombstone that travels and clears remote watched',
+        () async {
+      final dbA = await AppDatabase.openInMemoryForTesting();
+      final dbB = await AppDatabase.openInMemoryForTesting();
+      addTearDown(() async {
+        await dbA.closeForTesting();
+        await dbB.closeForTesting();
+      });
+      final idA = await insertPlaylistAndEpisode(
+        dbA,
+        lastWatchedMs: 1000,
+        isWatched: 1,
+        resumeSec: 500,
+      );
+      await insertPlaylistAndEpisode(
+        dbB,
+        lastWatchedMs: 1000,
+        isWatched: 1,
+        resumeSec: 500,
+      );
+
+      final unmarkTs = await dbA.setVodEpisodesWatched([idA], watched: false);
+      expect(unmarkTs, greaterThan(1000));
+
+      final localExport = await dbA.exportCloudSyncPayload();
+      final localProgress = localExport.vodProgress.single;
+      expect(localProgress.isWatched, isFalse);
+      expect(localProgress.resumePositionSec, 0);
+      expect(localProgress.lastWatchedMs, unmarkTs);
+
+      const remote = CloudSyncPayload(
+        syncEpoch: 'ep_remote',
+        vodProgress: [
+          CloudVodProgress(
+            contentType: 'series',
+            streamUrl: 'https://vod/show_s1e1.mkv',
+            normalizedTitle: 'show',
+            seriesName: 'Show',
+            seasonNumber: 1,
+            episodeNumber: 1,
+            resumePositionSec: 500,
+            durationSec: 2400,
+            lastWatchedMs: 1000,
+            isWatched: true,
+          ),
+        ],
+      );
+      final merged = localExport.mergeWith(remote);
+      final mergedProgress = merged.vodProgress.single;
+      expect(mergedProgress.isWatched, isFalse);
+      expect(mergedProgress.lastWatchedMs, unmarkTs);
+
+      await dbB.applyCloudSyncPayload(merged);
+      final rawB = await dbB.database;
+      final rowB = (await rawB.query('vod_items')).single;
+      expect(rowB['is_watched'], 0);
+      expect(rowB['resume_position_sec'], 0);
+      expect(rowB['last_watched_ms'], unmarkTs);
+    });
+
+    test('clearVodResume writes cleared tombstone and apply matches normalized series fallback',
+        () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      final id = await insertPlaylistAndEpisode(
+        db,
+        lastWatchedMs: 1000,
+        isWatched: 1,
+        resumeSec: 500,
+      );
+      final before = await db.getEpisodesForSeries('Show');
+      await db.clearVodResume(before.single);
+      final exported = await db.exportCloudSyncPayload();
+      final cleared = exported.vodProgress.single;
+      expect(cleared.isWatched, isFalse);
+      expect(cleared.resumePositionSec, 0);
+      expect(cleared.lastWatchedMs, greaterThan(1000));
+
+      final raw = await db.database;
+      await raw.delete('vod_items', where: 'id = ?', whereArgs: [id]);
+
+      // Different stream URL/title, same normalized series + season + episode.
+      final fallbackRow = await insertPlaylistAndEpisode(
+        db,
+        streamUrl: 'https://another-cdn.test/show_alt.mkv',
+        seriesName: 'Show (1080p)',
+        normalizedTitle: 'other_title',
+        lastWatchedMs: 1000,
+        isWatched: 0,
+        resumeSec: 120,
+      );
+      await db.applyCloudSyncPayload(
+        CloudSyncPayload(
+          vodProgress: [
+            const CloudVodProgress(
+              contentType: 'series',
+              streamUrl: 'https://vod/show_s1e1.mkv',
+              normalizedTitle: 'show',
+              seriesName: 'Show',
+              seasonNumber: 1,
+              episodeNumber: 1,
+              resumePositionSec: 0,
+              durationSec: 2400,
+              lastWatchedMs: 9999999999999,
+              isWatched: true,
+            ),
+          ],
+        ),
+      );
+      final rows = await raw.query(
+        'vod_items',
+        where: 'id = ?',
+        whereArgs: [fallbackRow],
+      );
+      // The fallback row had a different stream URL and normalized title, so it
+      // must be matched by normalized series name + season + episode.
+      expect(rows.single['is_watched'], 1);
     });
   });
 }

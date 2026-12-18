@@ -356,6 +356,47 @@ class CloudSyncPayload {
       vodProgress.isEmpty &&
       seriesAudioPrefs.isEmpty;
 
+  static List<CloudVodProgress> _mergeVodProgressLists(
+    Iterable<CloudVodProgress> remoteProgress,
+    Iterable<CloudVodProgress> localProgress,
+  ) {
+    final progressMap = <String, CloudVodProgress>{};
+    void addProgress(CloudVodProgress p) {
+      final existing = progressMap[p.naturalKey];
+      if (existing == null ||
+          p.lastWatchedMs > existing.lastWatchedMs ||
+          (p.lastWatchedMs == existing.lastWatchedMs &&
+              p.isWatched &&
+              !existing.isWatched)) {
+        progressMap[p.naturalKey] = p;
+      }
+    }
+
+    for (final p in remoteProgress) {
+      addProgress(p);
+    }
+    for (final p in localProgress) {
+      addProgress(p);
+    }
+    return progressMap.values.toList()
+      ..sort((a, b) => b.lastWatchedMs.compareTo(a.lastWatchedMs));
+  }
+
+  /// Keeps this payload (remote, cloud-authoritative) for playlists,
+  /// favorites, hidden groups and audio preferences, while merging VOD
+  /// progress with [local] so newer local watch/unwatch timestamps survive
+  /// an epoch adoption.
+  CloudSyncPayload mergeAuthoritativeWithLocalProgress(
+    CloudSyncPayload local,
+  ) {
+    return copyWith(
+      vodProgress: _mergeVodProgressLists(vodProgress, local.vodProgress)
+          .take(2000)
+          .toList(),
+      updatedAtUtc: DateTime.now().toUtc(),
+    );
+  }
+
   /// Merges [this] (local) with [remote], preserving all unique playlists,
   /// favorites, hidden groups, and keeping the newest watch timestamps.
   CloudSyncPayload mergeWith(CloudSyncPayload remote) {
@@ -412,26 +453,10 @@ class CloudSyncPayload {
       favVodMap[v.naturalKey] = v;
     }
 
-    final progressMap = <String, CloudVodProgress>{};
-    void addProgress(CloudVodProgress p) {
-      final existing = progressMap[p.naturalKey];
-      if (existing == null ||
-          p.lastWatchedMs > existing.lastWatchedMs ||
-          (p.lastWatchedMs == existing.lastWatchedMs &&
-              p.isWatched &&
-              !existing.isWatched)) {
-        progressMap[p.naturalKey] = p;
-      }
-    }
-
-    for (final p in remote.vodProgress) {
-      addProgress(p);
-    }
-    for (final p in vodProgress) {
-      addProgress(p);
-    }
-    final mergedProgress = progressMap.values.toList()
-      ..sort((a, b) => b.lastWatchedMs.compareTo(a.lastWatchedMs));
+    final mergedProgress = _mergeVodProgressLists(
+      remote.vodProgress,
+      vodProgress,
+    );
 
     final audioPrefMap = <String, CloudSeriesAudioPref>{};
     void addAudioPref(CloudSeriesAudioPref pref) {

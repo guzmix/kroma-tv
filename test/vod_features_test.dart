@@ -847,8 +847,15 @@ void main() {
         expect(
           afterUnmarkS2
               .where((e) => e.seasonNumber == 2)
-              .every((e) => !e.isWatched && e.lastWatchedMs == null),
+              .every((e) => !e.isWatched && e.lastWatchedMs != null),
           isTrue,
+        );
+        final exportedUnmarkS2 = await db.exportCloudSyncPayload();
+        expect(
+          exportedUnmarkS2.vodProgress
+              .where((p) => !p.isWatched && p.seasonNumber == 2)
+              .length,
+          2,
         );
         final homeUnmarkS2 =
             await db.getVodHomeData(MediaContentType.series, playlistId: plId);
