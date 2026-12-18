@@ -1,6 +1,7 @@
 import 'package:media_kit/media_kit.dart';
 
 import '../../core/utils/channel_name_normalizer.dart';
+import 'stremio_addon.dart';
 
 /// Quick presets for VOD audio & subtitle language selection.
 enum VodAudioSubtitlePreset {
@@ -186,6 +187,22 @@ class ResolvedVodTrackSelection {
   const ResolvedVodTrackSelection({
     required this.audio,
     required this.subtitle,
+    this.missingAudio = false,
+    this.missingSubtitle = false,
+  });
+}
+
+class ResolvedExternalVodSelection {
+  final AudioTrack? audio;
+  final SubtitleTrack? embeddedSubtitle;
+  final StremioSubtitleSource? addonSubtitle;
+  final bool missingAudio;
+  final bool missingSubtitle;
+
+  const ResolvedExternalVodSelection({
+    this.audio,
+    this.embeddedSubtitle,
+    this.addonSubtitle,
     this.missingAudio = false,
     this.missingSubtitle = false,
   });
@@ -389,6 +406,123 @@ class VodTrackMatcher {
           missingSubtitle: sub == null,
         );
     }
+  }
+
+  /// Defaults for external addon movies: prefer Spanish (Spain) audio; if no
+  /// Spanish audio exists, turn on the best embedded Spanish subtitle when
+  /// available. IPTV movies keep the existing `es-ES` + no-subtitles default.
+  static ResolvedVodTrackSelection resolveForExternalPlayback(Tracks tracks) {
+    final realAudio = realAudioTracks(tracks.audio);
+    final realSubs = realSubtitleTracks(tracks.subtitle);
+    final preferredAudio = pickSpanishSpainAudioTrack(realAudio);
+    final audioForLanguage =
+        preferredAudio ?? (realAudio.isNotEmpty ? realAudio.first : null);
+    final audioLang = audioForLanguage == null
+        ? null
+        : canonicalLanguageForTrack(
+            language: audioForLanguage.language,
+            title: audioForLanguage.title,
+          );
+    final audioIsSpanish =
+        audioLang == 'es' || audioLang == 'es-es' || audioLang == 'es-419';
+    SubtitleTrack? subtitle;
+    if (!audioIsSpanish) {
+      subtitle = pickSubtitleTrackForLanguage(realSubs, 'es');
+    }
+    return ResolvedVodTrackSelection(
+      audio: preferredAudio,
+      subtitle: subtitle ?? SubtitleTrack.no(),
+    );
+  }
+
+  static ResolvedExternalVodSelection resolveForExternalPreset(
+    VodAudioSubtitlePreset preset,
+    Tracks tracks,
+    List<StremioSubtitleSource> addonSubtitles,
+  ) {
+    final realAudio = realAudioTracks(tracks.audio);
+    final realSubs = realSubtitleTracks(tracks.subtitle);
+    switch (preset) {
+      case VodAudioSubtitlePreset.spanishSpainNoSubs:
+        final audio = pickSpanishSpainAudioTrack(realAudio);
+        return ResolvedExternalVodSelection(
+          audio: audio,
+          missingAudio: realAudio.isNotEmpty && audio == null,
+        );
+      case VodAudioSubtitlePreset.englishSpanishSubs:
+        final audio = pickEnglishAudioTrack(realAudio);
+        final embedded = pickSubtitleTrackForLanguage(realSubs, 'es');
+        final addon = embedded == null
+            ? pickExternalSubtitleForLanguage(addonSubtitles, 'es')
+            : null;
+        return ResolvedExternalVodSelection(
+          audio: audio,
+          embeddedSubtitle: embedded,
+          addonSubtitle: addon,
+          missingAudio: realAudio.isNotEmpty && audio == null,
+          missingSubtitle: embedded == null && addon == null,
+        );
+      case VodAudioSubtitlePreset.englishEnglishSubs:
+        final audio = pickEnglishAudioTrack(realAudio);
+        final embedded = pickSubtitleTrackForLanguage(realSubs, 'en');
+        final addon = embedded == null
+            ? pickExternalSubtitleForLanguage(addonSubtitles, 'en')
+            : null;
+        return ResolvedExternalVodSelection(
+          audio: audio,
+          embeddedSubtitle: embedded,
+          addonSubtitle: addon,
+          missingAudio: realAudio.isNotEmpty && audio == null,
+          missingSubtitle: embedded == null && addon == null,
+        );
+    }
+  }
+
+  static StremioSubtitleSource? pickExternalSubtitleForLanguage(
+    List<StremioSubtitleSource> sources,
+    String langFamily,
+  ) {
+    if (sources.isEmpty) return null;
+    final target = langFamily.trim().toLowerCase();
+    StremioSubtitleSource? best;
+    var bestScore = 0;
+    for (final source in sources) {
+      final lang = source.language.trim().toLowerCase().replaceAll('_', '-');
+      if (lang.isEmpty) continue;
+      final pretty = prettyStremioLanguage(lang).toLowerCase();
+      var score = 0;
+      if (target == 'es' || target == 'es-es' || target == 'spa') {
+        final isSpanish = _isSpanishLangCode(lang) ||
+            lang == 'spa' ||
+            lang == 'esp' ||
+            pretty.startsWith('español');
+        if (!isSpanish) continue;
+        if (lang.contains('419') || lang.contains('lat') || lang.contains('mx')) {
+          score = 70;
+        } else if (lang.contains('es-es') || lang.contains('spa-es')) {
+          score = 100;
+        } else {
+          score = 90;
+        }
+      } else if (target == 'en' || target == 'eng') {
+        final isEnglish = _isEnglishLangCode(lang) ||
+            lang == 'eng' ||
+            pretty.startsWith('inglés');
+        if (!isEnglish) continue;
+        score = 100;
+      } else {
+        if (lang == target || lang.startsWith('$target-')) {
+          score = 90;
+        } else {
+          continue;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = source;
+      }
+    }
+    return best;
   }
 
   static ResolvedVodTrackSelection resolveForSeriesPref(

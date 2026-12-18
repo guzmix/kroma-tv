@@ -19,7 +19,7 @@ import '../../addons/stremio_streams_dialog.dart';
 import '../../vod/widgets/vod_detail_dialogs.dart';
 import '../../vod/widgets/vod_poster_card.dart';
 
-enum _SearchFilterTab { all, movies, series, live, people }
+enum _SearchFilterTab { all, movies, series, live, people, addons }
 
 class _UnifiedSearchItem {
   final SearchHit? liveHit;
@@ -83,6 +83,10 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   final _resultsFocusNode = FocusNode(debugLabel: 'QuickSearchResults');
   final _externalFirstFocusNode =
       FocusNode(debugLabel: 'QuickSearchExternalFirst');
+  final _tabFocusNodes = {
+    for (final tab in _SearchFilterTab.values)
+      tab: FocusNode(debugLabel: 'QuickSearchTab_${tab.name}'),
+  };
   final _scrollCtrl = ScrollController();
   Timer? _debounce;
   UnifiedSearchResults _results = const UnifiedSearchResults();
@@ -97,14 +101,61 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   bool _externalLoading = false;
   bool _externalSearched = false;
   String? _externalError;
+  bool _hasAddons = false;
+  bool _addonsLoaded = false;
+  Future<void>? _addonsLoadFuture;
+  int _externalSearchSeq = 0;
 
   @override
   void initState() {
     super.initState();
     _resultsFocusNode.addListener(_onResultsFocusChange);
+    _loadAddonsState();
     Future.microtask(() {
       if (mounted) _focusNode.requestFocus();
     });
+  }
+
+  Future<void> _loadAddonsState() {
+    if (_addonsLoaded) return Future.value();
+    final existing = _addonsLoadFuture;
+    if (existing != null) return existing;
+    final future = () async {
+      final service =
+          widget.stremioAddonService ?? StremioAddonService.instance;
+      bool hasAddons = false;
+      try {
+        hasAddons = (await service.loadAddons()).isNotEmpty;
+      } catch (_) {
+        hasAddons = false;
+      }
+      _addonsLoaded = true;
+      if (!mounted) return;
+      if (hasAddons != _hasAddons) {
+        setState(() {
+          _hasAddons = hasAddons;
+          if (!hasAddons && _activeTab == _SearchFilterTab.addons) {
+            _activeTab = _SearchFilterTab.all;
+          }
+        });
+        final q = _ctrl.text.trim();
+        if (hasAddons &&
+            q.length >= 2 &&
+            !_searching &&
+            !_externalLoading &&
+            !_externalSearched) {
+          setState(() {
+            _externalLoading = true;
+            _externalError = null;
+            _externalSearched = false;
+            _externalResults = const [];
+          });
+          unawaited(_runExternalSearch(q, _searchToken));
+        }
+      }
+    }();
+    _addonsLoadFuture = future;
+    return future;
   }
 
   void _onResultsFocusChange() {
@@ -123,6 +174,9 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     _focusNode.dispose();
     _resultsFocusNode.dispose();
     _externalFirstFocusNode.dispose();
+    for (final node in _tabFocusNodes.values) {
+      node.dispose();
+    }
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -144,8 +198,19 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         return _results.liveHits.map(_UnifiedSearchItem.live).toList();
       case _SearchFilterTab.people:
         return _results.people.map(_UnifiedSearchItem.person).toList();
+      case _SearchFilterTab.addons:
+        return const [];
     }
   }
+
+  List<_SearchFilterTab> get _availableTabs => [
+        _SearchFilterTab.all,
+        _SearchFilterTab.movies,
+        _SearchFilterTab.series,
+        _SearchFilterTab.live,
+        if (_results.people.isNotEmpty) _SearchFilterTab.people,
+        if (_hasAddons) _SearchFilterTab.addons,
+      ];
 
   void _closeOverlay() {
     if (widget.onClose != null) {
@@ -156,6 +221,19 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   }
 
   Future<void> _executeSearch(String q, int token) async {
+    final query = q.trim();
+    final addonsInstalled = _hasAddons;
+    final startExternalEarly = addonsInstalled && query.length >= 2;
+    if (startExternalEarly) {
+      if (!mounted || token != _searchToken) return;
+      setState(() {
+        _externalLoading = true;
+        _externalError = null;
+        _externalSearched = false;
+        _externalResults = const [];
+      });
+      unawaited(_runExternalSearch(q, token));
+    }
     final UnifiedSearchResults res;
     if (widget.searchOverride != null) {
       res = await widget.searchOverride!(q);
@@ -171,36 +249,84 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         res.series.isEmpty &&
         res.liveHits.isEmpty &&
         res.people.isEmpty;
-    final shouldSearchExternal = catalogEmpty && q.trim().length >= 2;
+    final addonsInstalledNow = _hasAddons;
+    final shouldSearchExternalAfter =
+        !addonsInstalledNow && catalogEmpty && query.length >= 2;
+    final shouldStartExternalLate =
+        !startExternalEarly && addonsInstalledNow && query.length >= 2;
     setState(() {
       _results = res;
       _selectedIdx = 0;
       _searching = false;
-      _externalResults = const [];
-      _externalError = null;
-      _externalSearched = false;
-      _externalLoading = shouldSearchExternal;
+      if (!startExternalEarly) {
+        _externalResults = const [];
+        _externalError = null;
+        _externalSearched = false;
+        _externalLoading =
+            shouldStartExternalLate || shouldSearchExternalAfter;
+      }
+      if (_activeTab == _SearchFilterTab.people && res.people.isEmpty) {
+        _activeTab = _SearchFilterTab.all;
+      }
+      if (_activeTab == _SearchFilterTab.addons && !_hasAddons) {
+        _activeTab = _SearchFilterTab.all;
+      }
+      if (addonsInstalled &&
+          catalogEmpty &&
+          _activeTab == _SearchFilterTab.all &&
+          query.length >= 2) {
+        _activeTab = _SearchFilterTab.addons;
+      }
     });
-    if (shouldSearchExternal) {
-      await _runExternalSearch(q, token);
-      return;
+    if (shouldStartExternalLate || shouldSearchExternalAfter) {
+      unawaited(_runExternalSearch(q, token));
     }
-    _pendingFocusExternal = false;
-    if (shouldFocusResults && _filteredItems.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _resultsFocusNode.requestFocus();
-      });
+    if (shouldFocusResults) {
+      if (_activeTab == _SearchFilterTab.addons && _hasAddons) {
+        if (!_externalLoading && _externalResults.isNotEmpty) {
+          _pendingFocusExternal = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _focusExternalList();
+          });
+        } else {
+          _pendingFocusExternal = true;
+        }
+      } else if (_filteredItems.isNotEmpty) {
+        _pendingFocusExternal = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _resultsFocusNode.requestFocus();
+        });
+      } else if (shouldStartExternalLate || shouldSearchExternalAfter) {
+        _pendingFocusExternal = true;
+      }
     }
   }
 
   Future<void> _runExternalSearch(String q, int token) async {
+    final launchedQuery = q.trim();
+    final seq = ++_externalSearchSeq;
+    if (mounted && token == _searchToken) {
+      setState(() {
+        _externalLoading = true;
+        _externalError = null;
+        _externalSearched = false;
+        _externalResults = const [];
+      });
+    }
     try {
       final rows = await (widget.cinemetaSearchOverride != null
-          ? widget.cinemetaSearchOverride!(q)
-          : MediaMetadataService.instance.searchCinemetaMovies(q));
-      if (!mounted || token != _searchToken) return;
-      final shouldFocus = _pendingFocusExternal;
-      _pendingFocusExternal = false;
+          ? widget.cinemetaSearchOverride!(launchedQuery)
+          : MediaMetadataService.instance.searchCinemetaMovies(launchedQuery));
+      if (!mounted ||
+          token != _searchToken ||
+          seq != _externalSearchSeq ||
+          launchedQuery != _ctrl.text.trim()) {
+        return;
+      }
+      final shouldFocus = _pendingFocusExternal &&
+          (_activeTab == _SearchFilterTab.addons ||
+              (!_hasAddons && _filteredItems.isEmpty));
+      if (shouldFocus) _pendingFocusExternal = false;
       setState(() {
         _externalResults = rows;
         _externalLoading = false;
@@ -213,7 +339,12 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         });
       }
     } catch (_) {
-      if (!mounted || token != _searchToken) return;
+      if (!mounted ||
+          token != _searchToken ||
+          seq != _externalSearchSeq ||
+          launchedQuery != _ctrl.text.trim()) {
+        return;
+      }
       _pendingFocusExternal = false;
       setState(() {
         _externalResults = const [];
@@ -263,6 +394,11 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
               title: movie.name,
               url: source.url,
               headers: source.headers,
+              imdbId: movie.imdbId,
+              year: movie.year,
+              posterUrl: movie.posterUrl,
+              description: movie.description,
+              imdbRating: movie.imdbRating,
             );
           }
         },
@@ -277,6 +413,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     final q = value.trim();
     if (q.isEmpty) {
       _searchToken++;
+      _externalSearchSeq++;
       setState(() {
         _results = const UnifiedSearchResults();
         _selectedIdx = 0;
@@ -291,11 +428,12 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     setState(() {
       _searching = true;
       _externalResults = const [];
-      _externalLoading = false;
+      _externalLoading = _hasAddons && q.length >= 2;
       _externalSearched = false;
       _externalError = null;
     });
     final token = ++_searchToken;
+    _externalSearchSeq++;
     _debounce = Timer(const Duration(milliseconds: 140), () {
       _executeSearch(q, token);
     });
@@ -319,15 +457,30 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
       return;
     }
 
-    if (_searching || _externalLoading) {
+    if (_searching) {
       _pendingFocusResults = true;
       _pendingFocusExternal = true;
       _focusNode.unfocus();
       return;
     }
 
+    if (_activeTab == _SearchFilterTab.addons && _hasAddons) {
+      if (_externalLoading) {
+        _pendingFocusExternal = true;
+        _focusNode.unfocus();
+      } else if (_externalResults.isNotEmpty) {
+        _focusNode.unfocus();
+        _focusExternalList();
+      }
+      return;
+    }
+
     if (_filteredItems.isNotEmpty) {
+      _pendingFocusExternal = false;
       _focusResultsList();
+    } else if (_externalLoading) {
+      _pendingFocusExternal = true;
+      _focusNode.unfocus();
     } else if (_externalResults.isNotEmpty) {
       _focusNode.unfocus();
       _focusExternalList();
@@ -345,8 +498,8 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     });
   }
 
-  void _selectTab(_SearchFilterTab tab) {
-    if (_activeTab == tab) return;
+  void _selectTab(_SearchFilterTab tab, {bool moveFocus = false}) {
+    if (_activeTab == tab && !moveFocus) return;
     setState(() {
       _activeTab = tab;
       _selectedIdx = 0;
@@ -354,13 +507,37 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     if (_scrollCtrl.hasClients) {
       _scrollCtrl.jumpTo(0);
     }
+    if (moveFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusActiveTab();
+      });
+    }
   }
 
   void _cycleTab(int delta) {
-    const tabs = _SearchFilterTab.values;
-    final idx = tabs.indexOf(_activeTab);
+    final tabs = _availableTabs;
+    if (tabs.length <= 1) return;
+    var idx = tabs.indexOf(_activeTab);
+    if (idx < 0) idx = 0;
     final next = (idx + delta + tabs.length) % tabs.length;
-    _selectTab(tabs[next]);
+    _selectTab(tabs[next], moveFocus: true);
+  }
+
+  void _focusActiveTab() {
+    final node = _tabFocusNodes[_activeTab];
+    if (node != null && node.canRequestFocus) {
+      node.requestFocus();
+    }
+  }
+
+  void _focusCurrentContent() {
+    if (_activeTab == _SearchFilterTab.addons && _hasAddons) {
+      if (_externalResults.isNotEmpty) _focusExternalList();
+      return;
+    }
+    if (_filteredItems.isNotEmpty) {
+      _focusResultsList();
+    }
   }
 
   void _moveSelection(int delta) {
@@ -473,6 +650,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     final topPad = screen.height < 620 ? 18.0 : 54.0;
     final items = _filteredItems;
     final queryText = _ctrl.text.trim();
+    final isAddonsTab = _hasAddons && _activeTab == _SearchFilterTab.addons;
     final totalCount = _results.movies.length +
         _results.series.length +
         _results.liveHits.length +
@@ -511,10 +689,12 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         return KeyEventResult.ignored;
                       }
                       if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                        if (items.isNotEmpty) {
+                        if (!isAddonsTab && items.isNotEmpty) {
                           _focusResultsList();
                         } else if (_externalResults.isNotEmpty) {
                           _focusExternalList();
+                        } else if (queryText.isNotEmpty && _hasAddons) {
+                          _focusActiveTab();
                         }
                         return KeyEventResult.handled;
                       }
@@ -601,39 +781,86 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                       child: Row(
                         children: [
                           _FilterTabChip(
+                            key: const ValueKey('quick_search_tab_all'),
+                            focusNode: _tabFocusNodes[_SearchFilterTab.all],
                             label: 'Todo',
                             count: totalCount,
                             active: _activeTab == _SearchFilterTab.all,
                             onTap: () => _selectTab(_SearchFilterTab.all),
+                            onArrowDown: _focusCurrentContent,
+                            onArrowUp: _focusNode.requestFocus,
+                            onArrowLeft: () => _cycleTab(-1),
+                            onArrowRight: () => _cycleTab(1),
                           ),
                           const SizedBox(width: 6),
                           _FilterTabChip(
+                            key: const ValueKey('quick_search_tab_movies'),
+                            focusNode: _tabFocusNodes[_SearchFilterTab.movies],
                             label: 'Películas',
                             count: _results.movies.length,
                             active: _activeTab == _SearchFilterTab.movies,
                             onTap: () => _selectTab(_SearchFilterTab.movies),
+                            onArrowDown: _focusCurrentContent,
+                            onArrowUp: _focusNode.requestFocus,
+                            onArrowLeft: () => _cycleTab(-1),
+                            onArrowRight: () => _cycleTab(1),
                           ),
                           const SizedBox(width: 6),
                           _FilterTabChip(
+                            key: const ValueKey('quick_search_tab_series'),
+                            focusNode: _tabFocusNodes[_SearchFilterTab.series],
                             label: 'Series',
                             count: _results.series.length,
                             active: _activeTab == _SearchFilterTab.series,
                             onTap: () => _selectTab(_SearchFilterTab.series),
+                            onArrowDown: _focusCurrentContent,
+                            onArrowUp: _focusNode.requestFocus,
+                            onArrowLeft: () => _cycleTab(-1),
+                            onArrowRight: () => _cycleTab(1),
                           ),
                           const SizedBox(width: 6),
                           _FilterTabChip(
+                            key: const ValueKey('quick_search_tab_live'),
+                            focusNode: _tabFocusNodes[_SearchFilterTab.live],
                             label: 'TV',
                             count: _results.liveHits.length,
                             active: _activeTab == _SearchFilterTab.live,
                             onTap: () => _selectTab(_SearchFilterTab.live),
+                            onArrowDown: _focusCurrentContent,
+                            onArrowUp: _focusNode.requestFocus,
+                            onArrowLeft: () => _cycleTab(-1),
+                            onArrowRight: () => _cycleTab(1),
                           ),
                           if (_results.people.isNotEmpty) ...[
                             const SizedBox(width: 6),
                             _FilterTabChip(
+                              key: const ValueKey('quick_search_tab_people'),
+                              focusNode: _tabFocusNodes[_SearchFilterTab.people],
                               label: 'Reparto',
                               count: _results.people.length,
                               active: _activeTab == _SearchFilterTab.people,
                               onTap: () => _selectTab(_SearchFilterTab.people),
+                              onArrowDown: _focusCurrentContent,
+                              onArrowUp: _focusNode.requestFocus,
+                              onArrowLeft: () => _cycleTab(-1),
+                              onArrowRight: () => _cycleTab(1),
+                            ),
+                          ],
+                          if (_hasAddons) ...[
+                            const SizedBox(width: 6),
+                            _FilterTabChip(
+                              key: const ValueKey('quick_search_tab_addons'),
+                              focusNode: _tabFocusNodes[_SearchFilterTab.addons],
+                              label: 'Addons',
+                              count: _externalResults.length,
+                              countLabel:
+                                  _externalLoading ? '…' : '${_externalResults.length}',
+                              active: _activeTab == _SearchFilterTab.addons,
+                              onTap: () => _selectTab(_SearchFilterTab.addons),
+                              onArrowDown: _focusCurrentContent,
+                              onArrowUp: _focusNode.requestFocus,
+                              onArrowLeft: () => _cycleTab(-1),
+                              onArrowRight: () => _cycleTab(1),
                             ),
                           ],
                         ],
@@ -644,7 +871,9 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
 
                 const Divider(height: 1, color: AppColors.hairline),
 
-                if (_searching)
+                if (isAddonsTab)
+                  Flexible(child: _buildAddonsTabPanel(queryText))
+                else if (_searching)
                   const Padding(
                     padding: EdgeInsets.all(24),
                     child: SizedBox(
@@ -683,7 +912,11 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
                         }
                         if (key == LogicalKeyboardKey.arrowUp) {
                           if (_selectedIdx <= 0) {
-                            _focusNode.requestFocus();
+                            if (_hasAddons && queryText.isNotEmpty) {
+                              _focusActiveTab();
+                            } else {
+                              _focusNode.requestFocus();
+                            }
                           } else {
                             _moveSelection(-1);
                           }
@@ -774,125 +1007,190 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
             const SizedBox(height: 14),
             const Divider(height: 1, color: AppColors.hairline),
             const SizedBox(height: 12),
-            const Row(
-              children: [
-                Icon(
-                  Icons.extension_outlined,
-                  size: 17,
-                  color: AppColors.signalAmber,
-                ),
-                SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    'En addons',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.ink,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 3),
-            const Text(
-              'Resultados externos de Cinemeta (solo películas). No se guardan en tu biblioteca.',
-              style: TextStyle(fontSize: 11.3, color: AppColors.inkMuted),
-            ),
+            _buildExternalHeader(),
             const SizedBox(height: 10),
-            if (_externalLoading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Row(
-                  children: [
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.ink,
-                      ),
-                    ),
-                    SizedBox(width: 10),
-                    Text(
-                      'Buscando películas en addons...',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: AppColors.inkSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              )
-            else if (_externalError != null)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    _externalError!,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      height: 1.4,
-                      color: AppColors.inkSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TvFocusable(
-                    onTap: _retryExternalSearch,
-                    builder: (context, highlighted, focused) =>
-                        AnimatedContainer(
-                      duration: const Duration(milliseconds: 110),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: focused ? Colors.white : AppColors.ink,
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
-                          color: focused
-                              ? AppColors.focusRing
-                              : Colors.transparent,
-                          width: 2,
-                        ),
-                      ),
-                      child: const Text(
-                        'Reintentar',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.canvas,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              )
-            else if (_externalSearched && _externalResults.isEmpty)
-              const Text(
-                'Sin resultados de películas en addons para esta búsqueda.',
-                style: TextStyle(fontSize: 12.5, color: AppColors.inkMuted),
-              )
-            else if (_externalResults.isNotEmpty)
-              FocusTraversalGroup(
-                child: Column(
-                  children: [
-                    for (var i = 0; i < _externalResults.length; i++) ...[
-                      if (i > 0)
-                        const Divider(height: 1, color: AppColors.hairline),
-                      _buildExternalMovieTile(
-                        _externalResults[i],
-                        focusNode:
-                            i == 0 ? _externalFirstFocusNode : null,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+            _buildExternalStatusContent(),
           ],
         ],
       ),
     );
+  }
+
+  Widget _buildAddonsTabPanel(String queryText) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildExternalHeader(),
+          const SizedBox(height: 10),
+          if (queryText.trim().length < 2)
+            const Text(
+              'Escribe al menos 2 caracteres para buscar películas en addons.',
+              style: TextStyle(fontSize: 12.5, color: AppColors.inkMuted),
+            )
+          else
+            _buildExternalStatusContent(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExternalHeader() {
+    return const Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.extension_outlined,
+              size: 17,
+              color: AppColors.signalAmber,
+            ),
+            SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                'En addons',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.ink,
+                ),
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: 3),
+        Text(
+          'Resultados externos de Cinemeta (solo películas). No se guardan en tu biblioteca.',
+          style: TextStyle(fontSize: 11.3, color: AppColors.inkMuted),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildExternalStatusContent() {
+    if (_externalLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 14),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: AppColors.ink,
+              ),
+            ),
+            SizedBox(width: 10),
+            Text(
+              'Buscando películas en addons...',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: AppColors.inkSecondary,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_externalError != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _externalError!,
+            style: const TextStyle(
+              fontSize: 12.5,
+              height: 1.4,
+              color: AppColors.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TvFocusable(
+            onTap: _retryExternalSearch,
+            builder: (context, highlighted, focused) => AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 7,
+              ),
+              decoration: BoxDecoration(
+                color: focused ? Colors.white : AppColors.ink,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(
+                  color: focused ? AppColors.focusRing : Colors.transparent,
+                  width: 2,
+                ),
+              ),
+              child: const Text(
+                'Reintentar',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.canvas,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+    if (_externalSearched && _externalResults.isEmpty) {
+      return const Text(
+        'Sin resultados de películas en addons para esta búsqueda.',
+        style: TextStyle(fontSize: 12.5, color: AppColors.inkMuted),
+      );
+    }
+    if (_externalResults.isNotEmpty) {
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onKeyEvent: (_, event) {
+          if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+            return KeyEventResult.ignored;
+          }
+          final key = event.logicalKey;
+          if (key == LogicalKeyboardKey.arrowLeft) {
+            _cycleTab(-1);
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.arrowRight) {
+            _cycleTab(1);
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.arrowUp) {
+            if (_hasAddons) {
+              _focusActiveTab();
+            } else {
+              _focusNode.requestFocus();
+            }
+            return KeyEventResult.handled;
+          }
+          if (key == LogicalKeyboardKey.escape ||
+              key == LogicalKeyboardKey.goBack) {
+            _closeOverlay();
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        },
+        child: FocusTraversalGroup(
+          child: Column(
+            children: [
+              for (var i = 0; i < _externalResults.length; i++) ...[
+                if (i > 0) const Divider(height: 1, color: AppColors.hairline),
+                _buildExternalMovieTile(
+                  _externalResults[i],
+                  focusNode: i == 0 ? _externalFirstFocusNode : null,
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
   }
 
   Widget _buildExternalMovieTile(
@@ -1171,58 +1469,106 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
 class _FilterTabChip extends StatelessWidget {
   final String label;
   final int count;
+  final String? countLabel;
   final bool active;
+  final FocusNode? focusNode;
   final VoidCallback onTap;
+  final VoidCallback? onArrowDown;
+  final VoidCallback? onArrowUp;
+  final VoidCallback? onArrowLeft;
+  final VoidCallback? onArrowRight;
 
   const _FilterTabChip({
+    super.key,
     required this.label,
     required this.count,
+    this.countLabel,
     required this.active,
+    this.focusNode,
     required this.onTap,
+    this.onArrowDown,
+    this.onArrowUp,
+    this.onArrowLeft,
+    this.onArrowRight,
   });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: active
-                ? AppColors.signalAmber.withValues(alpha: 0.16)
-                : AppColors.canvas,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.arrowDown && onArrowDown != null) {
+          onArrowDown!();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowUp && onArrowUp != null) {
+          onArrowUp!();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowLeft && onArrowLeft != null) {
+          onArrowLeft!();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowRight && onArrowRight != null) {
+          onArrowRight!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: TvFocusable(
+        focusNode: focusNode,
+        onTap: onTap,
+        builder: (context, highlighted, focused) => MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
               color: active
-                  ? AppColors.signalAmber.withValues(alpha: 0.55)
-                  : AppColors.hairline,
+                  ? AppColors.signalAmber.withValues(alpha: 0.16)
+                  : (focused
+                      ? AppColors.surfaceLift
+                      : AppColors.canvas),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(
+                color: focused
+                    ? AppColors.focusRing
+                    : (active
+                        ? AppColors.signalAmber.withValues(alpha: 0.55)
+                        : AppColors.hairline),
+                width: focused ? 2 : 1,
+              ),
             ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                  color: active ? AppColors.signalAmber : AppColors.inkSecondary,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color:
+                        active ? AppColors.signalAmber : AppColors.inkSecondary,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 5),
-              Text(
-                '$count',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: active
-                      ? AppColors.signalAmber.withValues(alpha: 0.85)
-                      : AppColors.inkMuted,
+                const SizedBox(width: 5),
+                Text(
+                  countLabel ?? '$count',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: active
+                        ? AppColors.signalAmber.withValues(alpha: 0.85)
+                        : AppColors.inkMuted,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

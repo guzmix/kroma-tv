@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -12,6 +14,7 @@ import '../data/db/app_database.dart';
 import '../data/models/channel.dart';
 import '../data/models/epg_program.dart';
 import '../data/models/playlist_source.dart';
+import '../data/models/stremio_addon.dart';
 import '../data/models/stream_metrics.dart';
 import '../data/models/subtitle_settings.dart';
 import '../data/models/video_quality_profile.dart';
@@ -21,6 +24,7 @@ import '../data/repositories/iptv_repository.dart';
 import '../data/services/account_sync_service.dart';
 import '../data/services/episode_segments_service.dart';
 import '../data/services/media_metadata_service.dart';
+import '../data/services/stremio_addon_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 import 'vod_stream_headers.dart';
@@ -97,6 +101,11 @@ class KromaAppState {
   final Tracks availableTracks;
   final Track activeTrack;
   final SubtitleSettings subtitleSettings;
+  final List<StremioSubtitleSource> externalSubtitles;
+  final bool externalSubtitlesLoading;
+  final String? externalSubtitlesError;
+  final String? activeExternalSubtitleId;
+  final String? externalSubtitleApplyError;
 
   // Shared player & UI state
   final VideoQualityProfile activeQualityProfile;
@@ -170,6 +179,11 @@ class KromaAppState {
     this.availableTracks = const Tracks(),
     this.activeTrack = const Track(),
     this.subtitleSettings = const SubtitleSettings(),
+    this.externalSubtitles = const [],
+    this.externalSubtitlesLoading = false,
+    this.externalSubtitlesError,
+    this.activeExternalSubtitleId,
+    this.externalSubtitleApplyError,
     this.activeQualityProfile = const VideoQualityProfile(
       preset: VideoQualityPreset.auto,
     ),
@@ -286,6 +300,14 @@ class KromaAppState {
     Tracks? availableTracks,
     Track? activeTrack,
     SubtitleSettings? subtitleSettings,
+    List<StremioSubtitleSource>? externalSubtitles,
+    bool? externalSubtitlesLoading,
+    String? externalSubtitlesError,
+    bool clearExternalSubtitlesError = false,
+    String? activeExternalSubtitleId,
+    bool clearActiveExternalSubtitle = false,
+    String? externalSubtitleApplyError,
+    bool clearExternalSubtitleApplyError = false,
     VideoQualityProfile? activeQualityProfile,
     StreamMetrics? streamMetrics,
     bool? isGuideOpen,
@@ -394,6 +416,18 @@ class KromaAppState {
       availableTracks: availableTracks ?? this.availableTracks,
       activeTrack: activeTrack ?? this.activeTrack,
       subtitleSettings: subtitleSettings ?? this.subtitleSettings,
+      externalSubtitles: externalSubtitles ?? this.externalSubtitles,
+      externalSubtitlesLoading:
+          externalSubtitlesLoading ?? this.externalSubtitlesLoading,
+      externalSubtitlesError: clearExternalSubtitlesError
+          ? null
+          : (externalSubtitlesError ?? this.externalSubtitlesError),
+      activeExternalSubtitleId: clearActiveExternalSubtitle
+          ? null
+          : (activeExternalSubtitleId ?? this.activeExternalSubtitleId),
+      externalSubtitleApplyError: clearExternalSubtitleApplyError
+          ? null
+          : (externalSubtitleApplyError ?? this.externalSubtitleApplyError),
       activeQualityProfile: activeQualityProfile ?? this.activeQualityProfile,
       streamMetrics: streamMetrics ?? this.streamMetrics,
       isGuideOpen: isGuideOpen ?? this.isGuideOpen,
@@ -425,6 +459,15 @@ final kromaControllerProvider =
     NotifierProvider<KromaController, KromaAppState>(KromaController.new);
 
 class KromaController extends Notifier<KromaAppState> {
+  @visibleForTesting
+  Player? debugPlayerOverride;
+  @visibleForTesting
+  http.Client? debugAddonHttpClientOverride;
+  @visibleForTesting
+  bool debugSkipBoot = false;
+  @visibleForTesting
+  void Function(String property, String value)? debugPropertySetter;
+
   late final Player player;
   late final VideoController videoController;
   final VideoQualityEngine _qualityEngine = VideoQualityEngine();
@@ -463,6 +506,7 @@ class KromaController extends Notifier<KromaAppState> {
   int _subDefaultsAppliedEpoch = -1;
   int _userOverrodeAudioEpoch = -1;
   int _userOverrodeSubEpoch = -1;
+  int _userTrackActionSeq = 0;
   int _chaptersCheckedEpoch = -1;
   late final EpisodeSegmentsService _segmentsService = EpisodeSegmentsService(
     readCache: (key) => _repo.getCachedEpisodeSegments(key),
@@ -473,6 +517,8 @@ class KromaController extends Notifier<KromaAppState> {
   int? _pendingResumeVodId;
   int _pendingResumeSec = 0;
   final VodExtraHeaders _vodExtraHeaders = VodExtraHeaders();
+  Future<void>? _externalSubtitlesLoadFuture;
+  int _externalSubtitlesLoadedEpoch = -1;
 
   /// Returns true when a libmpv error log is a transient/recoverable decoder
   /// fallback or mid-GOP frame warning (e.g. hwdec falling back to swdec or
@@ -531,19 +577,54 @@ class KromaController extends Notifier<KromaAppState> {
 
   IptvRepository get _repo => ref.read(iptvRepositoryProvider);
 
+  bool _isExternalMoviePlaying() {
+    final vod = state.playingVod;
+    return vod != null &&
+        vod.id == null &&
+        vod.contentType == MediaContentType.movie;
+  }
+
+  bool _isCurrentExternalVod(VodItem vod) {
+    final current = state.playingVod;
+    return current != null &&
+        current.id == null &&
+        current.contentType == MediaContentType.movie &&
+        current.streamUrl == vod.streamUrl;
+  }
+
+  Future<void> _setPlayerProperty(String property, String value) async {
+    final debug = debugPropertySetter;
+    if (debug != null) {
+      debug(property, value);
+      return;
+    }
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty(property, value);
+      } catch (_) {}
+    }
+  }
+
   @override
   KromaAppState build() {
     if (!_initialized) {
       _initialized = true;
-      player = Player(
-        configuration: PlayerConfiguration(
-          title: AppConstants.appName,
-          logLevel: MPVLogLevel.warn,
-          bufferSize: PlatformCapabilities.isDesktop
-              ? 48 * 1024 * 1024
-              : 20 * 1024 * 1024,
-        ),
-      );
+      player = debugPlayerOverride ??
+          Player(
+            configuration: PlayerConfiguration(
+              title: AppConstants.appName,
+              logLevel: MPVLogLevel.warn,
+              bufferSize: PlatformCapabilities.isDesktop
+                  ? 48 * 1024 * 1024
+                  : 20 * 1024 * 1024,
+            ),
+          );
+      if (debugSkipBoot) {
+        _attachPlayerListeners();
+        ref.onDispose(_disposeResources);
+        return KromaAppState(isLoadingData: false);
+      }
       videoController = VideoController(
         player,
         configuration: PlatformCapabilities.isAndroid
@@ -728,22 +809,28 @@ class KromaController extends Notifier<KromaAppState> {
       final pref = playingVod.contentType == MediaContentType.series
           ? state.activeSeriesAudioPref
           : null;
+      final isExternalMovie = playingVod.id == null &&
+          playingVod.contentType == MediaContentType.movie;
       final selection = pref != null
           ? VodTrackMatcher.resolveForSeriesPref(pref, tracks)
-          : VodTrackMatcher.resolveForPreset(
-              VodAudioSubtitlePreset.spanishSpainNoSubs,
-              tracks,
-            );
+          : (isExternalMovie
+              ? VodTrackMatcher.resolveForExternalPlayback(tracks)
+              : VodTrackMatcher.resolveForPreset(
+                  VodAudioSubtitlePreset.spanishSpainNoSubs,
+                  tracks,
+                ));
 
       if (_subDefaultsAppliedEpoch != epoch &&
           _userOverrodeSubEpoch != epoch &&
           (realSubs.isNotEmpty || selection.subtitle.id == 'no')) {
         _subDefaultsAppliedEpoch = epoch;
-        try {
-          if (player.state.track.subtitle.id != selection.subtitle.id) {
+        if (epoch == _streamLoadEpoch &&
+            _userOverrodeSubEpoch != epoch &&
+            player.state.track.subtitle.id != selection.subtitle.id) {
+          try {
             await player.setSubtitleTrack(selection.subtitle);
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
       }
 
       if (_audioDefaultsAppliedEpoch != epoch &&
@@ -752,6 +839,8 @@ class KromaController extends Notifier<KromaAppState> {
         _audioDefaultsAppliedEpoch = epoch;
         final targetAudio = selection.audio;
         if (targetAudio != null &&
+            epoch == _streamLoadEpoch &&
+            _userOverrodeAudioEpoch != epoch &&
             player.state.track.audio.id != targetAudio.id) {
           try {
             await player.setAudioTrack(targetAudio);
@@ -766,9 +855,11 @@ class KromaController extends Notifier<KromaAppState> {
         _userOverrodeSubEpoch != epoch &&
         realSubs.isNotEmpty) {
       _subDefaultsAppliedEpoch = epoch;
-      try {
-        await player.setSubtitleTrack(SubtitleTrack.no());
-      } catch (_) {}
+      if (epoch == _streamLoadEpoch && _userOverrodeSubEpoch != epoch) {
+        try {
+          await player.setSubtitleTrack(SubtitleTrack.no());
+        } catch (_) {}
+      }
     }
 
     if (_audioDefaultsAppliedEpoch != epoch &&
@@ -776,7 +867,10 @@ class KromaController extends Notifier<KromaAppState> {
         realAudio.isNotEmpty) {
       _audioDefaultsAppliedEpoch = epoch;
       final preferred = pickPreferredSpanishAudioTrack(realAudio);
-      if (preferred != null && player.state.track.audio.id != preferred.id) {
+      if (preferred != null &&
+          epoch == _streamLoadEpoch &&
+          _userOverrodeAudioEpoch != epoch &&
+          player.state.track.audio.id != preferred.id) {
         try {
           await player.setAudioTrack(preferred);
         } catch (_) {}
@@ -1682,6 +1776,10 @@ class KromaController extends Notifier<KromaAppState> {
     _codecFallbackTimer?.cancel();
     _lastAutoSignature = '';
     final epoch = ++_streamLoadEpoch;
+    final isExternalPlayback = item.id == null &&
+        item.contentType == MediaContentType.movie;
+    _externalSubtitlesLoadFuture = null;
+    _externalSubtitlesLoadedEpoch = -1;
     if (isSoftwareFallback) {
       _swFallbackTriedEpoch = epoch;
     }
@@ -1722,6 +1820,12 @@ class KromaController extends Notifier<KromaAppState> {
       clearActiveSeriesAudioPref: savedSeriesPref == null,
       playbackPosition: Duration(seconds: resumeSec),
       playbackDuration: Duration(seconds: item.durationSec),
+      externalSubtitles: const [],
+      externalSubtitlesLoading:
+          isExternalPlayback && _hasValidMovieImdbId(item.imdbId),
+      clearExternalSubtitlesError: true,
+      clearActiveExternalSubtitle: true,
+      clearExternalSubtitleApplyError: true,
       isGuideOpen: false,
       isSearchOpen: false,
       isBuffering: true,
@@ -1754,22 +1858,21 @@ class KromaController extends Notifier<KromaAppState> {
             ? item.referrer!.trim()
             : extraHeaderIgnoreCase('referer');
 
-    final platform = player.platform;
-    if (platform is NativePlayer) {
-      try {
-        await platform.setProperty(
-          'hwdec',
-          isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
-        );
-        await platform.setProperty('user-agent', resolvedUserAgent);
-        await platform.setProperty('referrer', resolvedReferer ?? '');
-        await platform.setProperty(
-          'start',
-          shouldResume ? '+$resumeSec' : 'none',
-        );
-        await platform.setProperty('sid', 'no');
-      } catch (_) {}
-    }
+    await _setPlayerProperty(
+      'hwdec',
+      isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
+    );
+    await _setPlayerProperty('user-agent', resolvedUserAgent);
+    await _setPlayerProperty('referrer', resolvedReferer ?? '');
+    await _setPlayerProperty(
+      'start',
+      shouldResume ? '+$resumeSec' : 'none',
+    );
+    await _setPlayerProperty(
+      'sid',
+      isExternalPlayback ? 'auto' : 'no',
+    );
+    if (_streamLoadEpoch != epoch) return;
 
     await _applySilentAutoQuality();
     if (_streamLoadEpoch != epoch) return;
@@ -1809,6 +1912,10 @@ class KromaController extends Notifier<KromaAppState> {
       play: true,
     );
 
+    if (isExternalPlayback && _hasValidMovieImdbId(item.imdbId)) {
+      unawaited(_loadExternalSubtitles());
+    }
+
     if (shouldResume) {
       showToast(
         'Reanudando desde ${_formatDuration(Duration(seconds: resumeSec))}',
@@ -1822,8 +1929,16 @@ class KromaController extends Notifier<KromaAppState> {
     required String title,
     required String url,
     Map<String, String> headers = const {},
+    String? imdbId,
+    int? year,
+    String? posterUrl,
+    String? description,
+    double? imdbRating,
   }) async {
     final cleanTitle = title.trim().isEmpty ? 'Enlace externo' : title.trim();
+    final cleanImdbId = imdbId?.trim();
+    final cleanPoster = posterUrl?.trim();
+    final cleanDescription = description?.trim();
     String? headerIgnoreCase(String name) {
       final target = name.toLowerCase();
       for (final entry in headers.entries) {
@@ -1845,6 +1960,15 @@ class KromaController extends Notifier<KromaAppState> {
       streamUrl: url,
       userAgent: headerIgnoreCase('user-agent'),
       referrer: headerIgnoreCase('referer'),
+      imdbId: _hasValidMovieImdbId(cleanImdbId) ? cleanImdbId : null,
+      year: year,
+      posterUrl:
+          cleanPoster != null && cleanPoster.isNotEmpty ? cleanPoster : null,
+      plot: cleanDescription != null && cleanDescription.isNotEmpty
+          ? cleanDescription
+          : null,
+      imdbRating: imdbRating,
+      rating: imdbRating,
       metadataFetched: true,
     );
     await playVod(
@@ -1860,6 +1984,164 @@ class KromaController extends Notifier<KromaAppState> {
     await playVod(
       vod,
       seriesEpisodes: state.playingSeriesEpisodes,
+    );
+  }
+
+  static bool _hasValidMovieImdbId(String? raw) =>
+      RegExp(r'^tt\d+$').hasMatch((raw ?? '').trim());
+
+  Future<void> _loadExternalSubtitles({bool force = false}) async {
+    final vod = state.playingVod;
+    if (vod == null ||
+        vod.id != null ||
+        vod.contentType != MediaContentType.movie) {
+      return;
+    }
+    final imdbId = vod.imdbId?.trim();
+    if (!_hasValidMovieImdbId(imdbId)) {
+      state = state.copyWith(
+        externalSubtitles: const [],
+        externalSubtitlesLoading: false,
+        clearExternalSubtitlesError: true,
+      );
+      return;
+    }
+    final epoch = _streamLoadEpoch;
+    final existing = _externalSubtitlesLoadFuture;
+    if (existing != null) {
+      await existing;
+      if (epoch != _streamLoadEpoch) return;
+      return;
+    }
+    if (!force && _externalSubtitlesLoadedEpoch == epoch) return;
+    state = state.copyWith(
+      externalSubtitlesLoading: true,
+      clearExternalSubtitlesError: true,
+      clearExternalSubtitleApplyError: true,
+    );
+
+    final future = () async {
+      try {
+        final addons = await StremioAddonService.instance.loadAddons();
+        if (epoch != _streamLoadEpoch || !_isCurrentExternalVod(vod)) return;
+        final subtitleAddons = addons
+            .where((a) => a.supportsSubtitles && a.supportsMovieType)
+            .toList();
+        if (subtitleAddons.isEmpty) {
+          if (epoch == _streamLoadEpoch && _isCurrentExternalVod(vod)) {
+            state = state.copyWith(
+              externalSubtitles: const [],
+              externalSubtitlesLoading: false,
+              clearExternalSubtitlesError: true,
+            );
+            _externalSubtitlesLoadedEpoch = epoch;
+          }
+          return;
+        }
+        final result = await StremioAddonService.instance.fetchSubtitlesForAddons(
+          addons: subtitleAddons,
+          imdbId: imdbId!,
+          httpClient: debugAddonHttpClientOverride,
+        );
+        if (epoch != _streamLoadEpoch || !_isCurrentExternalVod(vod)) return;
+        final empty = result.subtitles.isEmpty;
+        final error = empty && result.failedAddons.isNotEmpty
+            ? 'No se pudieron cargar los subtítulos de addons (${result.failedAddons.join(', ')}). Comprueba tu conexión e inténtalo de nuevo.'
+            : null;
+        state = state.copyWith(
+          externalSubtitles: result.subtitles,
+          externalSubtitlesLoading: false,
+          externalSubtitlesError: error,
+          clearExternalSubtitlesError: error == null,
+        );
+        _externalSubtitlesLoadedEpoch = epoch;
+      } catch (_) {
+        if (epoch != _streamLoadEpoch || !_isCurrentExternalVod(vod)) return;
+        state = state.copyWith(
+          externalSubtitles: const [],
+          externalSubtitlesLoading: false,
+          externalSubtitlesError:
+              'No se pudieron cargar los subtítulos de addons. Comprueba tu conexión e inténtalo de nuevo.',
+        );
+        _externalSubtitlesLoadedEpoch = epoch;
+      }
+    }();
+    _externalSubtitlesLoadFuture = future;
+    try {
+      await future;
+    } finally {
+      if (identical(_externalSubtitlesLoadFuture, future)) {
+        _externalSubtitlesLoadFuture = null;
+      }
+    }
+  }
+
+  Future<void> reloadExternalSubtitles() =>
+      _loadExternalSubtitles(force: true);
+
+  Future<bool> _applyExternalSubtitle(
+    StremioSubtitleSource source, {
+    bool notifyToast = true,
+    int? expectedEpoch,
+    int? expectedActionSeq,
+  }) async {
+    final epoch = expectedEpoch ?? _streamLoadEpoch;
+    final actionSeq = expectedActionSeq ?? _userTrackActionSeq;
+    if (epoch != _streamLoadEpoch || !_isExternalMoviePlaying()) return false;
+    state = state.copyWith(clearExternalSubtitleApplyError: true);
+    try {
+      final data = await StremioAddonService.instance.fetchSubtitleData(
+        source,
+        httpClient: debugAddonHttpClientOverride,
+      );
+      if (epoch != _streamLoadEpoch ||
+          actionSeq != _userTrackActionSeq ||
+          !_isExternalMoviePlaying()) {
+        return false;
+      }
+      final track = SubtitleTrack.data(
+        data,
+        title: source.displayLabel,
+        language: source.language.trim().isEmpty ? null : source.language,
+      );
+      await player.setSubtitleTrack(track);
+      if (epoch != _streamLoadEpoch ||
+          actionSeq != _userTrackActionSeq ||
+          !_isExternalMoviePlaying()) {
+        return false;
+      }
+      state = state.copyWith(
+        activeExternalSubtitleId: source.id,
+        clearExternalSubtitleApplyError: true,
+      );
+      if (notifyToast) {
+        showToast('Subtítulos: ${source.displayLabel}');
+      }
+      return true;
+    } catch (_) {
+      if (epoch == _streamLoadEpoch &&
+          actionSeq == _userTrackActionSeq &&
+          _isExternalMoviePlaying()) {
+        state = state.copyWith(
+          externalSubtitleApplyError:
+              'No se pudo cargar el subtítulo. Prueba con otro.',
+        );
+        if (notifyToast) showToast('No se pudo cargar el subtítulo');
+      }
+      return false;
+    }
+  }
+
+  Future<void> setExternalSubtitle(StremioSubtitleSource source) async {
+    final epoch = _streamLoadEpoch;
+    if (!_isExternalMoviePlaying()) return;
+    final actionSeq = ++_userTrackActionSeq;
+    _userOverrodeSubEpoch = epoch;
+    _subDefaultsAppliedEpoch = epoch;
+    await _applyExternalSubtitle(
+      source,
+      expectedEpoch: epoch,
+      expectedActionSeq: actionSeq,
     );
   }
 
@@ -1991,20 +2273,88 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> applyVodAudioSubtitlePreset(
     VodAudioSubtitlePreset preset,
   ) async {
-    _userOverrodeAudioEpoch = _streamLoadEpoch;
-    _userOverrodeSubEpoch = _streamLoadEpoch;
+    final epoch = _streamLoadEpoch;
+    final actionSeq = ++_userTrackActionSeq;
+    _userOverrodeAudioEpoch = epoch;
+    _userOverrodeSubEpoch = epoch;
+    _audioDefaultsAppliedEpoch = epoch;
+    _subDefaultsAppliedEpoch = epoch;
 
-    final selection = VodTrackMatcher.resolveForPreset(
-      preset,
-      state.availableTracks,
-    );
+    final vod = state.playingVod;
+    final isExternalMovie = vod != null &&
+        vod.id == null &&
+        vod.contentType == MediaContentType.movie;
+    ResolvedVodTrackSelection selection;
+    StremioSubtitleSource? addonSubtitle;
+    if (isExternalMovie) {
+      if (preset != VodAudioSubtitlePreset.spanishSpainNoSubs) {
+        if (_externalSubtitlesLoadFuture != null) {
+          await _externalSubtitlesLoadFuture;
+        } else if (!state.externalSubtitlesLoading &&
+            _externalSubtitlesLoadedEpoch != epoch) {
+          await _loadExternalSubtitles();
+        }
+        if (epoch != _streamLoadEpoch ||
+            actionSeq != _userTrackActionSeq ||
+            !_isExternalMoviePlaying()) {
+          return;
+        }
+      }
+      final plan = VodTrackMatcher.resolveForExternalPreset(
+        preset,
+        state.availableTracks,
+        state.externalSubtitles,
+      );
+      selection = ResolvedVodTrackSelection(
+        audio: plan.audio,
+        subtitle: plan.embeddedSubtitle ?? SubtitleTrack.no(),
+        missingAudio: plan.missingAudio,
+        missingSubtitle: plan.missingSubtitle,
+      );
+      addonSubtitle = plan.addonSubtitle;
+    } else {
+      selection = VodTrackMatcher.resolveForPreset(
+        preset,
+        state.availableTracks,
+      );
+    }
+    if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) return;
 
     if (selection.audio != null) {
       await player.setAudioTrack(selection.audio!);
+      if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) {
+        return;
+      }
     }
-    await player.setSubtitleTrack(selection.subtitle);
+    var subtitleMissing = selection.missingSubtitle;
+    if (isExternalMovie && addonSubtitle != null) {
+      final applied = await _applyExternalSubtitle(
+        addonSubtitle,
+        notifyToast: false,
+        expectedEpoch: epoch,
+        expectedActionSeq: actionSeq,
+      );
+      if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) {
+        return;
+      }
+      if (!applied) {
+        subtitleMissing = true;
+        await player.setSubtitleTrack(SubtitleTrack.no());
+        if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) {
+          return;
+        }
+        state = state.copyWith(clearActiveExternalSubtitle: true);
+      }
+    } else {
+      await player.setSubtitleTrack(selection.subtitle);
+      if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) {
+        return;
+      }
+      if (isExternalMovie) {
+        state = state.copyWith(clearActiveExternalSubtitle: true);
+      }
+    }
 
-    final vod = state.playingVod;
     if (vod != null && vod.contentType == MediaContentType.series) {
       final sName = (vod.seriesName ?? vod.cleanTitle).trim();
       if (sName.isNotEmpty) {
@@ -2013,16 +2363,19 @@ class KromaController extends Notifier<KromaAppState> {
           preset: preset,
         );
         await _repo.saveSeriesAudioPref(pref);
+        if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) {
+          return;
+        }
         state = state.copyWith(activeSeriesAudioPref: pref);
         _scheduleCloudSync();
       }
     }
 
-    if (selection.missingAudio && selection.missingSubtitle) {
+    if (selection.missingAudio && subtitleMissing) {
       showToast('${preset.title} (sin pistas coincidentes en este vídeo)');
     } else if (selection.missingAudio) {
       showToast('${preset.title} (audio no disponible en este vídeo)');
-    } else if (selection.missingSubtitle) {
+    } else if (subtitleMissing) {
       showToast('${preset.title} (subtítulos no disponibles en este vídeo)');
     } else {
       showToast(preset.title);
@@ -2030,16 +2383,32 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   Future<void> setAudioTrack(AudioTrack track) async {
-    _userOverrodeAudioEpoch = _streamLoadEpoch;
+    final epoch = _streamLoadEpoch;
+    final actionSeq = ++_userTrackActionSeq;
+    _userOverrodeAudioEpoch = epoch;
+    _audioDefaultsAppliedEpoch = epoch;
     await player.setAudioTrack(track);
+    if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) return;
     await _persistManualSeriesAudioPref(audio: track);
+    if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) return;
     showToast('Audio: ${VodTrackMatcher.formatAudioTrackLabel(track)}');
   }
 
   Future<void> setSubtitleTrack(SubtitleTrack track) async {
-    _userOverrodeSubEpoch = _streamLoadEpoch;
+    final epoch = _streamLoadEpoch;
+    final actionSeq = ++_userTrackActionSeq;
+    _userOverrodeSubEpoch = epoch;
+    _subDefaultsAppliedEpoch = epoch;
     await player.setSubtitleTrack(track);
+    if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) return;
+    if (_isExternalMoviePlaying()) {
+      state = state.copyWith(
+        clearActiveExternalSubtitle: true,
+        clearExternalSubtitleApplyError: true,
+      );
+    }
     await _persistManualSeriesAudioPref(subtitle: track);
+    if (epoch != _streamLoadEpoch || actionSeq != _userTrackActionSeq) return;
     showToast(
       track.id == 'no'
           ? 'Subtítulos desactivados'
@@ -2751,6 +3120,8 @@ class KromaController extends Notifier<KromaAppState> {
     bool isSoftwareFallback = false,
   }) async {
     _vodExtraHeaders.clear();
+    _externalSubtitlesLoadFuture = null;
+    _externalSubtitlesLoadedEpoch = -1;
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -2795,6 +3166,11 @@ class KromaController extends Notifier<KromaAppState> {
       highlightedChannel: channel,
       selectedProgram: prog,
       clearSelectedProgram: prog == null,
+      externalSubtitles: const [],
+      externalSubtitlesLoading: false,
+      clearExternalSubtitlesError: true,
+      clearActiveExternalSubtitle: true,
+      clearExternalSubtitleApplyError: true,
       isGuideOpen: keepGuideOpen ? state.isGuideOpen : false,
       isSearchOpen: false,
       isBuffering: true,
@@ -2818,22 +3194,17 @@ class KromaController extends Notifier<KromaAppState> {
     _scheduleCloudSync();
     if (_streamLoadEpoch != epoch) return;
 
-    final platform = player.platform;
-    if (platform is NativePlayer) {
-      final ua = (channel.userAgent != null && channel.userAgent!.isNotEmpty)
-          ? channel.userAgent!
-          : AppConstants.defaultUserAgent;
-      try {
-        await platform.setProperty(
-          'hwdec',
-          isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
-        );
-        await platform.setProperty('user-agent', ua);
-        await platform.setProperty('referrer', channel.referrer ?? '');
-        await platform.setProperty('start', 'none');
-        await platform.setProperty('sid', 'no');
-      } catch (_) {}
-    }
+    final ua = (channel.userAgent != null && channel.userAgent!.isNotEmpty)
+        ? channel.userAgent!
+        : AppConstants.defaultUserAgent;
+    await _setPlayerProperty(
+      'hwdec',
+      isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
+    );
+    await _setPlayerProperty('user-agent', ua);
+    await _setPlayerProperty('referrer', channel.referrer ?? '');
+    await _setPlayerProperty('start', 'none');
+    await _setPlayerProperty('sid', 'no');
     if (_streamLoadEpoch != epoch) return;
 
     await _applySilentAutoQuality();

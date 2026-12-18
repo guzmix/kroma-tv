@@ -201,7 +201,7 @@ class _StremioAddonsDialogState extends State<StremioAddonsDialog> {
                   border: Border.all(color: AppColors.hairline),
                 ),
                 child: const Text(
-                  'Fuentes de terceros aportadas por el usuario. Solo se usan enlaces https directos; no se guardan en la nube ni en tu biblioteca IPTV. La URL del manifest puede contener tu clave de debrid: se oculta en la lista y no se muestra completa.',
+                  'Fuentes de terceros aportadas por el usuario. Solo se usan enlaces https directos y subtítulos de addons; no se guardan en la nube ni en tu biblioteca IPTV. La URL del manifest puede contener tu clave de debrid: se oculta en la lista y no se muestra completa.',
                   style: TextStyle(
                     fontSize: 11.8,
                     height: 1.4,
@@ -412,6 +412,19 @@ class _StremioAddonsDialogState extends State<StremioAddonsDialog> {
                                       ),
                                     ],
                                     const SizedBox(height: 4),
+                                    Text(
+                                      [
+                                        if (addon.supportsStream) 'Streams',
+                                        if (addon.supportsSubtitles)
+                                          'Subtítulos',
+                                      ].join(' · '),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.inkSecondary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
                                     Text(
                                       addon.maskedManifestUrl,
                                       maxLines: 1,
