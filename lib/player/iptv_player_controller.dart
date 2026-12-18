@@ -2278,7 +2278,8 @@ class KromaController extends Notifier<KromaAppState> {
       voteCount: episode.voteCount,
       plot: episode.plot,
       genres: episode.genres,
-      xtreamSeriesId: episode.xtreamSeriesId,
+      xtreamSeriesId: episode.xtreamSeriesId ??
+          deriveXtreamSeriesIdFromStreamUrl(episode.streamUrl),
       metadataFetched: episode.metadataFetched,
       seasonCount: episode.seasonNumber ?? 1,
       episodeCount: 1,

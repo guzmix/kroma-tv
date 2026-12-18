@@ -390,13 +390,22 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     });
   }
 
+  bool _isCompactLayout(BuildContext context) {
+    final mq = MediaQuery.maybeOf(context);
+    if (mq == null) return false;
+    return mq.size.height < 600 || mq.textScaler.scale(1.0) > 1.25;
+  }
+
   void _focusPrimaryOrEpisode() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_primaryPlayFocusNode.canRequestFocus) {
+      final compact = _isCompactLayout(context);
+      if (!compact && _primaryPlayFocusNode.canRequestFocus) {
         _primaryPlayFocusNode.requestFocus();
       } else if (_firstEpisodeFocusNode.canRequestFocus) {
         _firstEpisodeFocusNode.requestFocus();
+      } else if (_primaryPlayFocusNode.canRequestFocus) {
+        _primaryPlayFocusNode.requestFocus();
       }
     });
   }
@@ -584,9 +593,16 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
             : (hasAnyWatched && !primaryEpisode.isWatched
                 ? 'Siguiente: ${primaryEpisode.episodeCode}'
                 : 'Reproducir ${primaryEpisode.episodeCode}'));
-    final screen = MediaQuery.sizeOf(context);
+    final mediaQuery = MediaQuery.of(context);
+    final screen = mediaQuery.size;
+    final scaledText = mediaQuery.textScaler.scale(1.0);
+    final compactLayout = screen.height < 600 || scaledText > 1.25;
     final modalW = (screen.width - 40).clamp(320.0, 820.0);
     final modalH = (screen.height - 32).clamp(320.0, 620.0);
+    final headerMaxHeight = (modalH * (compactLayout ? 0.42 : 0.56))
+        .clamp(112.0, compactLayout ? 216.0 : 352.0);
+    final posterWidth = compactLayout ? 68.0 : 108.0;
+    final posterHeight = compactLayout ? 98.0 : 158.0;
 
     final seasonCountText = _episodes.isNotEmpty
         ? '${seasons.length} ${seasons.length == 1 ? "temporada" : "temporadas"}, ${_episodes.length} episodios'
@@ -624,200 +640,238 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
           ),
           child: Column(
             children: [
-              // Top Summary Header (clean flat surface)
+              // Top Summary Header (scrollable & height-capped on short TV screens)
               Container(
-                padding: const EdgeInsets.fromLTRB(24, 22, 20, 18),
+                constraints: BoxConstraints(maxHeight: headerMaxHeight),
+                padding: compactLayout
+                    ? const EdgeInsets.fromLTRB(16, 12, 12, 10)
+                    : const EdgeInsets.fromLTRB(24, 22, 20, 18),
                 decoration: const BoxDecoration(
                   color: AppColors.surface,
                   border: Border(bottom: BorderSide(color: AppColors.hairline)),
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: SizedBox(
-                        width: 108,
-                        height: 158,
-                        child: (_series.posterUrl != null &&
-                                _series.posterUrl!.startsWith('http'))
-                            ? CachedNetworkImage(
-                                imageUrl: _series.posterUrl!,
-                                fit: BoxFit.cover,
-                                memCacheWidth:
-                                    PlatformCapabilities.isAndroid ? 180 : 280,
-                                fadeInDuration: PlatformCapabilities.isAndroid
-                                    ? Duration.zero
-                                    : const Duration(milliseconds: 140),
-                                fadeOutDuration: Duration.zero,
-                                errorWidget: (_, _, _) => _seriesPlaceholder(),
-                              )
-                            : _seriesPlaceholder(),
+                child: SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: SizedBox(
+                          width: posterWidth,
+                          height: posterHeight,
+                          child: (_series.posterUrl != null &&
+                                  _series.posterUrl!.startsWith('http'))
+                              ? CachedNetworkImage(
+                                  imageUrl: _series.posterUrl!,
+                                  fit: BoxFit.cover,
+                                  memCacheWidth: PlatformCapabilities.isAndroid
+                                      ? 180
+                                      : 280,
+                                  fadeInDuration: PlatformCapabilities.isAndroid
+                                      ? Duration.zero
+                                      : const Duration(milliseconds: 140),
+                                  fadeOutDuration: Duration.zero,
+                                  errorWidget: (_, _, _) =>
+                                      _seriesPlaceholder(),
+                                )
+                              : _seriesPlaceholder(),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 20),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _series.seriesName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontFamily: AppFonts.display,
-                                    fontSize: 30,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1.05,
-                                    color: AppColors.ink,
+                      SizedBox(width: compactLayout ? 12 : 20),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _series.seriesName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: AppFonts.display,
+                                      fontSize: compactLayout ? 22 : 30,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.05,
+                                      color: AppColors.ink,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              IconButton(
-                                tooltip: _series.isFavorite
-                                    ? 'Quitar de favoritos'
-                                    : 'Añadir a favoritos',
-                                icon: Icon(
-                                  _series.isFavorite
-                                      ? Icons.favorite_rounded
-                                      : Icons.favorite_border_rounded,
-                                  size: 19,
-                                  color: _series.isFavorite
-                                      ? AppColors.onAirRed
-                                      : AppColors.inkSecondary,
+                                IconButton(
+                                  tooltip: _series.isFavorite
+                                      ? 'Quitar de favoritos'
+                                      : 'Añadir a favoritos',
+                                  visualDensity: compactLayout
+                                      ? VisualDensity.compact
+                                      : VisualDensity.standard,
+                                  padding: compactLayout
+                                      ? EdgeInsets.zero
+                                      : null,
+                                  constraints: compactLayout
+                                      ? const BoxConstraints(
+                                          minWidth: 32,
+                                          minHeight: 32,
+                                        )
+                                      : null,
+                                  icon: Icon(
+                                    _series.isFavorite
+                                        ? Icons.favorite_rounded
+                                        : Icons.favorite_border_rounded,
+                                    size: compactLayout ? 17 : 19,
+                                    color: _series.isFavorite
+                                        ? AppColors.onAirRed
+                                        : AppColors.inkSecondary,
+                                  ),
+                                  onPressed: () async {
+                                    await ctrl.toggleSeriesFavorite(_series);
+                                    if (mounted) {
+                                      setState(
+                                        () => _series = _series.copyWith(
+                                          isFavorite: !_series.isFavorite,
+                                        ),
+                                      );
+                                    }
+                                  },
                                 ),
-                                onPressed: () async {
-                                  await ctrl.toggleSeriesFavorite(_series);
-                                  if (mounted) {
-                                    setState(
-                                      () => _series = _series.copyWith(
-                                        isFavorite: !_series.isFavorite,
+                                IconButton(
+                                  visualDensity: compactLayout
+                                      ? VisualDensity.compact
+                                      : VisualDensity.standard,
+                                  padding: compactLayout
+                                      ? EdgeInsets.zero
+                                      : null,
+                                  constraints: compactLayout
+                                      ? const BoxConstraints(
+                                          minWidth: 32,
+                                          minHeight: 32,
+                                        )
+                                      : null,
+                                  icon: Icon(
+                                    Icons.close_rounded,
+                                    size: compactLayout ? 18 : 20,
+                                  ),
+                                  color: AppColors.inkSecondary,
+                                  onPressed: () => Navigator.of(context).pop(),
+                                ),
+                              ],
+                            ),
+                            SizedBox(height: compactLayout ? 2 : 6),
+                            Wrap(
+                              spacing: compactLayout ? 10 : 14,
+                              runSpacing: 3,
+                              children: metaItems
+                                  .map(
+                                    (m) => Text(
+                                      m,
+                                      style: TextStyle(
+                                        fontSize: compactLayout ? 11.5 : 12.5,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                        color: AppColors.inkSecondary,
                                       ),
-                                    );
-                                  }
+                                    ),
+                                  )
+                                  .toList(),
+                            ),
+                            SizedBox(height: compactLayout ? 6 : 10),
+                            MultiSourceRatingBreakdown(
+                              compositeRating: _series.rating,
+                              imdbRating: _series.imdbRating,
+                              letterboxdRating5: _series.letterboxdRating,
+                              tmdbRating: _series.tmdbRating,
+                              voteCount: _series.voteCount,
+                              loading: !_series.metadataFetched,
+                            ),
+                            SizedBox(height: compactLayout ? 6 : 10),
+                            Text(
+                              (_series.plot != null &&
+                                      _series.plot!.trim().isNotEmpty)
+                                  ? _series.plot!.trim()
+                                  : 'Elige una temporada y un episodio para reproducir.',
+                              maxLines: compactLayout ? 2 : 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: compactLayout ? 12 : 13,
+                                height: 1.35,
+                                color: AppColors.inkSecondary,
+                              ),
+                            ),
+                            if (!compactLayout &&
+                                (_series.directorList.isNotEmpty ||
+                                    _series.castList.isNotEmpty)) ...[
+                              const SizedBox(height: 10),
+                              _CreditsSection(
+                                directors: _series.directorList,
+                                cast: _series.castList,
+                                compact: true,
+                                onSelectPerson: (name) {
+                                  Navigator.of(context).pop();
+                                  ctrl.openSeriesExplorer(person: name);
                                 },
                               ),
-                              IconButton(
-                                icon: const Icon(Icons.close_rounded, size: 20),
-                                color: AppColors.inkSecondary,
-                                onPressed: () => Navigator.of(context).pop(),
-                              ),
                             ],
-                          ),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 14,
-                            runSpacing: 4,
-                            children: metaItems
-                                .map(
-                                  (m) => Text(
-                                    m,
-                                    style: const TextStyle(
-                                      fontSize: 12.5,
-                                      fontFeatures: [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: AppColors.inkSecondary,
+                            if (primaryEpisode != null &&
+                                primaryPlayLabel != null) ...[
+                              SizedBox(height: compactLayout ? 8 : 12),
+                              TvFocusable(
+                                focusNode: _primaryPlayFocusNode,
+                                ensureVisibleOnFocus: false,
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  ctrl.playVod(
+                                    primaryEpisode,
+                                    seriesEpisodes: _episodes,
+                                  );
+                                },
+                                builder: (context, highlighted, focused) =>
+                                    AnimatedContainer(
+                                  duration: const Duration(milliseconds: 110),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: compactLayout ? 13 : 16,
+                                    vertical: compactLayout ? 7 : 9,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        focused ? Colors.white : AppColors.ink,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                      color: focused
+                                          ? AppColors.focusRing
+                                          : Colors.transparent,
+                                      width: 2.0,
                                     ),
                                   ),
-                                )
-                                .toList(),
-                          ),
-                          const SizedBox(height: 10),
-                          MultiSourceRatingBreakdown(
-                            compositeRating: _series.rating,
-                            imdbRating: _series.imdbRating,
-                            letterboxdRating5: _series.letterboxdRating,
-                            tmdbRating: _series.tmdbRating,
-                            voteCount: _series.voteCount,
-                            loading: !_series.metadataFetched,
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            (_series.plot != null &&
-                                    _series.plot!.trim().isNotEmpty)
-                                ? _series.plot!.trim()
-                                : 'Elige una temporada y un episodio para reproducir.',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              height: 1.45,
-                              color: AppColors.inkSecondary,
-                            ),
-                          ),
-                          if (_series.directorList.isNotEmpty ||
-                              _series.castList.isNotEmpty) ...[
-                            const SizedBox(height: 10),
-                            _CreditsSection(
-                              directors: _series.directorList,
-                              cast: _series.castList,
-                              compact: true,
-                              onSelectPerson: (name) {
-                                Navigator.of(context).pop();
-                                ctrl.openSeriesExplorer(person: name);
-                              },
-                            ),
-                          ],
-                          if (primaryEpisode != null &&
-                              primaryPlayLabel != null) ...[
-                            const SizedBox(height: 12),
-                            TvFocusable(
-                              focusNode: _primaryPlayFocusNode,
-                              ensureVisibleOnFocus: false,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                ctrl.playVod(
-                                  primaryEpisode,
-                                  seriesEpisodes: _episodes,
-                                );
-                              },
-                              builder: (context, highlighted, focused) =>
-                                  AnimatedContainer(
-                                duration: const Duration(milliseconds: 110),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 9,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: focused ? Colors.white : AppColors.ink,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: focused
-                                        ? AppColors.focusRing
-                                        : Colors.transparent,
-                                    width: 2.0,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      Icons.play_arrow_rounded,
-                                      size: 18,
-                                      color: AppColors.canvas,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      primaryPlayLabel,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.play_arrow_rounded,
+                                        size: compactLayout ? 16 : 18,
                                         color: AppColors.canvas,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        primaryPlayLabel,
+                                        style: TextStyle(
+                                          fontSize:
+                                              compactLayout ? 12.5 : 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.canvas,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
 
@@ -933,6 +987,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                         ? _buildEpisodesError()
                         : FocusTraversalGroup(
                         child: ListView.separated(
+                          key: const ValueKey('series_episodes_list'),
                           padding: const EdgeInsets.symmetric(
                             horizontal: 12,
                             vertical: 8,

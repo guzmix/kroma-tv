@@ -89,6 +89,20 @@ class _FlakySeriesRepository extends IptvRepository {
   }
 }
 
+class _StaticSeriesRepository extends IptvRepository {
+  final List<VodItem> episodes;
+
+  _StaticSeriesRepository(this.episodes);
+
+  @override
+  Future<List<VodItem>> getEpisodesForSeries(
+    String seriesName, {
+    int? playlistId,
+    SeriesSummary? seriesSummary,
+  }) async =>
+      [...episodes];
+}
+
 class _StubKromaController extends KromaController {
   @override
   KromaAppState build() => KromaAppState(
@@ -486,6 +500,87 @@ void main() {
       expect(after.single.lastWatchedMs, isNotNull);
       expect(after.single.xtreamSeriesId, '101');
     });
+
+    test('legacy NULL xtream_series_id backfills and resolves from placeholder URL',
+        () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      final plId = await db.insertPlaylist(
+        const PlaylistSource(
+          name: 'Xtream',
+          type: PlaylistType.xtream,
+          urlOrPath: 'http://provider.test:8080',
+          xtreamServerUrl: 'http://provider.test:8080',
+          xtreamUsername: 'user',
+          xtreamPassword: 'pass',
+        ),
+      );
+      final raw = await db.database;
+      await raw.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': 'Serie Vieja',
+        'clean_title': 'Serie Vieja',
+        'normalized_title': 'serievieja',
+        'group_name': 'Series',
+        'stream_url': 'xtream-series://777',
+        'series_name': 'Serie Vieja',
+        'season_number': 1,
+        'episode_number': 0,
+        'metadata_fetched': 1,
+      });
+
+      // Summary query derives the id from the placeholder even before backfill.
+      final summaryBefore = await db.getSeriesSummaryByName('Serie Vieja');
+      expect(summaryBefore?.xtreamSeriesId, '777');
+
+      final updated = await db.backfillXtreamSeriesIds();
+      expect(updated, 1);
+      final backfilledRows = await raw.query('vod_items');
+      expect(backfilledRows.single['xtream_series_id'], '777');
+
+      // A second legacy row stays NULL, and repository still resolves id from
+      // the placeholder URL to fetch and cache episodes on demand.
+      await raw.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': 'Serie Vieja 2',
+        'clean_title': 'Serie Vieja 2',
+        'normalized_title': 'serievieja2',
+        'group_name': 'Series',
+        'stream_url': 'xtream-series://778',
+        'series_name': 'Serie Vieja 2',
+        'season_number': 1,
+        'episode_number': 0,
+        'metadata_fetched': 1,
+      });
+      final mock = MockClient((req) async {
+        expect(req.url.queryParameters['series_id'], '778');
+        return http.Response(
+          _seriesInfoJson(
+            episodes: {
+              '1': [
+                {
+                  'id': '2001',
+                  'season': 1,
+                  'episode_num': 1,
+                  'title': 'Legacy Piloto',
+                },
+              ],
+            },
+          ),
+          200,
+        );
+      });
+      final repo = IptvRepository(
+        db: db,
+        xtreamHttpClient: mock,
+        xtreamRetryBackoff: Duration.zero,
+      );
+      final episodes = await repo.getEpisodesForSeries('Serie Vieja 2');
+      expect(episodes.single.title, 'Legacy Piloto');
+      expect(episodes.single.xtreamSeriesId, '778');
+    });
   });
 
   group('SeriesDetailDialog error & retry state', () {
@@ -557,6 +652,108 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Reintentar'), findsOneWidget);
+    });
+
+    Future<void> pumpDialogAt960x540(
+      WidgetTester tester,
+      SeriesSummary series, {
+      TextScaler textScaler = TextScaler.noScaling,
+    }) async {
+      tester.view.physicalSize = const Size(960, 540);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final episodes = [
+        _episode(id: 1, season: 1, episode: 1),
+        _episode(id: 2, season: 1, episode: 2),
+        _episode(id: 3, season: 1, episode: 3),
+        _episode(id: 4, season: 1, episode: 4),
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(
+              _StaticSeriesRepository(episodes),
+            ),
+            kromaControllerProvider.overrideWith(_StubKromaController.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(960, 540),
+                textScaler: textScaler,
+              ),
+              child: Scaffold(body: SeriesDetailDialog(series: series)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final listFinder = find.byKey(const ValueKey('series_episodes_list'));
+      expect(listFinder, findsOneWidget);
+      final listSize = tester.getSize(listFinder);
+      expect(listSize.height, greaterThan(120));
+      expect(listSize.height, lessThan(540));
+      expect(find.text('Serie Prueba S01E01'), findsOneWidget);
+      expect(
+        tester.getSize(find.text('Serie Prueba S01E01')).height,
+        greaterThan(0),
+      );
+      expect(find.text('Serie Prueba S01E01').hitTestable(), findsOneWidget);
+    }
+
+    testWidgets('960x540 Fire TV layout keeps episode rows visible',
+        (tester) async {
+      const series = SeriesSummary(
+        playlistId: 1,
+        seriesName: 'Serie Prueba',
+        normalizedTitle: 'serieprueba',
+        groupName: 'Series',
+        platform: 'Netflix',
+        genres: 'Drama, Thriller',
+        year: 2024,
+        plot:
+            'Una sinopsis larga para comprobar que en pantallas bajas de Fire TV '
+            'la cabecera se compacta y la lista de episodios conserva altura útil '
+            'sin quedarse en negro ni salir de la pantalla.',
+        castNames:
+            'Actor Uno, Actor Dos, Actor Tres, Actor Cuatro, Actor Cinco, Actor Seis',
+        director: 'Director Uno, Director Dos, Director Tres',
+        seasonCount: 2,
+        episodeCount: 12,
+        metadataFetched: true,
+      );
+      await pumpDialogAt960x540(tester, series);
+    });
+
+    testWidgets('960x540 with high text scale still shows episode rows',
+        (tester) async {
+      const series = SeriesSummary(
+        playlistId: 1,
+        seriesName: 'Serie Prueba',
+        normalizedTitle: 'serieprueba',
+        groupName: 'Series',
+        platform: 'Netflix',
+        genres: 'Drama, Thriller',
+        year: 2024,
+        plot:
+            'Texto largo de prueba para escalado alto de accesibilidad en la '
+            'cabecera del diálogo de serie sin empujar la lista de episodios.',
+        castNames:
+            'Actor Uno, Actor Dos, Actor Tres, Actor Cuatro, Actor Cinco, Actor Seis',
+        director: 'Director Uno, Director Dos, Director Tres',
+        seasonCount: 2,
+        episodeCount: 12,
+        metadataFetched: true,
+      );
+      await pumpDialogAt960x540(
+        tester,
+        series,
+        textScaler: const TextScaler.linear(1.6),
+      );
     });
   });
 }
