@@ -106,14 +106,18 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   Future<void>? _addonsLoadFuture;
   int _externalSearchSeq = 0;
 
+  void _requestInputFocus() {
+    if (!mounted || _focusNode.hasFocus) return;
+    _focusNode.requestFocus();
+  }
+
   @override
   void initState() {
     super.initState();
     _resultsFocusNode.addListener(_onResultsFocusChange);
     _loadAddonsState();
-    Future.microtask(() {
-      if (mounted) _focusNode.requestFocus();
-    });
+    Future.microtask(_requestInputFocus);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _requestInputFocus());
   }
 
   Future<void> _loadAddonsState() {

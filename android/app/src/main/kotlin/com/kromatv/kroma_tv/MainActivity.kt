@@ -26,6 +26,9 @@ import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
 import io.flutter.embedding.engine.systemchannels.TextInputChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -82,27 +85,25 @@ class MainActivity : FlutterActivity() {
     private fun replaceWithTvFlutterView(originalView: FlutterView): FlutterView? {
         val engine = flutterEngine ?: return null
         return try {
-            val delegateField = FlutterActivity::class.java.getDeclaredField("delegate").apply {
-                isAccessible = true
-            }
-            val delegateObj = delegateField.get(this) ?: return null
+            val delegateObj = findDelegateObject(this) ?: return null
             val delegateClass = delegateObj.javaClass
 
-            val flutterViewField = delegateClass.getDeclaredField("flutterView").apply {
-                isAccessible = true
-            }
-            val uiListenerField = delegateClass.getDeclaredField("flutterUiDisplayListener").apply {
-                isAccessible = true
-            }
-            val preDrawField = delegateClass.getDeclaredField("activePreDrawListener").apply {
-                isAccessible = true
-            }
-            val delayMethod = delegateClass.getDeclaredMethod(
-                "delayFirstAndroidViewDraw",
+            val flutterViewField = findField(
+                delegateClass,
                 FlutterView::class.java,
-            ).apply {
-                isAccessible = true
-            }
+                "flutterView",
+            ) ?: return null
+            val uiListenerField = findField(
+                delegateClass,
+                FlutterUiDisplayListener::class.java,
+                "flutterUiDisplayListener",
+            ) ?: return null
+            val preDrawField = findField(
+                delegateClass,
+                ViewTreeObserver.OnPreDrawListener::class.java,
+                "activePreDrawListener",
+            ) ?: return null
+            val delayMethod = findDelayFirstAndroidViewDraw(delegateClass) ?: return null
 
             val uiListener = uiListenerField.get(delegateObj) as? FlutterUiDisplayListener
                 ?: return null
@@ -406,9 +407,11 @@ class MainActivity : FlutterActivity() {
 
         private fun installTextInputObserver(textInputChannel: TextInputChannel) {
             try {
-                val handlerField = TextInputChannel::class.java
-                    .getDeclaredField("textInputMethodHandler")
-                    .apply { isAccessible = true }
+                val handlerField = findField(
+                    TextInputChannel::class.java,
+                    TextInputChannel.TextInputMethodHandler::class.java,
+                    "textInputMethodHandler",
+                ) ?: return
                 val existing = handlerField.get(textInputChannel)
                     as? TextInputChannel.TextInputMethodHandler
                     ?: return
@@ -455,4 +458,56 @@ class MainActivity : FlutterActivity() {
             }
         }
     }
+}
+
+/**
+ * Flutter's embedding fields are obfuscated by R8 in release builds, so look
+ * them up by type when the original name is unavailable. The reflection is
+ * still needed because FlutterActivity privately owns its FlutterView.
+ */
+private fun findDelegateObject(activity: FlutterActivity): Any? {
+    val fields = FlutterActivity::class.java.declaredFields
+        .sortedByDescending { it.name == "delegate" }
+    for (field in fields) {
+        if (Modifier.isStatic(field.modifiers)) continue
+        try {
+            field.isAccessible = true
+            val value = field.get(activity) ?: continue
+            val ownsFlutterView = value.javaClass.declaredFields.any {
+                FlutterView::class.java.isAssignableFrom(it.type)
+            }
+            if (ownsFlutterView) return value
+        } catch (_: Throwable) {
+            // Try the next candidate field.
+        }
+    }
+    return null
+}
+
+private fun findField(owner: Class<*>, type: Class<*>, preferredName: String): Field? {
+    val byName = try {
+        owner.getDeclaredField(preferredName)
+    } catch (_: Throwable) {
+        null
+    }
+    val field = byName?.takeIf { type.isAssignableFrom(it.type) }
+        ?: owner.declaredFields.firstOrNull { type.isAssignableFrom(it.type) }
+        ?: return null
+    field.isAccessible = true
+    return field
+}
+
+private fun findDelayFirstAndroidViewDraw(owner: Class<*>): Method? {
+    val byName = try {
+        owner.getDeclaredMethod("delayFirstAndroidViewDraw", FlutterView::class.java)
+    } catch (_: Throwable) {
+        null
+    }
+    val method = byName ?: owner.declaredMethods.firstOrNull {
+        it.parameterTypes.size == 1 &&
+            it.parameterTypes[0] == FlutterView::class.java &&
+            it.returnType == Void.TYPE
+    } ?: return null
+    method.isAccessible = true
+    return method
 }
