@@ -29,6 +29,8 @@ import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 import 'vod_stream_headers.dart';
 
+const String _qualityPresetPrefKey = 'kroma_video_quality_preset';
+
 enum ChannelSortMode { number, nameAsc, favoritesFirst }
 
 enum GuideFocusZone { header, categories, channels, epg }
@@ -654,6 +656,12 @@ class KromaController extends Notifier<KromaAppState> {
     final savedSubtitleSettings = await _repo.getSubtitleSettings();
     state = state.copyWith(subtitleSettings: savedSubtitleSettings);
     final prefs = await SharedPreferences.getInstance();
+    final restoredPreset = videoQualityPresetFromStored(
+      prefs.getString(_qualityPresetPrefKey),
+    );
+    state = state.copyWith(
+      activeQualityProfile: VideoQualityProfile.fromPreset(restoredPreset),
+    );
     final savedPlId = prefs.getInt('kroma_active_playlist_id');
     await reloadLibrary(preferredPlaylistId: savedPlId);
 
@@ -3372,6 +3380,8 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> setBackgroundQualityMode(VideoQualityPreset preset) async {
     _lastAutoSignature = '';
     _tvFallbackEpoch = -1;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_qualityPresetPrefKey, preset.name);
     state = state.copyWith(
       activeQualityProfile: VideoQualityProfile.fromPreset(preset),
     );

@@ -144,7 +144,6 @@ class VideoQualityEngine {
       return _resolveTvProfile(
         requested,
         metrics,
-        tier: tier,
         directSurface: directSurface,
       );
     }
@@ -283,7 +282,6 @@ class VideoQualityEngine {
   (VideoQualityProfile, String) _resolveTvProfile(
     VideoQualityProfile requested,
     StreamMetrics metrics, {
-    required HardwareGpuTier tier,
     required bool directSurface,
   }) {
     if (directSurface) {
@@ -331,11 +329,11 @@ class VideoQualityEngine {
         );
       }
       final effectiveFps = metrics.fps > 1 ? metrics.fps : metrics.containerFps;
-      final highFrameRate = effectiveFps >= 48;
-      if (tier == HardwareGpuTier.tvLite && highFrameRate) {
+      final highFrameRate = effectiveFps > 30;
+      if (highFrameRate) {
         return (
           VideoQualityProfile.fromPreset(VideoQualityPreset.original),
-          'Auto TV: 50/60fps prioriza fluidez (salida original)',
+          'Auto TV: >30fps prioriza fluidez (salida original)',
         );
       }
       final wantsEnhance = metrics.isLowBitrate || metrics.isInterlaced || metrics.isSd;

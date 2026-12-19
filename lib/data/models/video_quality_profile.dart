@@ -18,6 +18,16 @@ enum DeinterlaceMode { auto, force, off }
 
 enum HdrToneMapping { bt2446a, spline, hable, off }
 
+/// Restores the persisted quality preset; missing or unknown values fall back
+/// to Auto Inteligente so an explicit user choice is never overwritten.
+VideoQualityPreset videoQualityPresetFromStored(String? stored) {
+  if (stored == null || stored.isEmpty) return VideoQualityPreset.auto;
+  for (final preset in VideoQualityPreset.values) {
+    if (preset.name == stored) return preset;
+  }
+  return VideoQualityPreset.auto;
+}
+
 extension VideoQualityPresetMeta on VideoQualityPreset {
   String get label {
     switch (this) {

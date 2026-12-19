@@ -122,7 +122,8 @@ void main() {
       },
     );
 
-    test('Auto TV keeps Fire TV 50/60fps streams on safe original output', () {
+    test('Auto TV keeps >30fps streams on safe original output on any TV tier',
+        () {
       const sports = StreamMetrics(
         width: 1920,
         height: 1080,
@@ -131,18 +132,23 @@ void main() {
         isInterlaced: true,
         videoBitrateKbps: 2500,
       );
-      final (resolved, reason) = engine.resolveAdaptiveProfile(
-        VideoQualityProfile.fromPreset(VideoQualityPreset.auto),
-        sports,
-        isDesktopOverride: false,
-        tierOverride: HardwareGpuTier.tvLite,
-      );
+      for (final tier in [
+        HardwareGpuTier.tvLite,
+        HardwareGpuTier.tvBalanced,
+      ]) {
+        final (resolved, reason) = engine.resolveAdaptiveProfile(
+          VideoQualityProfile.fromPreset(VideoQualityPreset.auto),
+          sports,
+          isDesktopOverride: false,
+          tierOverride: tier,
+        );
 
-      expect(resolved.casSharpness, 0);
-      expect(resolved.deblockLevel, DeblockLevel.off);
-      expect(resolved.debandEnabled, isFalse);
-      expect(resolved.deinterlaceMode, DeinterlaceMode.off);
-      expect(reason, contains('50/60fps'));
+        expect(resolved.casSharpness, 0);
+        expect(resolved.deblockLevel, DeblockLevel.off);
+        expect(resolved.debandEnabled, isFalse);
+        expect(resolved.deinterlaceMode, DeinterlaceMode.off);
+        expect(reason, contains('>30fps'));
+      }
     });
 
     test('direct MediaCodec surface mode never applies shaders', () {
@@ -409,8 +415,27 @@ void main() {
     });
   });
 
+  group('Default quality preset persistence', () {
+    test('missing or unknown stored value falls back to Auto Inteligente', () {
+      expect(videoQualityPresetFromStored(null), VideoQualityPreset.auto);
+      expect(videoQualityPresetFromStored(''), VideoQualityPreset.auto);
+      expect(videoQualityPresetFromStored('bogus'), VideoQualityPreset.auto);
+    });
+
+    test('restores explicit stored user choice without overwriting it', () {
+      expect(
+        videoQualityPresetFromStored(VideoQualityPreset.tvEnhance.name),
+        VideoQualityPreset.tvEnhance,
+      );
+      expect(
+        videoQualityPresetFromStored(VideoQualityPreset.original.name),
+        VideoQualityPreset.original,
+      );
+    });
+  });
+
   group('Controller TV quality mode', () {
-    testWidgets('selecting Nitidez TV updates profile and toast', (
+    testWidgets('defaults to Auto, updates profile/toast and persists choice', (
       tester,
     ) async {
       final fake = _FakePlatformPlayer();
@@ -423,6 +448,11 @@ void main() {
       addTearDown(container.dispose);
       final ctrl = container.read(kromaControllerProvider.notifier);
 
+      expect(
+        ctrl.state.activeQualityProfile.preset,
+        VideoQualityPreset.auto,
+      );
+
       await ctrl.setBackgroundQualityMode(VideoQualityPreset.tvEnhance);
 
       expect(
@@ -434,6 +464,11 @@ void main() {
       expect(
         ctrl.state.activeQualityProfile.preset,
         VideoQualityPreset.original,
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getString('kroma_video_quality_preset'),
+        VideoQualityPreset.original.name,
       );
     });
   });
