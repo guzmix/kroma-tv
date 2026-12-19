@@ -482,6 +482,10 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                       widget.onOpenStremioAddons?.call();
                     } else if (value == 'hidden') {
                       ctrl.toggleShowHiddenGroups();
+                    } else if (value == 'q_tv') {
+                      ctrl.setBackgroundQualityMode(
+                        VideoQualityPreset.tvEnhance,
+                      );
                     } else if (value == 'q_auto') {
                       ctrl.setBackgroundQualityMode(VideoQualityPreset.auto);
                     } else if (value == 'q_lite') {
@@ -610,6 +614,67 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         ),
                       ),
                     ] else ...[
+                      PopupMenuItem(
+                        value: 'q_tv',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.tvEnhance
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.tvEnhance
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Nitidez TV (CAS + Deblock)'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'q_auto',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.auto
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.auto
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Auto TV (según bitrate)'),
+                          ],
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'q_raw',
+                        child: Row(
+                          children: [
+                            Icon(
+                              state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.original
+                                  ? Icons.check_rounded
+                                  : Icons.circle_outlined,
+                              size: 15,
+                              color: state.activeQualityProfile.preset ==
+                                      VideoQualityPreset.original
+                                  ? AppColors.signalAmber
+                                  : AppColors.inkMuted,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Imagen original (sin filtros)'),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuDivider(),
                       PopupMenuItem(
                         value: 'tv_gpu_fast',
                         child: Row(

@@ -13,6 +13,7 @@ class StreamMetrics {
   final String hwdecCurrent;
   final List<String> activeShaderNames;
   final String autoDecisionSummary;
+  final String activeEnhancementMode;
 
   const StreamMetrics({
     this.width = 0,
@@ -29,6 +30,7 @@ class StreamMetrics {
     this.hwdecCurrent = '',
     this.activeShaderNames = const [],
     this.autoDecisionSummary = '',
+    this.activeEnhancementMode = '',
   });
 
   bool get hasVideo => width > 0 && height > 0;
@@ -65,6 +67,36 @@ class StreamMetrics {
     return videoCodec.toUpperCase();
   }
 
+  String get bitrateBadge {
+    if (videoBitrateKbps <= 0) return '';
+    if (videoBitrateKbps >= 1000) {
+      return '${(videoBitrateKbps / 1000).toStringAsFixed(2)} Mbps';
+    }
+    return '$videoBitrateKbps kbps';
+  }
+
+  String get hwdecBadge {
+    final raw = hwdecCurrent.trim();
+    if (raw.isEmpty) return '';
+    final lower = raw.toLowerCase();
+    if (lower == 'no' || lower == 'false' || lower == 'none') return 'SW';
+    return raw;
+  }
+
+  /// Compact real-time diagnostics line for the OSD.
+  String get diagnosticsLine {
+    final parts = <String>[
+      if (resolutionBadge.isNotEmpty) resolutionBadge,
+      if (fpsBadge.isNotEmpty) fpsBadge,
+      if (shortCodec.isNotEmpty) shortCodec,
+      if (bitrateBadge.isNotEmpty) bitrateBadge,
+      if (hwdecBadge.isNotEmpty) 'hwdec $hwdecBadge',
+      if (activeEnhancementMode.trim().isNotEmpty)
+        activeEnhancementMode.trim(),
+    ];
+    return parts.join(' · ');
+  }
+
   bool get isSd => hasVideo && height <= 600;
   bool get isHd720 => hasVideo && height > 600 && height < 960;
   bool get isFullHd => hasVideo && height >= 960 && height < 1800;
@@ -94,6 +126,7 @@ class StreamMetrics {
     String? hwdecCurrent,
     List<String>? activeShaderNames,
     String? autoDecisionSummary,
+    String? activeEnhancementMode,
   }) {
     return StreamMetrics(
       width: width ?? this.width,
@@ -110,6 +143,8 @@ class StreamMetrics {
       hwdecCurrent: hwdecCurrent ?? this.hwdecCurrent,
       activeShaderNames: activeShaderNames ?? this.activeShaderNames,
       autoDecisionSummary: autoDecisionSummary ?? this.autoDecisionSummary,
+      activeEnhancementMode:
+          activeEnhancementMode ?? this.activeEnhancementMode,
     );
   }
 }

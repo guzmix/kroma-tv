@@ -495,6 +495,9 @@ class KromaController extends Notifier<KromaAppState> {
   String _lastAutoSignature = '';
   List<String> _activeShaders = const [];
   String _autoDecisionSummary = '';
+  String _activeEnhancementMode = '';
+  bool _tvEnhanceActive = false;
+  int _tvFallbackEpoch = -1;
   bool _initialized = false;
   GuideFocusZone _lastLiveFocusZone = GuideFocusZone.channels;
   DateTime? _lastKeyboardNavAt;
@@ -661,7 +664,7 @@ class KromaController extends Notifier<KromaAppState> {
     _metricsTimer = Timer.periodic(
       PlatformCapabilities.isDesktop
           ? const Duration(milliseconds: 1200)
-          : const Duration(seconds: 6),
+          : const Duration(seconds: 3),
       (_) => _pollMetricsAndAutoAdapt(),
     );
 
@@ -1774,7 +1777,7 @@ class KromaController extends Notifier<KromaAppState> {
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
-    _lastAutoSignature = '';
+    _resetQualityRuntimeForNewStream();
     final epoch = ++_streamLoadEpoch;
     final isExternalPlayback = item.id == null &&
         item.contentType == MediaContentType.movie;
@@ -3128,7 +3131,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (!isReconnect) {
       _reconnectAttempts = 0;
     }
-    _lastAutoSignature = '';
+    _resetQualityRuntimeForNewStream();
     final epoch = ++_streamLoadEpoch;
     if (isSoftwareFallback) {
       _swFallbackTriedEpoch = epoch;
@@ -3368,11 +3371,20 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> setBackgroundQualityMode(VideoQualityPreset preset) async {
     _lastAutoSignature = '';
+    _tvFallbackEpoch = -1;
     state = state.copyWith(
       activeQualityProfile: VideoQualityProfile.fromPreset(preset),
     );
     await _applySilentAutoQuality();
-    showToast('Mejora de imagen: ${preset.label}');
+    if (PlatformCapabilities.isAndroid &&
+        PlatformCapabilities.androidDirectSurfaceMode &&
+        preset != VideoQualityPreset.original) {
+      showToast(
+        'MediaCodec Directo activo: sin filtros. Cambia a Motor hardware directo y reinicia.',
+      );
+    } else {
+      showToast('Mejora de imagen: ${preset.label}');
+    }
   }
 
   Future<void> setAndroidDirectSurfaceMode(bool enabled) async {
@@ -3394,7 +3406,7 @@ class KromaController extends Notifier<KromaAppState> {
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
     _reconnectAttempts = 0;
-    _lastAutoSignature = '';
+    _resetQualityRuntimeForNewStream();
     _streamLoadEpoch++;
     state = state.copyWith(
       clearPlayingChannel: true,
@@ -3447,33 +3459,92 @@ class KromaController extends Notifier<KromaAppState> {
     await player.setVolume(resolved.volume);
   }
 
-  Future<void> _applySilentAutoQuality() async {
-    final report = await _qualityEngine.applyProfile(
-      player,
-      state.activeQualityProfile,
-      state.streamMetrics,
-    );
+  void _resetQualityRuntimeForNewStream() {
+    _lastAutoSignature = '';
+    _activeShaders = const [];
+    _autoDecisionSummary = '';
+    _activeEnhancementMode = '';
+    _tvEnhanceActive = false;
+    _tvFallbackEpoch = -1;
+  }
+
+  Future<void> _applySilentAutoQuality({
+    VideoQualityProfile? profileOverride,
+  }) async {
+    final epoch = _streamLoadEpoch;
+    final metrics = state.streamMetrics;
+    final profile = profileOverride ?? state.activeQualityProfile;
+    AppliedPipelineReport report;
+    try {
+      report = await _qualityEngine.applyProfile(player, profile, metrics);
+    } catch (_) {
+      report = await _qualityEngine.applyProfile(
+        player,
+        VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+        metrics,
+      );
+    }
+    if (_streamLoadEpoch != epoch) return;
     _activeShaders = report.activeShaderNames;
     _autoDecisionSummary = report.autoDecisionSummary;
+    _activeEnhancementMode = report.activeEnhancementMode;
+    _tvEnhanceActive = report.tvEnhancementActive;
     state = state.copyWith(
       streamMetrics: state.streamMetrics.copyWith(
         activeShaderNames: _activeShaders,
         autoDecisionSummary: _autoDecisionSummary,
+        activeEnhancementMode: _activeEnhancementMode,
       ),
     );
   }
 
   Future<void> _pollMetricsAndAutoAdapt() async {
     if (!state.hasActivePlayback) return;
+    final previous = state.streamMetrics;
     final metrics = await _qualityEngine.pollStreamMetrics(
       player,
       activeShaderNames: _activeShaders,
       autoDecisionSummary: _autoDecisionSummary,
+      activeEnhancementMode: _activeEnhancementMode,
     );
     state = state.copyWith(streamMetrics: metrics);
 
-    if (PlatformCapabilities.isDesktop &&
-        state.activeQualityProfile.preset == VideoQualityPreset.auto &&
+    if (!PlatformCapabilities.isDesktop) {
+      if (_tvEnhanceActive &&
+          _tvFallbackEpoch != _streamLoadEpoch &&
+          _qualityEngine.shouldFallbackFromTvEnhancement(
+            previous: previous,
+            current: metrics,
+            enhancementActive: _tvEnhanceActive,
+          )) {
+        _tvFallbackEpoch = _streamLoadEpoch;
+        _lastAutoSignature = '';
+        await _applySilentAutoQuality(
+          profileOverride:
+              VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+        );
+        showToast(
+          'Nitidez TV desactivada: frames perdidos. Modo seguro activo.',
+        );
+        return;
+      }
+      if (_tvFallbackEpoch == _streamLoadEpoch) return;
+      final preset = state.activeQualityProfile.preset;
+      final shouldAdapt = preset == VideoQualityPreset.auto ||
+          preset == VideoQualityPreset.tvEnhance ||
+          preset == VideoQualityPreset.lite;
+      if (shouldAdapt && metrics.hasVideo) {
+        final signature =
+            '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}_${metrics.isLowBitrate}_${metrics.isSd}_${metrics.fps >= 48}';
+        if (signature != _lastAutoSignature) {
+          _lastAutoSignature = signature;
+          await _applySilentAutoQuality();
+        }
+      }
+      return;
+    }
+
+    if (state.activeQualityProfile.preset == VideoQualityPreset.auto &&
         metrics.hasVideo) {
       final signature =
           '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}_${metrics.isLowBitrate}_${metrics.fps >= 48}';

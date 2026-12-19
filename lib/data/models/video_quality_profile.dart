@@ -1,5 +1,6 @@
 enum VideoQualityPreset {
   auto,
+  tvEnhance,
   sports50,
   cinema,
   ultraSharp,
@@ -22,6 +23,8 @@ extension VideoQualityPresetMeta on VideoQualityPreset {
     switch (this) {
       case VideoQualityPreset.auto:
         return 'Auto Inteligente';
+      case VideoQualityPreset.tvEnhance:
+        return 'Nitidez TV';
       case VideoQualityPreset.sports50:
         return 'Deportes 50fps';
       case VideoQualityPreset.cinema:
@@ -39,6 +42,8 @@ extension VideoQualityPresetMeta on VideoQualityPreset {
     switch (this) {
       case VideoQualityPreset.auto:
         return 'AUTO';
+      case VideoQualityPreset.tvEnhance:
+        return 'TV';
       case VideoQualityPreset.sports50:
         return 'DEPORTES';
       case VideoQualityPreset.cinema:
@@ -56,6 +61,8 @@ extension VideoQualityPresetMeta on VideoQualityPreset {
     switch (this) {
       case VideoQualityPreset.auto:
         return 'Se adapta a resolución, entrelazado, FPS y HDR del canal';
+      case VideoQualityPreset.tvEnhance:
+        return 'CAS suave, deblock/deband ligero y desentrelazado en Android/Google TV';
       case VideoQualityPreset.sports50:
         return 'Desentrelazado 50fps, anti-judder, CAS y césped vivo';
       case VideoQualityPreset.cinema:
@@ -135,6 +142,27 @@ class VideoQualityProfile {
           vibrance: 0.14,
           contrastCurve: 0.10,
           blackFloor: 0.008,
+          abCompareEnabled: abCompareEnabled,
+          abSplitPosition: abSplitPosition,
+        );
+      case VideoQualityPreset.tvEnhance:
+        return VideoQualityProfile(
+          preset: VideoQualityPreset.tvEnhance,
+          deblockLevel: DeblockLevel.lite,
+          lumaUpscaler: LumaUpscaler.none,
+          chromaUpscaler: ChromaUpscaler.native,
+          ssimSuperRes: false,
+          ssimDownscaler: false,
+          casSharpness: 0.24,
+          adaptiveSharpen: false,
+          debandEnabled: true,
+          debandStrength: 0.25,
+          deinterlaceMode: DeinterlaceMode.auto,
+          antiJudderInterpolation: false,
+          hdrToneMapping: HdrToneMapping.off,
+          vibrance: 0.0,
+          contrastCurve: 0.0,
+          blackFloor: 0.0,
           abCompareEnabled: abCompareEnabled,
           abSplitPosition: abSplitPosition,
         );

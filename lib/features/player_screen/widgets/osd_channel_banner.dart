@@ -13,6 +13,7 @@ import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../vod/widgets/vod_poster_card.dart';
 import 'audio_subtitle_dialog.dart';
+import 'stream_quality_diagnostics.dart';
 
 /// Clean cinematic bottom HUD for both Live TV and VOD (zero metadata boxes).
 class OsdChannelBanner extends ConsumerWidget {
@@ -381,6 +382,13 @@ class OsdChannelBanner extends ConsumerWidget {
                                                 color: AppColors.inkMuted,
                                               ),
                                             ),
+                                          if (metrics.diagnosticsLine.isNotEmpty) ...[
+                                            const SizedBox(height: 3),
+                                            StreamQualityDiagnostics(
+                                              metrics: metrics,
+                                              compact: true,
+                                            ),
+                                          ],
                                         ],
                                       ),
                                     ),

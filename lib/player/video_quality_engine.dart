@@ -9,11 +9,33 @@ class AppliedPipelineReport {
   final List<String> activeShaderNames;
   final String autoDecisionSummary;
   final VideoQualityProfile resolvedProfile;
+  final String activeEnhancementMode;
+  final bool tvEnhancementActive;
 
   const AppliedPipelineReport({
     required this.activeShaderNames,
     required this.autoDecisionSummary,
     required this.resolvedProfile,
+    this.activeEnhancementMode = '',
+    this.tvEnhancementActive = false,
+  });
+}
+
+class TvPipelinePlan {
+  final Map<String, String> properties;
+  final List<String> shaderFiles;
+  final List<String> shaderLabels;
+  final double? casSharpness;
+  final String activeModeLabel;
+  final bool enhancementActive;
+
+  const TvPipelinePlan({
+    required this.properties,
+    required this.shaderFiles,
+    required this.shaderLabels,
+    required this.casSharpness,
+    required this.activeModeLabel,
+    required this.enhancementActive,
   });
 }
 
@@ -101,14 +123,29 @@ class VideoQualityEngine {
     VideoQualityProfile requested,
     StreamMetrics metrics, {
     HardwareGpuTier? tierOverride,
+    bool? isDesktopOverride,
+    bool? directSurfaceOverride,
   }) {
     final tier = tierOverride ?? PlatformCapabilities.defaultGpuTier;
+    final isDesktop = isDesktopOverride ?? PlatformCapabilities.isDesktop;
+    final directSurface = directSurfaceOverride ??
+        (PlatformCapabilities.isAndroid &&
+            PlatformCapabilities.androidDirectSurfaceMode);
 
     if (requested.preset == VideoQualityPreset.original) {
       return _safeChromaProfile(
         requested,
         'Salida directa sin shaders ni filtros',
         metrics,
+      );
+    }
+
+    if (!isDesktop) {
+      return _resolveTvProfile(
+        requested,
+        metrics,
+        tier: tier,
+        directSurface: directSurface,
       );
     }
 
@@ -243,6 +280,256 @@ class VideoQualityEngine {
     );
   }
 
+  (VideoQualityProfile, String) _resolveTvProfile(
+    VideoQualityProfile requested,
+    StreamMetrics metrics, {
+    required HardwareGpuTier tier,
+    required bool directSurface,
+  }) {
+    if (directSurface) {
+      return (
+        VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+        'MediaCodec Directo (Ultra Fluido) — sin shaders GLSL',
+      );
+    }
+
+    if (requested.preset == VideoQualityPreset.tvEnhance) {
+      final p = _buildTvEnhanceProfile(
+        VideoQualityPreset.tvEnhance,
+        metrics,
+        sharpness: 0.24,
+        deblock: true,
+      );
+      return _safeChromaProfile(
+        p,
+        'Nitidez TV → CAS 24% + Deblock lite + Deband + '
+            '${metrics.isInterlaced ? "desentrelazado" : "bicubic"}',
+        metrics,
+      );
+    }
+
+    if (requested.preset == VideoQualityPreset.lite) {
+      final p = _buildTvEnhanceProfile(
+        VideoQualityPreset.lite,
+        metrics,
+        sharpness: 0.18,
+        deblock: false,
+        debandStrength: 0.20,
+      );
+      return _safeChromaProfile(
+        p,
+        'Ligero TV → CAS 18% + Deband + bicubic',
+        metrics,
+      );
+    }
+
+    if (requested.preset == VideoQualityPreset.auto) {
+      if (!metrics.hasVideo) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV listo — esperando metadatos del canal...',
+        );
+      }
+      final effectiveFps = metrics.fps > 1 ? metrics.fps : metrics.containerFps;
+      final highFrameRate = effectiveFps >= 48;
+      if (tier == HardwareGpuTier.tvLite && highFrameRate) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV: 50/60fps prioriza fluidez (salida original)',
+        );
+      }
+      final wantsEnhance = metrics.isLowBitrate || metrics.isInterlaced || metrics.isSd;
+      if (!wantsEnhance) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV: señal suficiente → salida original',
+        );
+      }
+      final p = _buildTvEnhanceProfile(
+        VideoQualityPreset.auto,
+        metrics,
+        sharpness: 0.24,
+        deblock: true,
+      );
+      final reason = metrics.isLowBitrate
+          ? 'Auto TV → bitrate bajo (${metrics.bitrateBadge.isEmpty ? "estimado" : metrics.bitrateBadge}): Nitidez TV'
+          : 'Auto TV → ${metrics.isInterlaced ? "entrelazado" : "SD"}: Nitidez TV';
+      return _safeChromaProfile(p, reason, metrics);
+    }
+
+    // Otros presets manuales (deportes, cine, ultra) se ejecutan en TV con
+    // una cadena ligera para no saturar GPUs de Android TV / Fire TV.
+    final p = _buildTvSafeFromProfile(requested, metrics);
+    return _safeChromaProfile(
+      p,
+      'Preset TV (${requested.preset.label}) → cadena ligera',
+      metrics,
+    );
+  }
+
+  VideoQualityProfile _buildTvEnhanceProfile(
+    VideoQualityPreset preset,
+    StreamMetrics metrics, {
+    required double sharpness,
+    required bool deblock,
+    double debandStrength = 0.25,
+  }) {
+    return VideoQualityProfile(
+      preset: preset,
+      deblockLevel: deblock ? DeblockLevel.lite : DeblockLevel.off,
+      lumaUpscaler: LumaUpscaler.none,
+      chromaUpscaler: ChromaUpscaler.native,
+      ssimSuperRes: false,
+      ssimDownscaler: false,
+      casSharpness: sharpness,
+      adaptiveSharpen: false,
+      debandEnabled: true,
+      debandStrength: debandStrength,
+      deinterlaceMode:
+          metrics.isInterlaced ? DeinterlaceMode.force : DeinterlaceMode.auto,
+      antiJudderInterpolation: false,
+      hdrToneMapping: HdrToneMapping.off,
+      vibrance: 0.0,
+      contrastCurve: 0.0,
+      blackFloor: 0.0,
+    );
+  }
+
+  VideoQualityProfile _buildTvSafeFromProfile(
+    VideoQualityProfile requested,
+    StreamMetrics metrics,
+  ) {
+    return _buildTvEnhanceProfile(
+      requested.preset,
+      metrics,
+      sharpness: requested.casSharpness <= 0.02
+          ? 0.24
+          : requested.casSharpness.clamp(0.12, 0.30),
+      deblock: requested.deblockLevel != DeblockLevel.off,
+      debandStrength: requested.debandEnabled
+          ? requested.debandStrength.clamp(0.20, 0.50)
+          : 0.0,
+    ).copyWith(debandEnabled: requested.debandEnabled);
+  }
+
+  /// Builds the hardware-safe Android TV / Google TV pipeline plan.
+  /// Pure decision helper so the TV path can be unit-tested without libmpv.
+  TvPipelinePlan buildTvPipelinePlan(
+    VideoQualityProfile resolved,
+    StreamMetrics metrics, {
+    required bool directSurfaceMode,
+  }) {
+    if (directSurfaceMode) {
+      return _safeTvPlan('MediaCodec Directo (Ultra Fluido)');
+    }
+
+    final enhancementActive = resolved.casSharpness > 0.02 ||
+        resolved.deblockLevel != DeblockLevel.off ||
+        resolved.debandEnabled ||
+        resolved.deinterlaceMode != DeinterlaceMode.off;
+    if (!enhancementActive) {
+      return _safeTvPlan('Original (seguro)');
+    }
+
+    final sharpness = resolved.casSharpness.clamp(0.0, 0.45);
+    final properties = <String, String>{
+      'scale': 'bicubic',
+      'cscale': 'bilinear',
+      'dscale': 'bilinear',
+      'correct-downscaling': 'no',
+      'linear-downscaling': 'no',
+      'sigmoid-upscaling': 'no',
+      'dither': 'no',
+      'interpolation': 'no',
+      'video-sync': 'audio',
+      'tone-mapping': 'clip',
+      'hdr-compute-peak': 'no',
+      'framedrop': 'vo',
+      'deinterlace': switch (resolved.deinterlaceMode) {
+        DeinterlaceMode.force => 'yes',
+        DeinterlaceMode.auto => 'auto',
+        DeinterlaceMode.off => 'no',
+      },
+    };
+
+    final shaderFiles = <String>[];
+    final shaderLabels = <String>[];
+    if (resolved.deblockLevel != DeblockLevel.off) {
+      shaderFiles.add('iptv_deblock_lite.glsl');
+      shaderLabels.add('Deblock Lite');
+    }
+    if (sharpness > 0.02) {
+      shaderFiles.add('CAS_LIVE');
+      shaderLabels.add('AMD CAS ${(sharpness * 100).round()}%');
+    }
+
+    if (resolved.debandEnabled && resolved.debandStrength > 0.01) {
+      final s = resolved.debandStrength.clamp(0.0, 1.0);
+      properties['deband'] = 'yes';
+      properties['deband-iterations'] = '1';
+      properties['deband-threshold'] = '${(24 + s * 24).round()}';
+      properties['deband-range'] = '${(12 + s * 8).round()}';
+      properties['deband-grain'] = '0';
+      shaderLabels.add('Deband');
+    } else {
+      properties['deband'] = 'no';
+    }
+
+    return TvPipelinePlan(
+      properties: properties,
+      shaderFiles: shaderFiles,
+      shaderLabels: shaderLabels,
+      casSharpness: sharpness > 0.02 ? sharpness : null,
+      activeModeLabel: 'Nitidez TV',
+      enhancementActive: true,
+    );
+  }
+
+  TvPipelinePlan _safeTvPlan(String modeLabel) {
+    return TvPipelinePlan(
+      properties: const {
+        'glsl-shaders': '',
+        'deband': 'no',
+        'deinterlace': 'no',
+        'interpolation': 'no',
+        'video-sync': 'audio',
+        'scale': 'bilinear',
+        'cscale': 'bilinear',
+        'dscale': 'bilinear',
+        'dither': 'no',
+        'tone-mapping': 'clip',
+        'hdr-compute-peak': 'no',
+        'framedrop': 'vo',
+      },
+      shaderFiles: const [],
+      shaderLabels: const [],
+      casSharpness: null,
+      activeModeLabel: modeLabel,
+      enhancementActive: false,
+    );
+  }
+
+  /// True when an active TV enhancement starts dropping frames or collapses
+  /// below a healthy playback rate and must fall back to the safe pipeline.
+  bool shouldFallbackFromTvEnhancement({
+    required StreamMetrics previous,
+    required StreamMetrics current,
+    required bool enhancementActive,
+  }) {
+    if (!enhancementActive || !current.hasVideo) return false;
+    if (!previous.hasVideo) return false;
+    final droppedDelta = current.droppedFrames - previous.droppedFrames;
+    if (droppedDelta >= 3) return true;
+    if (current.fps >= 1) {
+      final targetFps = current.containerFps >= 24
+          ? current.containerFps
+          : (current.fps > 0 ? current.fps : 0);
+      if (targetFps >= 24 && current.fps < targetFps * 0.75) return true;
+      if (current.fps < 15) return true;
+    }
+    return false;
+  }
+
   (VideoQualityProfile, String) _safeChromaProfile(
     VideoQualityProfile profile,
     String reason,
@@ -309,31 +596,90 @@ class VideoQualityEngine {
     }
 
     await _shaders.ensureInitialized();
-    final (resolved, reason) = resolveAdaptiveProfile(requestedProfile, metrics);
+    final isDesktop = PlatformCapabilities.isDesktop;
+    final directSurface = PlatformCapabilities.isAndroid &&
+        PlatformCapabilities.androidDirectSurfaceMode;
+    final (resolved, reason) = resolveAdaptiveProfile(
+      requestedProfile,
+      metrics,
+      isDesktopOverride: isDesktop,
+      directSurfaceOverride: directSurface,
+    );
 
-    if (resolved.preset == VideoQualityPreset.original ||
-        !PlatformCapabilities.isDesktop) {
+    if (!isDesktop) {
+      final plan = buildTvPipelinePlan(
+        resolved,
+        metrics,
+        directSurfaceMode: directSurface,
+      );
+      if (!plan.enhancementActive) {
+        for (final entry in plan.properties.entries) {
+          await _safeSet(platform, entry.key, entry.value);
+        }
+        return AppliedPipelineReport(
+          activeShaderNames: [plan.activeModeLabel],
+          autoDecisionSummary: reason,
+          resolvedProfile: resolved,
+          activeEnhancementMode: plan.activeModeLabel,
+          tvEnhancementActive: false,
+        );
+      }
+      try {
+        final shaderPaths = <String>[];
+        for (final file in plan.shaderFiles) {
+          if (file == 'CAS_LIVE') {
+            shaderPaths.add(
+              await _shaders.writeCasShader(plan.casSharpness ?? 0.24),
+            );
+          } else {
+            shaderPaths.add(_shaders.shaderPath(file));
+          }
+        }
+        for (final entry in plan.properties.entries) {
+          await _safeSet(platform, entry.key, entry.value);
+        }
+        await _safeSet(platform, 'glsl-shaders', _shaders.joinForMpv(shaderPaths));
+        return AppliedPipelineReport(
+          activeShaderNames: plan.shaderLabels,
+          autoDecisionSummary: reason,
+          resolvedProfile: resolved,
+          activeEnhancementMode: plan.activeModeLabel,
+          tvEnhancementActive: true,
+        );
+      } catch (_) {
+        final safe = _safeTvPlan('Original (seguro)');
+        for (final entry in safe.properties.entries) {
+          await _safeSet(platform, entry.key, entry.value);
+        }
+        return AppliedPipelineReport(
+          activeShaderNames: [safe.activeModeLabel],
+          autoDecisionSummary: 'Fallback seguro: no se pudo preparar el shader TV',
+          resolvedProfile: VideoQualityProfile.fromPreset(
+            VideoQualityPreset.original,
+          ),
+          activeEnhancementMode: safe.activeModeLabel,
+          tvEnhancementActive: false,
+        );
+      }
+    }
+
+    if (resolved.preset == VideoQualityPreset.original) {
       await _safeSet(platform, 'glsl-shaders', '');
       await _safeSet(platform, 'deband', 'no');
       await _safeSet(platform, 'deinterlace', 'no');
       await _safeSet(platform, 'interpolation', 'no');
       await _safeSet(platform, 'video-sync', 'audio');
-      await _safeSet(platform, 'scale', 'bilinear');
-      await _safeSet(platform, 'cscale', 'bilinear');
-      await _safeSet(platform, 'dscale', 'bilinear');
-      await _safeSet(platform, 'dither', 'no');
+      await _safeSet(platform, 'scale', 'ewa_lanczossharp');
+      await _safeSet(platform, 'cscale', 'ewa_lanczos');
+      await _safeSet(platform, 'dscale', 'mitchell');
+      await _safeSet(platform, 'dither', 'auto');
       await _safeSet(platform, 'tone-mapping', 'clip');
       return AppliedPipelineReport(
-        activeShaderNames: [
-          if (PlatformCapabilities.isDesktop)
-            'Original (Sin Shaders)'
-          else if (PlatformCapabilities.androidDirectSurfaceMode)
-            'MediaCodec Directo (Ultra Fluido)'
-          else
-            'Hardware Directo (Zero-Shader)',
-        ],
+        activeShaderNames: const ['Original (Sin Shaders)'],
         autoDecisionSummary: reason,
         resolvedProfile: resolved,
+        activeEnhancementMode: 'Original (sin filtros)',
+        tvEnhancementActive: false,
       );
     }
 
@@ -342,11 +688,6 @@ class VideoQualityEngine {
       await _safeSet(platform, 'scale', 'ewa_lanczossharp');
       await _safeSet(platform, 'cscale', 'ewa_lanczos');
       await _safeSet(platform, 'dscale', 'mitchell');
-    } else {
-      await _safeSet(platform, 'scale', 'bilinear');
-      await _safeSet(platform, 'cscale', 'bilinear');
-      await _safeSet(platform, 'dscale', 'bilinear');
-      await _safeSet(platform, 'dither', 'no');
     }
 
     // 2. Real-time Debanding (removes ugly color gradients & dark compression steps)
@@ -355,12 +696,11 @@ class VideoQualityEngine {
       final iterations = s > 0.65 ? 3 : (s > 0.30 ? 2 : 1);
       final threshold = (24 + s * 40).round(); // 24 .. 64
       final range = (12 + s * 10).round(); // 12 .. 22
-      final grain = (6 + s * 16).round(); // 6 .. 22
       await _safeSet(platform, 'deband', 'yes');
       await _safeSet(platform, 'deband-iterations', '$iterations');
       await _safeSet(platform, 'deband-threshold', '$threshold');
       await _safeSet(platform, 'deband-range', '$range');
-      await _safeSet(platform, 'deband-grain', '$grain');
+      await _safeSet(platform, 'deband-grain', '0');
     } else {
       await _safeSet(platform, 'deband', 'no');
     }
@@ -494,6 +834,8 @@ class VideoQualityEngine {
       activeShaderNames: shaderLabels,
       autoDecisionSummary: reason,
       resolvedProfile: resolved,
+      activeEnhancementMode: 'Mejora GPU (${resolved.preset.label})',
+      tvEnhancementActive: false,
     );
   }
 
@@ -502,6 +844,7 @@ class VideoQualityEngine {
     Player player, {
     required List<String> activeShaderNames,
     required String autoDecisionSummary,
+    String activeEnhancementMode = '',
   }) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return const StreamMetrics();
@@ -540,6 +883,7 @@ class VideoQualityEngine {
       hwdecCurrent: hwdecCurr,
       activeShaderNames: activeShaderNames,
       autoDecisionSummary: autoDecisionSummary,
+      activeEnhancementMode: activeEnhancementMode,
     );
   }
 
