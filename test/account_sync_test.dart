@@ -9,6 +9,7 @@ import 'package:kroma_tv/core/config/supabase_config.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/cloud_sync_payload.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
+import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/services/account_sync_service.dart';
 
 void main() {
@@ -1093,6 +1094,133 @@ void main() {
       // The fallback row had a different stream URL and normalized title, so it
       // must be matched by normalized series name + season + episode.
       expect(rows.single['is_watched'], 1);
+    });
+
+    test(
+        'syncs Xtream series favorites and progress onto placeholder before episodes are fetched, and hydrates automatically on open',
+        () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      final raw = await db.database;
+      final plId = await raw.insert('playlists', {
+        'name': 'Mi Lista IPTV',
+        'type': 'm3uUrl',
+        'url_or_path': 'https://iptv.test/main.m3u',
+        'user_agent': 'VLC/3.0',
+      });
+
+      // Fresh second device (e.g. mobile): only has the Xtream series placeholder row.
+      await raw.insert('vod_items', {
+        'playlist_id': plId,
+        'content_type': 'series',
+        'title': 'El mentalista',
+        'clean_title': 'El mentalista',
+        'normalized_title': 'elmentalista',
+        'group_name': 'Series',
+        'stream_url': 'xtream-series://5881',
+        'series_name': 'El mentalista',
+        'xtream_series_id': '5881',
+        'season_number': 1,
+        'episode_number': 0,
+        'is_favorite': 0,
+        'is_watched': 0,
+      });
+
+      const cloudPayload = CloudSyncPayload(
+        favoriteVods: [
+          CloudVodRef(
+            contentType: 'series',
+            streamUrl: 'http://provider/series/u/p/1001.mkv',
+            normalizedTitle: 'elmentalista',
+            seriesName: 'El mentalista',
+            seasonNumber: 1,
+            episodeNumber: 1,
+          ),
+        ],
+        vodProgress: [
+          CloudVodProgress(
+            contentType: 'series',
+            streamUrl: 'http://provider/series/u/p/1001.mkv',
+            normalizedTitle: 'elmentalista',
+            seriesName: 'El mentalista',
+            seasonNumber: 1,
+            episodeNumber: 1,
+            resumePositionSec: 0,
+            durationSec: 2500,
+            lastWatchedMs: 50000,
+            isWatched: true,
+          ),
+          CloudVodProgress(
+            contentType: 'series',
+            streamUrl: 'http://provider/series/u/p/1002.mkv',
+            normalizedTitle: 'elmentalista',
+            seriesName: 'El mentalista',
+            seasonNumber: 1,
+            episodeNumber: 2,
+            resumePositionSec: 600,
+            durationSec: 2500,
+            lastWatchedMs: 60000,
+            isWatched: false,
+          ),
+        ],
+      );
+
+      await db.applyCloudSyncPayload(cloudPayload, replaceLocal: true);
+
+      // 1. Immediately visible in Favorites & Continue Watching before opening the series!
+      final home = await db.getVodHomeData(MediaContentType.series);
+      expect(home.continueWatching.length, 1);
+      expect(home.continueWatching.single.seriesName, 'El mentalista');
+      expect(home.continueWatching.single.seasonNumber, 1);
+      expect(home.continueWatching.single.episodeNumber, 2);
+
+      final favSeries = await db.queryUnifiedSeries(onlyFavorites: true);
+      expect(favSeries.length, 1);
+      expect(favSeries.single.seriesName, 'El mentalista');
+
+      // 2. Re-exporting before opening the series preserves pending progress (zero data loss).
+      final exportedBeforeOpen = await db.exportCloudSyncPayload();
+      expect(exportedBeforeOpen.vodProgress.length, 2);
+
+      // 3. Opening the series fetches episodes -> pending progress & favorite auto-applied!
+      await db.replaceSeriesEpisodes(plId, 'El mentalista', [
+        VodItem(
+          playlistId: plId,
+          contentType: MediaContentType.series,
+          title: 'S01E01',
+          cleanTitle: 'S01E01',
+          normalizedTitle: 'elmentalista',
+          groupName: 'Series',
+          streamUrl: 'http://provider/series/u/p/1001.mkv',
+          seriesName: 'El mentalista',
+          xtreamSeriesId: '5881',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          durationSec: 2500,
+        ),
+        VodItem(
+          playlistId: plId,
+          contentType: MediaContentType.series,
+          title: 'S01E02',
+          cleanTitle: 'S01E02',
+          normalizedTitle: 'elmentalista',
+          groupName: 'Series',
+          streamUrl: 'http://provider/series/u/p/1002.mkv',
+          seriesName: 'El mentalista',
+          xtreamSeriesId: '5881',
+          seasonNumber: 1,
+          episodeNumber: 2,
+          durationSec: 2500,
+        ),
+      ]);
+
+      final eps = await db.getEpisodesForSeries('El mentalista', playlistId: plId);
+      expect(eps.length, 2);
+      expect(eps[0].isFavorite, isTrue);
+      expect(eps[0].isWatched, isTrue);
+      expect(eps[1].isFavorite, isTrue);
+      expect(eps[1].isWatched, isFalse);
+      expect(eps[1].resumePositionSec, 600);
     });
   });
 }

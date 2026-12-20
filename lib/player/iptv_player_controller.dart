@@ -1796,15 +1796,28 @@ class KromaController extends Notifier<KromaAppState> {
     }
     final wasGuideOpen = state.isGuideOpen;
 
-    final shouldResume = !startFromBeginning && item.hasResume;
-    final resumeSec = shouldResume ? item.resumePositionSec : 0;
-    _pendingResumeVodId = shouldResume ? item.id : null;
-    _pendingResumeSec = resumeSec;
-
     final episodes = seriesEpisodes ??
         (item.contentType == MediaContentType.series && item.seriesName != null
             ? await _loadEpisodesForPlayback(item)
             : const <VodItem>[]);
+
+    // If this Continue Watching card came from an Xtream series placeholder
+    // synced from another device, resolve the real next/in-progress episode now.
+    if (item.contentType == MediaContentType.series &&
+        item.streamUrl.startsWith(xtreamSeriesUrlPrefix)) {
+      final resolved =
+          VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(episodes);
+      if (resolved == null) {
+        showToast('No se pudieron cargar los episodios de esta serie.');
+        return;
+      }
+      item = resolved;
+    }
+
+    final shouldResume = !startFromBeginning && item.hasResume;
+    final resumeSec = shouldResume ? item.resumePositionSec : 0;
+    _pendingResumeVodId = shouldResume ? item.id : null;
+    _pendingResumeSec = resumeSec;
 
     SeriesAudioSubtitlePref? savedSeriesPref;
     if (item.contentType == MediaContentType.series) {

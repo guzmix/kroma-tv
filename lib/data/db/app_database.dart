@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -423,6 +424,73 @@ class AppDatabase {
         fetched_at_ms INTEGER NOT NULL
       )
     ''');
+  }
+
+  static const String _pendingCloudVodProgressKey =
+      'cloud_pending_vod_progress_v1';
+
+  static String _normalizedSeriesKeyOfProgress(CloudVodProgress p) {
+    final norm = p.normalizedTitle.trim();
+    if (norm.isNotEmpty) return norm;
+    return ChannelNameNormalizer.normalize(p.seriesName ?? '');
+  }
+
+  static bool _pendingProgressMatchesSeries(
+    CloudVodProgress p,
+    String targetSeriesNorm,
+  ) {
+    if (targetSeriesNorm.isEmpty) return false;
+    if (p.normalizedTitle.trim() == targetSeriesNorm) return true;
+    final sn = ChannelNameNormalizer.normalize(p.seriesName ?? '');
+    return sn.isNotEmpty && sn == targetSeriesNorm;
+  }
+
+  Future<List<CloudVodProgress>> _readPendingCloudVodProgress(
+    DatabaseExecutor db,
+  ) async {
+    try {
+      final rows = await db.query(
+        'settings',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: [_pendingCloudVodProgressKey],
+        limit: 1,
+      );
+      if (rows.isEmpty) return const [];
+      final raw = rows.first['value'] as String?;
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((m) => CloudVodProgress.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _writePendingCloudVodProgress(
+    DatabaseExecutor db,
+    List<CloudVodProgress> items,
+  ) async {
+    if (items.isEmpty) {
+      await db.delete(
+        'settings',
+        where: 'key = ?',
+        whereArgs: [_pendingCloudVodProgressKey],
+      );
+      return;
+    }
+    final capped = items.length > 2000 ? items.sublist(0, 2000) : items;
+    await db.insert(
+      'settings',
+      {
+        'key': _pendingCloudVodProgressKey,
+        'value': jsonEncode(capped.map((e) => e.toJson()).toList()),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   Future<void> _createSettingsTable(Database db) async {
@@ -2403,6 +2471,19 @@ class AppDatabase {
         whereArgs: [playlistId, seriesName],
       );
 
+      final pendingAll = await _readPendingCloudVodProgress(txn);
+      final targetNorm = ChannelNameNormalizer.normalize(seriesName);
+      final matchingPending = <CloudVodProgress>[];
+      final remainingPending = <CloudVodProgress>[];
+      for (final p in pendingAll) {
+        if (p.contentType == 'series' &&
+            _pendingProgressMatchesSeries(p, targetNorm)) {
+          matchingPending.add(p);
+        } else {
+          remainingPending.add(p);
+        }
+      }
+
       final batch = txn.batch();
       for (final ep in episodes) {
         final m = ep.toMap();
@@ -2412,6 +2493,37 @@ class AppDatabase {
           m['resume_position_sec'] = old['resume_position_sec'];
           m['duration_sec'] = old['duration_sec'];
           m['last_watched_ms'] = old['last_watched_ms'];
+        }
+        if (matchingPending.isNotEmpty) {
+          CloudVodProgress? matched;
+          for (final p in matchingPending) {
+            final urlMatch =
+                p.streamUrl.isNotEmpty && p.streamUrl == ep.streamUrl;
+            final seMatch = p.seasonNumber != null &&
+                p.episodeNumber != null &&
+                ep.seasonNumber == p.seasonNumber &&
+                ep.episodeNumber == p.episodeNumber;
+            if (!urlMatch && !seMatch) continue;
+            if (matched == null || p.lastWatchedMs > matched.lastWatchedMs) {
+              matched = p;
+            }
+          }
+          if (matched != null && matched.lastWatchedMs > 0) {
+            final curTs = (m['last_watched_ms'] as num?)?.toInt() ?? 0;
+            final curWatched = ((m['is_watched'] as num?)?.toInt() ?? 0) == 1;
+            if (matched.lastWatchedMs > curTs ||
+                (matched.lastWatchedMs == curTs &&
+                    !curWatched &&
+                    matched.isWatched)) {
+              m['is_watched'] = matched.isWatched ? 1 : 0;
+              m['resume_position_sec'] =
+                  matched.isWatched ? 0 : matched.resumePositionSec;
+              if (matched.durationSec > 0) {
+                m['duration_sec'] = matched.durationSec;
+              }
+              m['last_watched_ms'] = matched.lastWatchedMs;
+            }
+          }
         }
         if ((m['cast_names'] as String?)?.trim().isEmpty ?? true) {
           if (sharedCast != null) m['cast_names'] = sharedCast;
@@ -2431,6 +2543,9 @@ class AppDatabase {
         batch.insert('vod_items', m);
       }
       await batch.commit(noResult: true);
+      if (matchingPending.isNotEmpty) {
+        await _writePendingCloudVodProgress(txn, remainingPending);
+      }
     });
   }
 
@@ -2608,10 +2723,67 @@ class AppDatabase {
       if (resolved.length >= 12) break;
     }
 
+    // Also include Xtream series that have synced cloud progress pending
+    // (episodes not yet downloaded on this device) so Continue Watching
+    // appears immediately across devices after signing in / syncing.
+    final resolvedNorms = resolved
+        .map(
+          (e) => ChannelNameNormalizer.normalize(
+            (e.seriesName ?? e.cleanTitle).trim(),
+          ),
+        )
+        .where((k) => k.isNotEmpty)
+        .toSet();
+    final pendingCloud = await _readPendingCloudVodProgress(db);
+    if (pendingCloud.isNotEmpty) {
+      final latestBySeriesNorm = <String, CloudVodProgress>{};
+      for (final p in pendingCloud) {
+        if (p.contentType != 'series') continue;
+        if (p.lastWatchedMs <= 0) continue;
+        if (!p.isWatched && p.resumePositionSec < 10) continue;
+        final key = _normalizedSeriesKeyOfProgress(p);
+        if (key.isEmpty || resolvedNorms.contains(key)) continue;
+        final prev = latestBySeriesNorm[key];
+        if (prev == null || p.lastWatchedMs > prev.lastWatchedMs) {
+          latestBySeriesNorm[key] = p;
+        }
+      }
+      for (final entry in latestBySeriesNorm.entries) {
+        final p = entry.value;
+        final placeholderRows = await db.query(
+          'vod_items',
+          where:
+              "content_type = 'series' AND (normalized_title = ? OR LOWER(COALESCE(series_name, clean_title)) = ?)$plClause",
+          whereArgs: [
+            entry.key,
+            (p.seriesName ?? '').trim().toLowerCase(),
+            ...plArgs,
+          ],
+          orderBy: 'playlist_id DESC, id ASC',
+          limit: 1,
+        );
+        if (placeholderRows.isEmpty) continue;
+        final placeholder = VodItem.fromMap(placeholderRows.first);
+        resolved.add(
+          placeholder.copyWith(
+            seasonNumber: p.seasonNumber ?? placeholder.seasonNumber,
+            episodeNumber: p.episodeNumber ?? placeholder.episodeNumber,
+            resumePositionSec: p.isWatched ? 0 : p.resumePositionSec,
+            durationSec:
+                p.durationSec > 0 ? p.durationSec : placeholder.durationSec,
+            lastWatchedMs: p.lastWatchedMs,
+            isWatched: false,
+          ),
+        );
+        resolvedNorms.add(entry.key);
+        if (resolved.length >= 12) break;
+      }
+    }
+
     resolved.sort(
       (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
     );
-    return resolved;
+    return resolved.take(12).toList();
   }
 
   Future<void> updateVodResume({
@@ -3279,22 +3451,33 @@ class AppDatabase {
       orderBy: 'last_watched_ms DESC',
       limit: 2000,
     );
-    final vodProgress = vodProgRows
-        .map(
-          (r) => CloudVodProgress(
-            contentType: (r['content_type'] as String?) ?? 'movie',
-            streamUrl: (r['stream_url'] as String?) ?? '',
-            normalizedTitle: (r['normalized_title'] as String?) ?? '',
-            seriesName: r['series_name'] as String?,
-            seasonNumber: (r['season_number'] as num?)?.toInt(),
-            episodeNumber: (r['episode_number'] as num?)?.toInt(),
-            resumePositionSec: (r['resume_position_sec'] as num?)?.toInt() ?? 0,
-            durationSec: (r['duration_sec'] as num?)?.toInt() ?? 0,
-            lastWatchedMs: (r['last_watched_ms'] as num?)?.toInt() ?? 0,
-            isWatched: ((r['is_watched'] as num?)?.toInt() ?? 0) == 1,
-          ),
-        )
-        .toList();
+    final vodProgressByKey = <String, CloudVodProgress>{};
+    for (final r in vodProgRows) {
+      final entry = CloudVodProgress(
+        contentType: (r['content_type'] as String?) ?? 'movie',
+        streamUrl: (r['stream_url'] as String?) ?? '',
+        normalizedTitle: (r['normalized_title'] as String?) ?? '',
+        seriesName: r['series_name'] as String?,
+        seasonNumber: (r['season_number'] as num?)?.toInt(),
+        episodeNumber: (r['episode_number'] as num?)?.toInt(),
+        resumePositionSec: (r['resume_position_sec'] as num?)?.toInt() ?? 0,
+        durationSec: (r['duration_sec'] as num?)?.toInt() ?? 0,
+        lastWatchedMs: (r['last_watched_ms'] as num?)?.toInt() ?? 0,
+        isWatched: ((r['is_watched'] as num?)?.toInt() ?? 0) == 1,
+      );
+      vodProgressByKey[entry.naturalKey] = entry;
+    }
+    // Preserve pending cloud VOD progress for Xtream series whose episodes
+    // have not been opened yet on this device so pushing never wipes them.
+    final pendingCloudProg = await _readPendingCloudVodProgress(db);
+    for (final p in pendingCloudProg) {
+      final existing = vodProgressByKey[p.naturalKey];
+      if (existing == null || p.lastWatchedMs > existing.lastWatchedMs) {
+        vodProgressByKey[p.naturalKey] = p;
+      }
+    }
+    final vodProgress = vodProgressByKey.values.toList()
+      ..sort((a, b) => b.lastWatchedMs.compareTo(a.lastWatchedMs));
 
     final audioPrefRows = await db.query(
       'series_audio_prefs',
@@ -3429,7 +3612,7 @@ class AppDatabase {
         }
         if (updated == 0 && vod.normalizedTitle.isNotEmpty) {
           if (vod.seasonNumber != null && vod.episodeNumber != null) {
-            await txn.update(
+            updated = await txn.update(
               'vod_items',
               {'is_favorite': 1},
               where:
@@ -3442,7 +3625,7 @@ class AppDatabase {
               ],
             );
           } else {
-            await txn.update(
+            updated = await txn.update(
               'vod_items',
               {'is_favorite': 1},
               where: 'content_type = ? AND normalized_title = ?',
@@ -3450,7 +3633,37 @@ class AppDatabase {
             );
           }
         }
+        // Xtream series on a second device often only have a placeholder row
+        // (episode_number = 0, stream_url = xtream-series://<id>) until opened.
+        // Mark the series row(s) as favorite immediately so Favorites mirrors
+        // across devices without needing to open the series first.
+        if (updated == 0 && vod.contentType == 'series') {
+          final seriesNorm = vod.normalizedTitle.trim().isNotEmpty
+              ? vod.normalizedTitle.trim()
+              : ChannelNameNormalizer.normalize(vod.seriesName ?? '');
+          if (seriesNorm.isNotEmpty) {
+            updated = await txn.update(
+              'vod_items',
+              {'is_favorite': 1},
+              where: "content_type = 'series' AND normalized_title = ?",
+              whereArgs: [seriesNorm],
+            );
+          }
+          if (updated == 0 &&
+              vod.seriesName != null &&
+              vod.seriesName!.trim().isNotEmpty) {
+            await txn.update(
+              'vod_items',
+              {'is_favorite': 1},
+              where:
+                  "content_type = 'series' AND LOWER(COALESCE(series_name, clean_title)) = ?",
+              whereArgs: [vod.seriesName!.trim().toLowerCase()],
+            );
+          }
+        }
       }
+
+      final unmatchedProgress = <CloudVodProgress>[];
 
       for (final prog in payload.vodProgress) {
         if (prog.lastWatchedMs <= 0) continue;
@@ -3528,6 +3741,25 @@ class AppDatabase {
             }
           }
         }
+        if (updated == 0 && prog.contentType == 'series') {
+          unmatchedProgress.add(prog);
+        }
+      }
+
+      if (replaceLocal) {
+        await _writePendingCloudVodProgress(txn, unmatchedProgress);
+      } else if (unmatchedProgress.isNotEmpty) {
+        final existingPending = await _readPendingCloudVodProgress(txn);
+        final merged = <String, CloudVodProgress>{
+          for (final p in existingPending) p.naturalKey: p,
+        };
+        for (final p in unmatchedProgress) {
+          final prev = merged[p.naturalKey];
+          if (prev == null || p.lastWatchedMs > prev.lastWatchedMs) {
+            merged[p.naturalKey] = p;
+          }
+        }
+        await _writePendingCloudVodProgress(txn, merged.values.toList());
       }
 
       for (final pref in payload.seriesAudioPrefs) {
