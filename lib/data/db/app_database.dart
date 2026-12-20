@@ -2268,6 +2268,23 @@ class AppDatabase {
     String? normalizedTitle,
     int? preferredPlaylistId,
   }) async {
+    final all = await findAllXtreamSeriesReferences(
+      seriesName,
+      normalizedTitle: normalizedTitle,
+      preferredPlaylistId: preferredPlaylistId,
+    );
+    return all.isEmpty ? null : all.first;
+  }
+
+  /// Finds all playlists that own an Xtream series id for [seriesName],
+  /// ordered with [preferredPlaylistId] first and newest playlists next so
+  /// episode fetches can fall back if one Xtream server rejects `get_series_info`.
+  Future<List<({int playlistId, String xtreamSeriesId})>>
+      findAllXtreamSeriesReferences(
+    String seriesName, {
+    String? normalizedTitle,
+    int? preferredPlaylistId,
+  }) async {
     final db = await database;
     final cleanName = seriesName.trim();
     final normalized = (normalizedTitle ?? '').trim().isNotEmpty
@@ -2279,29 +2296,37 @@ class AppDatabase {
       where:
           "content_type = 'series' AND ((xtream_series_id IS NOT NULL AND TRIM(xtream_series_id) != '') OR stream_url LIKE 'xtream-series://%') AND (COALESCE(series_name, clean_title) = ? OR (normalized_title = ? AND ? != ''))",
       whereArgs: [cleanName, normalized, normalized],
-      orderBy: 'playlist_id ASC',
+      orderBy: 'playlist_id DESC',
     );
-    if (rows.isEmpty) return null;
-    Map<String, Object?>? chosen;
+    if (rows.isEmpty) return const [];
+
+    final refs = <({int playlistId, String xtreamSeriesId})>[];
+    final seenPlaylists = <int>{};
+    void addRow(Map<String, Object?> row) {
+      final playlistId = row['playlist_id'] as int?;
+      if (playlistId == null || !seenPlaylists.add(playlistId)) return;
+      var xtreamId = (row['xtream_series_id'] as String?)?.trim() ?? '';
+      if (xtreamId.isEmpty) {
+        xtreamId = deriveXtreamSeriesIdFromStreamUrl(
+              row['stream_url'] as String?,
+            ) ??
+            '';
+      }
+      if (xtreamId.isEmpty) return;
+      refs.add((playlistId: playlistId, xtreamSeriesId: xtreamId));
+    }
+
     if (preferredPlaylistId != null) {
       for (final row in rows) {
         if ((row['playlist_id'] as int?) == preferredPlaylistId) {
-          chosen = row;
-          break;
+          addRow(row);
         }
       }
     }
-    chosen ??= rows.first;
-    final playlistId = chosen['playlist_id'] as int?;
-    var xtreamId = (chosen['xtream_series_id'] as String?)?.trim() ?? '';
-    if (xtreamId.isEmpty) {
-      xtreamId = deriveXtreamSeriesIdFromStreamUrl(
-            chosen['stream_url'] as String?,
-          ) ??
-          '';
+    for (final row in rows) {
+      addRow(row);
     }
-    if (playlistId == null || xtreamId.isEmpty) return null;
-    return (playlistId: playlistId, xtreamSeriesId: xtreamId);
+    return refs;
   }
 
   Future<void> replaceSeriesEpisodes(

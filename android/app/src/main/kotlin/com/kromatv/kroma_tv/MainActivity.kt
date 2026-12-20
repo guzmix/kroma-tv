@@ -1,8 +1,11 @@
 package com.kromatv.kroma_tv
 
+import android.app.UiModeManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,10 +39,13 @@ class MainActivity : FlutterActivity() {
         private const val UPDATER_CHANNEL = "com.kromatv.kroma_tv/updater"
         private const val REMOTE_CHANNEL = "com.kromatv.kroma_tv/remote"
         private const val VPN_CHANNEL = "com.kromatv.kroma_tv/vpn"
+        private const val CAST_CHANNEL = "com.kromatv.kroma_tv/cast"
         private const val BACK_LONG_PRESS_MS = 480L
     }
 
     private var remoteChannel: MethodChannel? = null
+    private var castChannel: MethodChannel? = null
+    private var castManager: CastManager? = null
     private val vpnManager by lazy { WarpVpnManager(applicationContext) }
     private var pendingVpnResult: MethodChannel.Result? = null
     private var pendingVpnSplitAppOnly: Boolean = true
@@ -176,6 +182,12 @@ class MainActivity : FlutterActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    override fun onDestroy() {
+        castManager?.dispose()
+        castManager = null
+        super.onDestroy()
+    }
+
     override fun onPause() {
         cancelBackHold()
         super.onPause()
@@ -224,12 +236,91 @@ class MainActivity : FlutterActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    private fun isTelevisionDevice(): Boolean {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return true
+        }
+        if (packageManager.hasSystemFeature("amazon.hardware.fire_tv")) {
+            return true
+        }
+        return false
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         remoteChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             REMOTE_CHANNEL
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isTvDevice" -> result.success(isTelevisionDevice())
+                    else -> result.notImplemented()
+                }
+            }
+        }
+
+        val cChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            CAST_CHANNEL
         )
+        castChannel = cChannel
+        val manager = CastManager(this) { stateMap ->
+            cChannel.invokeMethod("onCastStateChanged", stateMap)
+        }
+        castManager = manager
+        cChannel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getState" -> result.success(manager.getState())
+                "startDiscovery" -> {
+                    manager.startDiscovery()
+                    result.success(true)
+                }
+                "stopDiscovery" -> {
+                    manager.stopDiscovery()
+                    result.success(true)
+                }
+                "connect" -> {
+                    val routeId = call.argument<String>("id") ?: ""
+                    result.success(manager.connectToDevice(routeId))
+                }
+                "disconnect" -> {
+                    manager.disconnect()
+                    result.success(true)
+                }
+                "loadMedia" -> {
+                    val ok = manager.loadMedia(
+                        url = call.argument<String>("url") ?: "",
+                        title = call.argument<String>("title") ?: "KromaTV",
+                        subtitle = call.argument<String>("subtitle"),
+                        imageUrl = call.argument<String>("imageUrl"),
+                        isLive = call.argument<Boolean>("isLive") ?: false,
+                        startPositionSec = call.argument<Int>("startPositionSec") ?: 0,
+                        userAgent = call.argument<String>("userAgent"),
+                        referrer = call.argument<String>("referrer"),
+                        useLocalProxy = call.argument<Boolean>("useLocalProxy") ?: false,
+                    )
+                    result.success(ok)
+                }
+                "playOrPause" -> {
+                    manager.playOrPause()
+                    result.success(true)
+                }
+                "seekTo" -> {
+                    manager.seekTo(call.argument<Int>("positionSec") ?: 0)
+                    result.success(true)
+                }
+                "setVolume" -> {
+                    manager.setVolume(call.argument<Double>("volume") ?: 0.7)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

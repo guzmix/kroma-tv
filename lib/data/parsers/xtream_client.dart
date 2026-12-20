@@ -538,42 +538,70 @@ class XtreamClient {
     Duration timeout = const Duration(seconds: 20),
     Duration retryBackoff = const Duration(milliseconds: 500),
   }) async {
-    final seriesId = series.xtreamSeriesId?.trim();
-    if (seriesId == null || seriesId.isEmpty) {
+    final seriesId = _stripInvisible(series.xtreamSeriesId ?? '');
+    if (seriesId.isEmpty) {
       throw const XtreamSeriesEpisodesException(
         'No se pudo identificar esta serie en el proveedor Xtream.',
       );
     }
 
     final base = _normalizeBaseUrl(serverUrl);
-    final u = Uri.encodeQueryComponent(username);
-    final p = Uri.encodeQueryComponent(password);
+    final cleanUser = _stripInvisible(username);
+    final cleanPass = _stripInvisible(password);
+    final u = Uri.encodeQueryComponent(cleanUser);
+    final p = Uri.encodeQueryComponent(cleanPass);
+    final sid = Uri.encodeQueryComponent(seriesId);
     final uri = Uri.parse(
-      '$base/player_api.php?username=$u&password=$p&action=get_series_info&series_id=$seriesId',
+      '$base/player_api.php?username=$u&password=$p&action=get_series_info&series_id=$sid',
     );
+    final hostLabel = _hostLabelOf(uri);
 
     final client = httpClient ?? http.Client();
     final ownsClient = httpClient == null;
     final attempts = maxAttempts < 1 ? 1 : maxAttempts;
+    final fallbackUserAgents = <String>[
+      'Televizo/1.9.7.36 (Linux;Android 14) AndroidXMedia3/1.3.1',
+      'IPTVSmartersPro',
+    ];
     http.Response? resp;
     XtreamSeriesEpisodesException? lastError;
     try {
       for (var attempt = 1; attempt <= attempts; attempt++) {
         try {
-          final candidate = await client
+          var candidate = await client
               .get(uri, headers: {'User-Agent': userAgent})
               .timeout(timeout);
           if (candidate.statusCode == 200) {
             resp = candidate;
             break;
           }
+          // Some Xtream/Cloudflare panels reject VLC User-Agent on get_series_info
+          // while allowing standard Android/IPTV player User-Agents.
+          if (candidate.statusCode == 400 ||
+              candidate.statusCode == 403 ||
+              candidate.statusCode == 404) {
+            for (final altUa in fallbackUserAgents) {
+              if (altUa == userAgent) continue;
+              final altResp = await client
+                  .get(uri, headers: {'User-Agent': altUa})
+                  .timeout(timeout);
+              if (altResp.statusCode == 200) {
+                candidate = altResp;
+                break;
+              }
+            }
+            if (candidate.statusCode == 200) {
+              resp = candidate;
+              break;
+            }
+          }
           final transient = candidate.statusCode == 408 ||
               candidate.statusCode == 429 ||
               candidate.statusCode >= 500;
           final statusError = XtreamSeriesEpisodesException(
             transient
-                ? 'El proveedor no está disponible para cargar los episodios (HTTP ${candidate.statusCode}). Inténtalo de nuevo.'
-                : 'El proveedor rechazó la carga de episodios (HTTP ${candidate.statusCode}).',
+                ? 'El proveedor no está disponible para cargar los episodios (HTTP ${candidate.statusCode} · $hostLabel). Inténtalo de nuevo.'
+                : 'El proveedor rechazó la carga de episodios (HTTP ${candidate.statusCode} · $hostLabel · id=$seriesId).',
             statusCode: candidate.statusCode,
           );
           if (!transient) throw statusError;
@@ -824,10 +852,32 @@ class XtreamClient {
     return null;
   }
 
+  static String _stripInvisible(String raw) =>
+      raw.replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\uFEFF]'), '').trim();
+
+  static String _hostLabelOf(Uri uri) {
+    final portPart = uri.hasPort &&
+            !((uri.scheme == 'http' && uri.port == 80) ||
+                (uri.scheme == 'https' && uri.port == 443))
+        ? ':${uri.port}'
+        : '';
+    return '${uri.host}$portPart';
+  }
+
   static String _normalizeBaseUrl(String raw) {
-    var s = raw.trim();
+    var s = _stripInvisible(raw);
     if (!s.startsWith('http://') && !s.startsWith('https://')) {
       s = 'http://$s';
+    }
+    final parsed = Uri.tryParse(s);
+    if (parsed != null && parsed.host.isNotEmpty) {
+      final lowerPath = parsed.path.toLowerCase();
+      if (lowerPath.endsWith('/get.php') ||
+          lowerPath.endsWith('/player_api.php') ||
+          lowerPath.endsWith('/xmltv.php') ||
+          lowerPath.endsWith('/panel_api.php')) {
+        return _originOf(parsed);
+      }
     }
     while (s.endsWith('/')) {
       s = s.substring(0, s.length - 1);

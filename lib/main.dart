@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/platform_capabilities.dart';
+import 'features/mobile/mobile_shell.dart';
 import 'features/player_screen/player_screen.dart';
 
 Future<void> main() async {
@@ -19,15 +20,27 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
 
   if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final win = WindowManager.instance.getCurrent();
-      if (win != null) {
-        win.title = '${AppConstants.appName} — ${AppConstants.appTagline}';
-        win.setSize(const Size(1440, 860).toNative(), false);
-        win.minimumSize = const Size(1024, 640).toNative();
-        win.center();
-      }
-    });
+    if (PlatformCapabilities.forceMobilePreview) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final win = WindowManager.instance.getCurrent();
+        if (win != null) {
+          win.title = '${AppConstants.appName} Mobile Preview';
+          win.setSize(const Size(412, 915).toNative(), false);
+          win.minimumSize = const Size(360, 680).toNative();
+          win.center();
+        }
+      });
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final win = WindowManager.instance.getCurrent();
+        if (win != null) {
+          win.title = '${AppConstants.appName} — ${AppConstants.appTagline}';
+          win.setSize(const Size(1440, 860).toNative(), false);
+          win.minimumSize = const Size(1024, 640).toNative();
+          win.center();
+        }
+      });
+    }
   }
 
   if (Platform.isAndroid) {
@@ -38,11 +51,16 @@ Future<void> main() async {
     PlatformCapabilities.androidDirectSurfaceMode =
         prefs.getBool(PlatformCapabilities.androidDirectSurfacePrefKey) ??
             false;
-    await SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    final isTv = await PlatformCapabilities.detectAndroidTv();
+    if (isTv) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    } else {
+      await PlatformCapabilities.enterMobilePortraitMode();
+    }
   }
 
   runApp(const ProviderScope(child: KromaTvApp()));
@@ -63,7 +81,9 @@ class KromaTvApp extends StatelessWidget {
             const ActivateIntent(),
       },
       theme: AppTheme.dark(),
-      home: const PlayerScreen(),
+      home: PlatformCapabilities.useMobileUi
+          ? const KromaMobileShell()
+          : const PlayerScreen(),
     );
   }
 }

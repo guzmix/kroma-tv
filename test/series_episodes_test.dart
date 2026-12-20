@@ -756,6 +756,171 @@ void main() {
       );
     });
   });
+
+  group('Series episode 404 resilience & diagnostics', () {
+    test('retries with Televizo User-Agent when VLC User-Agent gets HTTP 404',
+        () async {
+      final seenUas = <String>[];
+      final mock = MockClient((req) async {
+        final ua = req.headers['User-Agent'] ?? '';
+        seenUas.add(ua);
+        if (ua.startsWith('VLC/')) {
+          return http.Response('not found', 404);
+        }
+        return http.Response(
+          _seriesInfoJson(
+            episodes: {
+              '1': [
+                {
+                  'id': '901',
+                  'season': 1,
+                  'episode_num': 1,
+                  'title': 'S01E01',
+                },
+              ],
+            },
+          ),
+          200,
+        );
+      });
+
+      final episodes = await XtreamClient.fetchSeriesEpisodes(
+        serverUrl: 'http://ma32.provider.test:8080/get.php?username=u&password=p',
+        username: '\u200Buser',
+        password: 'pass\uFEFF',
+        playlistId: 2,
+        series: _summary(xtreamSeriesId: '5881'),
+        httpClient: mock,
+        retryBackoff: Duration.zero,
+      );
+
+      expect(episodes.length, 1);
+      expect(seenUas.length, 2);
+      expect(seenUas.first, startsWith('VLC/'));
+      expect(seenUas.last, contains('Televizo'));
+    });
+
+    test('HTTP 404 diagnostic includes host and series_id without leaking creds',
+        () async {
+      final mock = MockClient((req) async => http.Response('not found', 404));
+
+      await expectLater(
+        XtreamClient.fetchSeriesEpisodes(
+          serverUrl: 'http://broken.provider.test:8080',
+          username: 'secret_user',
+          password: 'secret_password',
+          playlistId: 1,
+          series: _summary(xtreamSeriesId: '5881'),
+          httpClient: mock,
+          retryBackoff: Duration.zero,
+        ),
+        throwsA(
+          isA<XtreamSeriesEpisodesException>()
+              .having((e) => e.statusCode, 'statusCode', 404)
+              .having(
+                (e) => e.message,
+                'message',
+                allOf(
+                  contains('HTTP 404'),
+                  contains('broken.provider.test:8080'),
+                  contains('id=5881'),
+                  isNot(contains('secret_user')),
+                  isNot(contains('secret_password')),
+                ),
+              ),
+        ),
+      );
+    });
+
+    test('falls back to second Xtream playlist when first playlist returns 404',
+        () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+
+      final brokenPlId = await db.insertPlaylist(
+        const PlaylistSource(
+          name: 'Vieja',
+          type: PlaylistType.m3uUrl,
+          urlOrPath: 'https://dropbox.test/lista.m3u',
+          xtreamServerUrl: 'http://broken.provider.test:8080',
+          xtreamUsername: 'old_u',
+          xtreamPassword: 'old_p',
+        ),
+      );
+      final workingPlId = await db.insertPlaylist(
+        const PlaylistSource(
+          name: 'Nueva ma32',
+          type: PlaylistType.xtream,
+          urlOrPath: 'http://ma32.provider.test:8080',
+          xtreamServerUrl: 'http://ma32.provider.test:8080',
+          xtreamUsername: 'new_u',
+          xtreamPassword: 'new_p',
+        ),
+      );
+
+      for (final plId in [brokenPlId, workingPlId]) {
+        await db.replacePlaylistVodItems(plId, [
+          VodItem(
+            playlistId: plId,
+            contentType: MediaContentType.series,
+            title: 'Chernobyl',
+            cleanTitle: 'Chernobyl',
+            normalizedTitle: 'chernobyl',
+            groupName: 'Series',
+            streamUrl: 'xtream-series://5881',
+            seriesName: 'Chernobyl',
+            xtreamSeriesId: '5881',
+            seasonNumber: 1,
+            episodeNumber: 0,
+          ),
+        ]);
+      }
+
+      final hostsCalled = <String>[];
+      final mock = MockClient((req) async {
+        hostsCalled.add(req.url.host);
+        if (req.url.host == 'broken.provider.test') {
+          return http.Response('not found', 404);
+        }
+        return http.Response(
+          _seriesInfoJson(
+            episodes: {
+              '1': [
+                {
+                  'id': '7001',
+                  'season': 1,
+                  'episode_num': 1,
+                  'title': '1:23:45',
+                },
+              ],
+            },
+          ),
+          200,
+        );
+      });
+
+      final repo = IptvRepository(
+        db: db,
+        xtreamHttpClient: mock,
+        xtreamRetryBackoff: Duration.zero,
+      );
+
+      final episodes = await repo.getEpisodesForSeries(
+        'Chernobyl',
+        playlistId: brokenPlId,
+        seriesSummary: _summary(
+          playlistId: brokenPlId,
+          seriesName: 'Chernobyl',
+          xtreamSeriesId: '5881',
+        ),
+      );
+
+      expect(episodes.length, 1);
+      expect(episodes.single.playlistId, workingPlId);
+      expect(hostsCalled, contains('broken.provider.test'));
+      expect(hostsCalled, contains('ma32.provider.test'));
+    });
+  });
 }
 
 class _EmptySeriesRepository extends IptvRepository {

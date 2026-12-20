@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 enum HardwareGpuTier {
   /// Desktop GPUs (Windows/macOS/Linux): full FSRCNNX + CfL + SSimSuperRes + CAS + ColorGrade
   desktopHigh,
@@ -16,6 +18,62 @@ class PlatformCapabilities {
   static bool get isAndroid => Platform.isAndroid;
   static bool get isDesktop =>
       Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
+  /// True when running on Android TV / Google TV / Amazon Fire TV.
+  /// Detected via native MethodChannel in `main()` before `runApp()`.
+  static bool isAndroidTv = false;
+
+  /// Compile-time override (`--dart-define=KROMA_MOBILE_PREVIEW=true`) for
+  /// previewing the mobile portrait UI on desktop during development.
+  static const bool forceMobilePreview = bool.fromEnvironment(
+    'KROMA_MOBILE_PREVIEW',
+    defaultValue: false,
+  );
+
+  /// Whether the app should render the portrait-first mobile interface.
+  static bool get useMobileUi =>
+      forceMobilePreview || (isAndroid && !isAndroidTv);
+
+  /// Queries Android native side to distinguish TV (Leanback / Fire TV) from phone/tablet.
+  static Future<bool> detectAndroidTv() async {
+    if (!isAndroid) return false;
+    try {
+      const channel = MethodChannel('com.kromatv.kroma_tv/remote');
+      final res = await channel.invokeMethod<bool>('isTvDevice');
+      isAndroidTv = res ?? false;
+    } catch (_) {
+      isAndroidTv = false;
+    }
+    return isAndroidTv;
+  }
+
+  /// Locks mobile phones to portrait with clean dark edge-to-edge system bars.
+  static Future<void> enterMobilePortraitMode() async {
+    if (!isAndroid) return;
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Color(0x00000000),
+        statusBarIconBrightness: Brightness.light,
+        statusBarBrightness: Brightness.dark,
+        systemNavigationBarColor: Color(0xFF060709),
+        systemNavigationBarIconBrightness: Brightness.light,
+      ),
+    );
+  }
+
+  /// Switches mobile phones to immersive landscape for fullscreen video playback.
+  static Future<void> enterMobileLandscapeFullscreen() async {
+    if (!isAndroid) return;
+    await SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+  }
 
   /// Automatically chooses safe GPU shader budget based on host platform.
   /// On Windows (e.g. Radeon 680M / dGPU), enables the full neural shader pipeline.
