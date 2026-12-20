@@ -13,7 +13,7 @@ class MobileColors {
   static const Color hairlineStrong = Color(0x28FFFFFF);
   static const Color ink = AppColors.ink;
   static const Color inkSecondary = Color(0xFF8E94A3);
-  static const Color inkMuted = Color(0xFF5A6070);
+  static const Color inkMuted = Color(0xFF7C8292);
   static const Color accent = AppColors.signalAmber;
   static const Color liveRed = AppColors.onAirRed;
   static const Color playingGreen = AppColors.playingGreen;

@@ -313,8 +313,8 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: [
-                  Color(0xFF171A23),
-                  Color(0xFF12141B),
+                  AppColors.surfaceElevated,
+                  AppColors.sidebarBg,
                 ],
               ),
               borderRadius: BorderRadius.circular(16),
@@ -357,7 +357,7 @@ class RankedPosterCard extends StatelessWidget {
     final fontSize = isDoubleDigit ? 102.0 : 122.0;
     final strokeColor = rank <= 3
         ? AppColors.ink.withValues(alpha: 0.72)
-        : const Color(0xFF5D6475);
+        : AppColors.inkMuted;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -380,7 +380,7 @@ class RankedPosterCard extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: AppFonts.display,
                         fontSize: fontSize,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         height: 0.82,
                         letterSpacing: isDoubleDigit ? -4.5 : -2.0,
                         foreground: Paint()
@@ -396,10 +396,10 @@ class RankedPosterCard extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: AppFonts.display,
                         fontSize: fontSize,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         height: 0.82,
                         letterSpacing: isDoubleDigit ? -4.5 : -2.0,
-                        color: const Color(0xFF0E0F12),
+                        color: AppColors.canvas,
                       ),
                     ),
                   ],

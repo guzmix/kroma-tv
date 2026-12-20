@@ -5,6 +5,22 @@ class AppFonts {
   static const String display = 'BarlowCondensed';
 }
 
+class AppRadii {
+  static const double xs = 4;
+  static const double sm = 6;
+  static const double md = 8;
+  static const double lg = 10;
+  static const double xl = 14;
+  static const double pill = 999;
+}
+
+class AppMotion {
+  /// Returns [Duration.zero] when the platform requests reduced motion.
+  static Duration duration(BuildContext context, Duration normal) {
+    return MediaQuery.disableAnimationsOf(context) ? Duration.zero : normal;
+  }
+}
+
 class AppColors {
   // Broadcast & Cinema Quiet palette — calibrated matte charcoal, warm alabaster ink,
   // and a single disciplined tungsten-amber accent for time & merit.
@@ -13,6 +29,9 @@ class AppColors {
   static const Color surfaceElevated = Color(0xFF1B1D24);
   static const Color surfaceLift = Color(0xFF242731);
   static const Color cellTint = Color(0xFF121318);
+  static const Color sidebarBg = Color(0xFF12141A);
+  static const Color epgLiveCell = Color(0xFF131419);
+  static const Color epgPlayingLiveCell = Color(0xFF191815);
 
   static const Color hairline = Color(0x14FFFFFF);
   static const Color hairlineStrong = Color(0x26FFFFFF);
@@ -20,7 +39,7 @@ class AppColors {
 
   static const Color ink = Color(0xFFF3F2EE);
   static const Color inkSecondary = Color(0xFF959AA7);
-  static const Color inkMuted = Color(0xFF606573);
+  static const Color inkMuted = Color(0xFF7E8494);
 
   static const Color signalAmber = Color(0xFFE2A83E);
   static const Color onAirRed = Color(0xFFE5484D);

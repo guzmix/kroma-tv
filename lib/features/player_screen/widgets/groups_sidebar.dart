@@ -107,7 +107,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
     return Container(
       width: MediaQuery.sizeOf(context).width < 1100 ? 210 : 254,
       decoration: BoxDecoration(
-        color: const Color(0xFF12141A),
+        color: AppColors.sidebarBg,
         border: Border(
           right: BorderSide(
             color: zoneFocused ? AppColors.hairlineStrong : AppColors.hairline,
@@ -177,7 +177,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                       Expanded(
                         child: _QuickAccessTile(
                           icon: Icons.history_rounded,
-                          accent: const Color(0xFF60A5FA),
+                          accent: AppColors.inkSecondary,
                           title: 'Recientes',
                           count: recentsGroup.channelCount,
                           isSelected: state.selectedGroupKey ==

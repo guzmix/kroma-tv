@@ -74,7 +74,10 @@ class _TvFocusableState extends State<TvFocusable> {
         Scrollable.ensureVisible(
           context,
           alignment: 0.35,
-          duration: const Duration(milliseconds: 140),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 140),
+          ),
           curve: Curves.easeOutCubic,
         );
       });
@@ -295,7 +298,10 @@ class _TvTextFieldState extends State<TvTextField> {
             Scrollable.ensureVisible(
               context,
               alignment: 0.35,
-              duration: const Duration(milliseconds: 130),
+              duration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 130),
+              ),
             );
           });
         }
@@ -335,7 +341,10 @@ class _TvTextFieldState extends State<TvTextField> {
         child: GestureDetector(
           onTap: _editing ? null : _enterEditing,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 110),
+            ),
             decoration: BoxDecoration(
               color: _editing
                   ? AppColors.surface

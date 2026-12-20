@@ -69,7 +69,10 @@ class OsdChannelBanner extends ConsumerWidget {
         ignoring: !visible,
         child: AnimatedOpacity(
           opacity: visible ? 1.0 : 0.0,
-          duration: const Duration(milliseconds: 190),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 190),
+          ),
           child: Container(
             padding: const EdgeInsets.fromLTRB(28, 34, 28, 22),
             decoration: BoxDecoration(

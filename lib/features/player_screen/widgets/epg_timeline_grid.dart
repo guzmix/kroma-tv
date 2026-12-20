@@ -928,9 +928,9 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
             : (_hovered
                 ? AppColors.surface
                 : (widget.isLive && widget.isPlayingRow
-                    ? const Color(0xFF191815)
+                    ? AppColors.epgPlayingLiveCell
                     : (widget.isLive
-                        ? const Color(0xFF131419)
+                        ? AppColors.epgLiveCell
                         : AppColors.canvas))));
 
     return MouseRegion(
@@ -939,64 +939,81 @@ class _ProgramTimelineCellState extends State<_ProgramTimelineCell> {
       child: GestureDetector(
         onTap: widget.onTap,
         onDoubleTap: widget.onDoubleTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            border: activeFocus
-                ? Border.all(color: AppColors.focusRing, width: 1.5)
-                : const Border(
-                    right: BorderSide(color: AppColors.hairline),
-                  ),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  if (widget.isLive) ...[
-                    Container(
-                      width: 5,
-                      height: 5,
-                      margin: const EdgeInsets.only(right: 6),
-                      decoration: const BoxDecoration(
-                        color: AppColors.onAirRed,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ],
-                  Expanded(
-                    child: Text(
-                      widget.program.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.8,
-                        fontWeight: (widget.isLive || activeFocus)
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                        color: (widget.isLive || activeFocus)
-                            ? AppColors.ink
-                            : AppColors.ink.withValues(alpha: 0.82),
-                      ),
-                    ),
-                  ),
-                ],
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final cellWidth = constraints.maxWidth;
+            final isMicro = cellWidth < 28;
+            final isCompact = cellWidth < 64;
+            final horizontalPad = isMicro ? 0.0 : (isCompact ? 6.0 : 12.0);
+
+            return Container(
+              clipBehavior: Clip.hardEdge,
+              padding: EdgeInsets.symmetric(
+                horizontal: horizontalPad,
+                vertical: isMicro ? 0 : 8,
               ),
-              const SizedBox(height: 2),
-              Text(
-                widget.program.timeRangeLabel,
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: const TextStyle(
-                  fontSize: 11,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkMuted,
-                ),
+              decoration: BoxDecoration(
+                color: bg,
+                border: activeFocus
+                    ? Border.all(color: AppColors.focusRing, width: 1.5)
+                    : const Border(
+                        right: BorderSide(color: AppColors.hairline),
+                      ),
               ),
-            ],
-          ),
+              child: isMicro
+                  ? const SizedBox.expand()
+                  : Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (widget.isLive && !isCompact) ...[
+                              Container(
+                                width: 5,
+                                height: 5,
+                                margin: const EdgeInsets.only(right: 6),
+                                decoration: const BoxDecoration(
+                                  color: AppColors.onAirRed,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Text(
+                                widget.program.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.8,
+                                  fontWeight: (widget.isLive || activeFocus)
+                                      ? FontWeight.w600
+                                      : FontWeight.w500,
+                                  color: (widget.isLive || activeFocus)
+                                      ? AppColors.ink
+                                      : AppColors.ink.withValues(alpha: 0.82),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (!isCompact) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.program.timeRangeLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.clip,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              color: AppColors.inkMuted,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+            );
+          },
         ),
       ),
     );
