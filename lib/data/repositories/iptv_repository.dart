@@ -263,6 +263,7 @@ class IptvRepository {
     XtreamSeriesEpisodesException? lastError;
     var attemptedAny = false;
     final attemptedPlIds = <int>{};
+    final attemptedEndpointKeys = <String>{};
 
     for (final ref in candidates) {
       var pl = playlistsById[ref.playlistId];
@@ -271,6 +272,9 @@ class IptvRepository {
       }
       if (pl == null || pl.id == null || !pl.hasXtreamCredentials) continue;
       if (!attemptedPlIds.add(pl.id!)) continue;
+      final endpointKey =
+          '${pl.xtreamServerUrl!.trim().toLowerCase()}|${pl.xtreamUsername!.trim().toLowerCase()}';
+      if (!attemptedEndpointKeys.add(endpointKey)) continue;
 
       attemptedAny = true;
       final fetchSummary = (summary ??
@@ -454,9 +458,9 @@ class IptvRepository {
     return out.isEmpty ? null : out.join(', ');
   }
 
-  /// Fast, lightweight background credits hydrator: fetches cast & director via Xtream
-  /// `get_vod_info` first (accurate Spanish TMDB match by vod_id), falling back to Cinemeta
-  /// JSON without heavy Letterboxd HTML scraping. Returns true if credits were newly saved.
+  /// Fast, lightweight background credits hydrator: fetches cast & director via
+  /// external Cinemeta/IMDb metadata ONLY (never calls the IPTV provider's
+  /// `player_api.php`, preventing provider rate-limits / temporary HTTP 404 bans).
   Future<bool> hydrateMovieCreditsFast(
     VodItem item, {
     Map<int, PlaylistSource>? playlistMap,
@@ -466,68 +470,42 @@ class IptvRepository {
     final missingDir = item.director == null || item.director!.trim().isEmpty;
     if (!missingCast && !missingDir) return false;
 
-    XtreamVodDetail? xtDetail;
-    if (item.xtreamVodId != null && item.xtreamVodId!.isNotEmpty) {
-      PlaylistSource? pl = playlistMap?[item.playlistId];
-      if (pl == null) {
-        final playlists = await _db.getPlaylists();
-        pl = playlists.where((p) => p.id == item.playlistId).firstOrNull;
-      }
-      if (pl != null && pl.hasXtreamCredentials) {
-        xtDetail = await XtreamClient.fetchVodDetails(
-          serverUrl: pl.xtreamServerUrl!,
-          username: pl.xtreamUsername!,
-          password: pl.xtreamPassword!,
-          vodId: item.xtreamVodId!,
-          userAgent: pl.userAgent,
-        );
-      }
-    }
+    final meta = await MediaMetadataService.instance.fetchMetadata(
+      type: MediaContentType.movie,
+      title: item.cleanTitle,
+      year: item.year,
+      existingTmdbRating: item.tmdbRating ?? item.rating,
+      includeLetterboxd: false,
+    );
+    if (meta == null) return false;
 
-    var bestCast = _mergePeopleStrings(xtDetail?.castNames, item.castNames);
-    var bestDirector = _mergePeopleStrings(
-      xtDetail?.director,
+    final bestCast = _mergePeopleStrings(item.castNames, meta.castNames);
+    final bestDirector = _mergePeopleStrings(
       item.director,
+      meta.director,
       limit: 4,
     );
-    EnrichedMediaMetadata? meta;
-
-    if ((bestCast == null || bestCast.isEmpty) &&
-        (bestDirector == null || bestDirector.isEmpty)) {
-      meta = await MediaMetadataService.instance.fetchMetadata(
-        type: MediaContentType.movie,
-        title: item.cleanTitle,
-        year: item.year ?? xtDetail?.year,
-        existingTmdbRating: item.tmdbRating ?? xtDetail?.rating ?? item.rating,
-        includeLetterboxd: false,
-      );
-      bestCast = _mergePeopleStrings(bestCast, meta?.castNames);
-      bestDirector = _mergePeopleStrings(bestDirector, meta?.director, limit: 4);
-    }
-
     final foundCredits = (bestCast != null && bestCast.isNotEmpty) ||
         (bestDirector != null && bestDirector.isNotEmpty);
-    if (!foundCredits && xtDetail == null && meta == null) return false;
 
-    final bestPlot = (xtDetail?.plot != null && xtDetail!.plot!.trim().isNotEmpty)
-        ? xtDetail.plot!.trim()
-        : (meta?.plot ?? item.plot);
-    final bestGenres = (xtDetail?.genres != null && xtDetail!.genres!.isNotEmpty)
-        ? xtDetail.genres
-        : (meta?.genres ?? item.genres);
-    final bestBackdrop =
-        xtDetail?.backdropUrl ?? meta?.backdropUrl ?? item.backdropUrl;
-    final bestYear = item.year ?? xtDetail?.year ?? meta?.year;
+    final bestPlot = (item.plot != null && item.plot!.trim().isNotEmpty)
+        ? item.plot
+        : meta.plot;
+    final bestGenres = (item.genres != null && item.genres!.isNotEmpty)
+        ? item.genres
+        : meta.genres;
+    final bestBackdrop = item.backdropUrl ?? meta.backdropUrl;
+    final bestYear = item.year ?? meta.year;
     final canonicalGenre = item.canonicalGenre != 'Otros'
         ? item.canonicalGenre
         : VodTaxonomy.extractCanonicalGenre(item.groupName, apiGenres: bestGenres);
 
     await _db.updateVodMetadata(
       vodId: item.id!,
-      rating: meta?.compositeRating ?? item.rating,
-      ratingSource: meta?.ratingSource ?? item.ratingSource,
-      imdbRating: meta?.imdbRating ?? item.imdbRating,
-      tmdbRating: item.tmdbRating ?? xtDetail?.rating,
+      rating: meta.compositeRating ?? item.rating,
+      ratingSource: meta.ratingSource ?? item.ratingSource,
+      imdbRating: meta.imdbRating ?? item.imdbRating,
+      tmdbRating: item.tmdbRating,
       backdropUrl: bestBackdrop,
       year: bestYear,
       plot: bestPlot,
@@ -535,14 +513,14 @@ class IptvRepository {
       canonicalGenre: canonicalGenre,
       castNames: bestCast,
       director: bestDirector,
-      runtime: xtDetail?.runtime ?? meta?.runtime ?? item.runtime,
-      imdbId: meta?.imdbId,
+      runtime: meta.runtime ?? item.runtime,
+      imdbId: meta.imdbId,
     );
     return foundCredits;
   }
 
-  /// Lazily enriches a movie with multi-source ratings (IMDb + Letterboxd + TMDB) + Spanish plot/backdrop,
-  /// computing a Bayesian popularity-weighted rank score and caching permanently in SQLite.
+  /// Lazily enriches a movie with multi-source ratings (IMDb + Letterboxd + TMDB) + plot/backdrop
+  /// using external metadata services only (zero `player_api.php` calls to the IPTV provider).
   Future<VodItem> enrichMovie(VodItem item, {bool fetchDetailPlot = false}) async {
     if (item.id == null) return item;
     final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
@@ -553,30 +531,11 @@ class IptvRepository {
       return item;
     }
 
-    XtreamVodDetail? xtDetail;
-    final shouldFetchXtream =
-        (fetchDetailPlot || missingCast || missingDirector) &&
-            item.xtreamVodId != null &&
-            item.xtreamVodId!.isNotEmpty;
-    if (shouldFetchXtream) {
-      final playlists = await _db.getPlaylists();
-      final pl = playlists.where((p) => p.id == item.playlistId).firstOrNull;
-      if (pl != null && pl.hasXtreamCredentials) {
-        xtDetail = await XtreamClient.fetchVodDetails(
-          serverUrl: pl.xtreamServerUrl!,
-          username: pl.xtreamUsername!,
-          password: pl.xtreamPassword!,
-          vodId: item.xtreamVodId!,
-          userAgent: pl.userAgent,
-        );
-      }
-    }
-
-    final tmdbScore = item.tmdbRating ?? xtDetail?.rating ?? item.rating;
+    final tmdbScore = item.tmdbRating ?? item.rating;
     final meta = await MediaMetadataService.instance.fetchMetadata(
       type: MediaContentType.movie,
       title: item.cleanTitle,
-      year: item.year ?? xtDetail?.year,
+      year: item.year,
       existingTmdbRating: tmdbScore,
       includeLetterboxd: fetchDetailPlot || !PlatformCapabilities.isAndroid,
     );
@@ -593,28 +552,24 @@ class IptvRepository {
         ) ??
         item.rating;
 
-    final bestPlot = (xtDetail?.plot != null && xtDetail!.plot!.trim().isNotEmpty)
-        ? xtDetail.plot!.trim()
-        : (meta?.plot ?? item.plot);
-    final bestGenres = (xtDetail?.genres != null && xtDetail!.genres!.isNotEmpty)
-        ? xtDetail.genres
-        : (meta?.genres ?? item.genres);
-    final bestCast = _mergePeopleStrings(
-      xtDetail?.castNames,
-      _mergePeopleStrings(meta?.castNames, item.castNames),
-    );
+    final bestPlot = (item.plot != null && item.plot!.trim().isNotEmpty)
+        ? item.plot
+        : meta?.plot;
+    final bestGenres = (item.genres != null && item.genres!.isNotEmpty)
+        ? item.genres
+        : meta?.genres;
+    final bestCast = _mergePeopleStrings(meta?.castNames, item.castNames);
     final bestDirector = _mergePeopleStrings(
-      xtDetail?.director,
-      _mergePeopleStrings(meta?.director, item.director, limit: 4),
+      meta?.director,
+      item.director,
       limit: 4,
     );
-    final bestRuntime = xtDetail?.runtime ?? meta?.runtime ?? item.runtime;
-    final bestBackdrop =
-        xtDetail?.backdropUrl ?? meta?.backdropUrl ?? item.backdropUrl;
+    final bestRuntime = meta?.runtime ?? item.runtime;
+    final bestBackdrop = meta?.backdropUrl ?? item.backdropUrl;
     final bestPoster = (item.posterUrl != null && item.posterUrl!.startsWith('http'))
         ? item.posterUrl
-        : (xtDetail?.posterUrl ?? meta?.posterUrl ?? item.posterUrl);
-    final bestYear = item.year ?? xtDetail?.year ?? meta?.year;
+        : (meta?.posterUrl ?? item.posterUrl);
+    final bestYear = item.year ?? meta?.year;
     final canonicalGenre = item.canonicalGenre != 'Otros'
         ? item.canonicalGenre
         : VodTaxonomy.extractCanonicalGenre(item.groupName, apiGenres: bestGenres);

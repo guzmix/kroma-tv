@@ -187,13 +187,13 @@ class XtreamClient {
     Uri api(String action) =>
         Uri.parse('$base/player_api.php?username=$u&password=$p&action=$action');
 
-    final liveResponses = await Future.wait([
-      http.get(api('get_live_categories'), headers: headers).timeout(AppConstants.playlistFetchTimeout),
-      http.get(api('get_live_streams'), headers: headers).timeout(AppConstants.playlistFetchTimeout),
-    ]);
-
-    final catResp = liveResponses[0];
-    final streamsResp = liveResponses[1];
+    final catResp = await http
+        .get(api('get_live_categories'), headers: headers)
+        .timeout(AppConstants.playlistFetchTimeout);
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final streamsResp = await http
+        .get(api('get_live_streams'), headers: headers)
+        .timeout(AppConstants.playlistFetchTimeout);
 
     if (streamsResp.statusCode != 200) {
       throw Exception(
@@ -287,12 +287,15 @@ class XtreamClient {
       return null;
     }
 
-    final payloads = await Future.wait([
-      safeGet('get_vod_categories'),
-      safeGet('get_vod_streams'),
-      safeGet('get_series_categories'),
-      safeGet('get_series'),
-    ]);
+    // Fetch sequentially with a polite pause so Xtream/Cloudflare anti-flood
+    // WAFs never rate-limit the account on player_api.php.
+    final vodCatJson = await safeGet('get_vod_categories');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final vodStreamsJson = await safeGet('get_vod_streams');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final seriesCatJson = await safeGet('get_series_categories');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    final seriesJson = await safeGet('get_series');
 
     return Isolate.run(
       () => _parseVodAndSeriesPayloads(
@@ -301,10 +304,10 @@ class XtreamClient {
         password: password,
         playlistId: playlistId,
         userAgent: userAgent,
-        vodCatJson: payloads[0],
-        vodStreamsJson: payloads[1],
-        seriesCatJson: payloads[2],
-        seriesJson: payloads[3],
+        vodCatJson: vodCatJson,
+        vodStreamsJson: vodStreamsJson,
+        seriesCatJson: seriesCatJson,
+        seriesJson: seriesJson,
       ),
     );
   }
@@ -559,42 +562,20 @@ class XtreamClient {
     final client = httpClient ?? http.Client();
     final ownsClient = httpClient == null;
     final attempts = maxAttempts < 1 ? 1 : maxAttempts;
-    final fallbackUserAgents = <String>[
-      'Televizo/1.9.7.36 (Linux;Android 14) AndroidXMedia3/1.3.1',
-      'IPTVSmartersPro',
-    ];
     http.Response? resp;
     XtreamSeriesEpisodesException? lastError;
     try {
       for (var attempt = 1; attempt <= attempts; attempt++) {
         try {
-          var candidate = await client
+          final candidate = await client
               .get(uri, headers: {'User-Agent': userAgent})
               .timeout(timeout);
           if (candidate.statusCode == 200) {
             resp = candidate;
             break;
           }
-          // Some Xtream/Cloudflare panels reject VLC User-Agent on get_series_info
-          // while allowing standard Android/IPTV player User-Agents.
-          if (candidate.statusCode == 400 ||
-              candidate.statusCode == 403 ||
-              candidate.statusCode == 404) {
-            for (final altUa in fallbackUserAgents) {
-              if (altUa == userAgent) continue;
-              final altResp = await client
-                  .get(uri, headers: {'User-Agent': altUa})
-                  .timeout(timeout);
-              if (altResp.statusCode == 200) {
-                candidate = altResp;
-                break;
-              }
-            }
-            if (candidate.statusCode == 200) {
-              resp = candidate;
-              break;
-            }
-          }
+          // Do NOT retry 400/403/404 with extra requests so we never trigger or
+          // extend provider anti-flood / rate-limit bans on player_api.php.
           final transient = candidate.statusCode == 408 ||
               candidate.statusCode == 429 ||
               candidate.statusCode >= 500;

@@ -758,46 +758,37 @@ void main() {
   });
 
   group('Series episode 404 resilience & diagnostics', () {
-    test('retries with Televizo User-Agent when VLC User-Agent gets HTTP 404',
+    test('normalizes /get.php URL and invisible chars, and sends only 1 request on HTTP 404',
         () async {
-      final seenUas = <String>[];
+      var calls = 0;
+      Uri? seenUri;
       final mock = MockClient((req) async {
-        final ua = req.headers['User-Agent'] ?? '';
-        seenUas.add(ua);
-        if (ua.startsWith('VLC/')) {
-          return http.Response('not found', 404);
-        }
-        return http.Response(
-          _seriesInfoJson(
-            episodes: {
-              '1': [
-                {
-                  'id': '901',
-                  'season': 1,
-                  'episode_num': 1,
-                  'title': 'S01E01',
-                },
-              ],
-            },
-          ),
-          200,
-        );
+        calls++;
+        seenUri = req.url;
+        return http.Response('not found', 404);
       });
 
-      final episodes = await XtreamClient.fetchSeriesEpisodes(
-        serverUrl: 'http://ma32.provider.test:8080/get.php?username=u&password=p',
-        username: '\u200Buser',
-        password: 'pass\uFEFF',
-        playlistId: 2,
-        series: _summary(xtreamSeriesId: '5881'),
-        httpClient: mock,
-        retryBackoff: Duration.zero,
+      await expectLater(
+        XtreamClient.fetchSeriesEpisodes(
+          serverUrl: 'http://ma32.provider.test:8080/get.php?username=u&password=p',
+          username: '\u200Buser',
+          password: 'pass\uFEFF',
+          playlistId: 2,
+          series: _summary(xtreamSeriesId: '5881'),
+          httpClient: mock,
+          retryBackoff: Duration.zero,
+        ),
+        throwsA(
+          isA<XtreamSeriesEpisodesException>()
+              .having((e) => e.statusCode, 'statusCode', 404),
+        ),
       );
 
-      expect(episodes.length, 1);
-      expect(seenUas.length, 2);
-      expect(seenUas.first, startsWith('VLC/'));
-      expect(seenUas.last, contains('Televizo'));
+      expect(calls, 1);
+      expect(seenUri?.path, '/player_api.php');
+      expect(seenUri?.queryParameters['username'], 'user');
+      expect(seenUri?.queryParameters['password'], 'pass');
+      expect(seenUri?.queryParameters['series_id'], '5881');
     });
 
     test('HTTP 404 diagnostic includes host and series_id without leaking creds',
