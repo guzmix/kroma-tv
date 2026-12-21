@@ -1339,6 +1339,240 @@ void main() {
       },
     );
   });
+
+  group('5. Series subtitle auto-load & title-based episode reconciliation', () {
+    test(
+      'canLockAutoSubtitleSelection waits for real subtitle tracks when saved series pref enables subtitles',
+      () {
+        final prefPreset = SeriesAudioSubtitlePref.fromPreset(
+          seriesName: 'Breaking Bad',
+          preset: VodAudioSubtitlePreset.englishSpanishSubs,
+          updatedAtMs: 1000,
+        );
+        final prefManual = SeriesAudioSubtitlePref(
+          seriesKey: SeriesAudioSubtitlePref.normalizeSeriesKey('Breaking Bad'),
+          seriesName: 'Breaking Bad',
+          audioLang: 'en',
+          subtitleLang: 'es',
+          subtitleLabel: 'Español',
+          subtitleDisabled: false,
+          updatedAtMs: 1000,
+        );
+        final prefNoSubs = SeriesAudioSubtitlePref.fromPreset(
+          seriesName: 'Breaking Bad',
+          preset: VodAudioSubtitlePreset.spanishSpainNoSubs,
+          updatedAtMs: 1000,
+        );
+
+        final emptySubTracks = Tracks(
+          audio: [AudioTrack('1', 'English', 'en')],
+          subtitle: [SubtitleTrack.auto(), SubtitleTrack.no()],
+        );
+        final onlyEnglishSubTracks = Tracks(
+          audio: [AudioTrack('1', 'English', 'en')],
+          subtitle: [
+            SubtitleTrack.auto(),
+            SubtitleTrack.no(),
+            SubtitleTrack('10', 'English', 'en'),
+          ],
+        );
+        final fullTracks = Tracks(
+          audio: [AudioTrack('1', 'English', 'en')],
+          subtitle: [
+            SubtitleTrack.auto(),
+            SubtitleTrack.no(),
+            SubtitleTrack('10', 'English', 'en'),
+            SubtitleTrack('11', 'Español', 'es'),
+          ],
+        );
+
+        // Preset wanting Spanish subs MUST NOT lock on empty or partial tracks
+        final selEmpty =
+            VodTrackMatcher.resolveForSeriesPref(prefPreset, emptySubTracks);
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefPreset,
+            isExternalMovie: false,
+            tracks: emptySubTracks,
+            selection: selEmpty,
+          ),
+          isFalse,
+        );
+
+        final selPartial = VodTrackMatcher.resolveForSeriesPref(
+          prefPreset,
+          onlyEnglishSubTracks,
+        );
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefPreset,
+            isExternalMovie: false,
+            tracks: onlyEnglishSubTracks,
+            selection: selPartial,
+          ),
+          isFalse,
+        );
+
+        // Once Spanish subtitle arrives, it locks and selects it
+        final selFull =
+            VodTrackMatcher.resolveForSeriesPref(prefPreset, fullTracks);
+        expect(selFull.subtitle.id, '11');
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefPreset,
+            isExternalMovie: false,
+            tracks: fullTracks,
+            selection: selFull,
+          ),
+          isTrue,
+        );
+
+        // Manual subtitle pref behaves identically
+        final selManualEmpty =
+            VodTrackMatcher.resolveForSeriesPref(prefManual, emptySubTracks);
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefManual,
+            isExternalMovie: false,
+            tracks: emptySubTracks,
+            selection: selManualEmpty,
+          ),
+          isFalse,
+        );
+        final selManualFull =
+            VodTrackMatcher.resolveForSeriesPref(prefManual, fullTracks);
+        expect(selManualFull.subtitle.id, '11');
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefManual,
+            isExternalMovie: false,
+            tracks: fullTracks,
+            selection: selManualFull,
+          ),
+          isTrue,
+        );
+
+        // Disabled-subs preset can lock immediately even with empty subtitle tracks
+        final selNoSubs =
+            VodTrackMatcher.resolveForSeriesPref(prefNoSubs, emptySubTracks);
+        expect(
+          VodTrackMatcher.canLockAutoSubtitleSelection(
+            seriesPref: prefNoSubs,
+            isExternalMovie: false,
+            tracks: emptySubTracks,
+            selection: selNoSubs,
+          ),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'resolveEpisodeIdentity & findNextEpisode reconcile misaligned provider numbers from episode titles',
+      () {
+        // Provider metadata says S05E02, but the episode title explicitly says T5 E3
+        final epMisaligned3 = VodItem(
+          id: 102,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Breaking Bad - T5 E3 - Hazard Pay',
+          cleanTitle: 'Breaking Bad - T5 E3 - Hazard Pay',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/bb/s5e3.mkv',
+          seriesName: 'Breaking Bad',
+          seasonNumber: 5,
+          episodeNumber: 2,
+        );
+        final epMisaligned2 = VodItem(
+          id: 101,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Breaking Bad - S05E02 - Madrigal',
+          cleanTitle: 'Breaking Bad - S05E02 - Madrigal',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/bb/s5e2.mkv',
+          seriesName: 'Breaking Bad',
+          seasonNumber: 5,
+          episodeNumber: 3, // swapped by provider!
+        );
+        final epMisaligned4 = VodItem(
+          id: 103,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Breaking Bad 5x04 Fifty-One',
+          cleanTitle: 'Breaking Bad 5x04 Fifty-One',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/bb/s5e4.mkv',
+          seriesName: 'Breaking Bad',
+          seasonNumber: 5,
+          episodeNumber: 4,
+        );
+        final epWordFormat = VodItem(
+          id: 104,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Breaking Bad Temporada 5 Episodio 5',
+          cleanTitle: 'Breaking Bad Temporada 5 Episodio 5',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/bb/s5e5.mkv',
+          seriesName: 'Breaking Bad',
+          seasonNumber: 5,
+          episodeNumber: 1,
+        );
+        final epNoMarker = VodItem(
+          id: 105,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Ozymandias',
+          cleanTitle: 'Ozymandias',
+          normalizedTitle: 'breakingbad',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/bb/s5e14.mkv',
+          seriesName: 'Breaking Bad',
+          seasonNumber: 5,
+          episodeNumber: 14,
+        );
+
+        expect(
+          VodSeriesProgressHelper.resolveEpisodeIdentity(epMisaligned3),
+          const EpisodeIdentity(season: 5, episode: 3, fromTitle: true),
+        );
+        expect(epMisaligned3.episodeCode, 'T05 · E03');
+        expect(epMisaligned2.episodeCode, 'T05 · E02');
+        expect(epMisaligned4.episodeCode, 'T05 · E04');
+        expect(epWordFormat.episodeCode, 'T05 · E05');
+        expect(epNoMarker.episodeCode, 'T05 · E14');
+
+        final list = [epMisaligned3, epWordFormat, epMisaligned2, epMisaligned4];
+        final nextAfter2 =
+            VodSeriesProgressHelper.findNextEpisode(epMisaligned2, list);
+        expect(nextAfter2?.id, epMisaligned3.id);
+
+        final nextAfter3 =
+            VodSeriesProgressHelper.findNextEpisode(epMisaligned3, list);
+        expect(nextAfter3?.id, epMisaligned4.id);
+
+        final nextAfter4 =
+            VodSeriesProgressHelper.findNextEpisode(epMisaligned4, list);
+        expect(nextAfter4?.id, epWordFormat.id);
+
+        // Duplicate link for S05E03 should be skipped when advancing from S05E03
+        final epMisaligned3Dup = epMisaligned3.copyWith(
+          id: 999,
+          streamUrl: 'https://vod.example/bb/s5e3-alt.mkv',
+        );
+        final nextSkippingDup = VodSeriesProgressHelper.findNextEpisode(
+          epMisaligned3,
+          [epMisaligned2, epMisaligned3, epMisaligned3Dup, epMisaligned4],
+        );
+        expect(nextSkippingDup?.id, epMisaligned4.id);
+      },
+    );
+  });
 }
 
 class _FakeSeriesRepository extends IptvRepository {

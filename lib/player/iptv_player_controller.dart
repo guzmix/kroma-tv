@@ -831,16 +831,27 @@ class KromaController extends Notifier<KromaAppState> {
                   tracks,
                 ));
 
+      final canLockSub = VodTrackMatcher.canLockAutoSubtitleSelection(
+        seriesPref: pref,
+        isExternalMovie: isExternalMovie,
+        tracks: tracks,
+        selection: selection,
+      );
+
       if (_subDefaultsAppliedEpoch != epoch &&
           _userOverrodeSubEpoch != epoch &&
-          (realSubs.isNotEmpty || selection.subtitle.id == 'no')) {
+          canLockSub) {
         _subDefaultsAppliedEpoch = epoch;
-        if (epoch == _streamLoadEpoch &&
-            _userOverrodeSubEpoch != epoch &&
-            player.state.track.subtitle.id != selection.subtitle.id) {
-          try {
-            await player.setSubtitleTrack(selection.subtitle);
-          } catch (_) {}
+        if (epoch == _streamLoadEpoch && _userOverrodeSubEpoch != epoch) {
+          // Always apply non-'no' subtitle tracks explicitly so a stale track
+          // ID from the previous episode cannot suppress loading after sid='no'.
+          final shouldApplySub = selection.subtitle.id != 'no' ||
+              player.state.track.subtitle.id != 'no';
+          if (shouldApplySub) {
+            try {
+              await player.setSubtitleTrack(selection.subtitle);
+            } catch (_) {}
+          }
         }
       }
 
@@ -851,8 +862,7 @@ class KromaController extends Notifier<KromaAppState> {
         final targetAudio = selection.audio;
         if (targetAudio != null &&
             epoch == _streamLoadEpoch &&
-            _userOverrodeAudioEpoch != epoch &&
-            player.state.track.audio.id != targetAudio.id) {
+            _userOverrodeAudioEpoch != epoch) {
           try {
             await player.setAudioTrack(targetAudio);
           } catch (_) {}
@@ -1936,6 +1946,10 @@ class KromaController extends Notifier<KromaAppState> {
       play: true,
     );
 
+    if (_streamLoadEpoch == epoch) {
+      unawaited(_applyDefaultLanguageAndSubtitles(player.state.tracks));
+    }
+
     if (isExternalPlayback && _hasValidMovieImdbId(item.imdbId)) {
       unawaited(_loadExternalSubtitles());
     }
@@ -2203,10 +2217,11 @@ class KromaController extends Notifier<KromaAppState> {
         return;
       }
 
+      final epIdentity = VodSeriesProgressHelper.resolveEpisodeIdentity(item);
       final fetched = await _segmentsService.fetchSegments(
         imdbId: imdbId,
-        season: item.seasonNumber ?? 1,
-        episode: item.episodeNumber ?? 1,
+        season: epIdentity.season,
+        episode: epIdentity.episode,
       );
       if (_streamLoadEpoch != epoch) return;
       final existing = state.activeEpisodeSegments;

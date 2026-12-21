@@ -657,9 +657,12 @@ class XtreamClient {
       if (epId == null || epId.isEmpty) return;
       final ext = (ep['container_extension']?.toString() ?? 'mkv').trim();
       final safeExt = ext.isEmpty ? 'mkv' : ext;
-      final season = int.tryParse(ep['season']?.toString() ?? '') ?? fallbackSeason;
-      final epNum = int.tryParse(ep['episode_num']?.toString() ?? '') ?? 1;
-      final title = (ep['title']?.toString() ?? '${series.seriesName} S${season}E$epNum').trim();
+      final rawSeason = int.tryParse(ep['season']?.toString() ?? '') ?? fallbackSeason;
+      final rawEpNum = int.tryParse(ep['episode_num']?.toString() ?? '') ?? 1;
+      final title = (ep['title']?.toString() ?? '${series.seriesName} S${rawSeason}E$rawEpNum').trim();
+      final titleParsed = VodSeriesProgressHelper.parseSeasonEpisodeFromTitle(title);
+      final season = titleParsed?.season ?? rawSeason;
+      final epNum = titleParsed?.episode ?? rawEpNum;
       final info = ep['info'] is Map ? ep['info'] as Map : null;
       final plot = info?['plot']?.toString();
       final durationSec = int.tryParse(info?['duration_secs']?.toString() ?? '') ?? 0;

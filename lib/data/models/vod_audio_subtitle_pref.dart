@@ -573,6 +573,37 @@ class VodTrackMatcher {
     );
   }
 
+  /// Returns `true` when an auto-subtitle decision is ready to be applied and
+  /// locked for the current playback epoch.
+  ///
+  /// When a saved series preference (or external movie default) expects
+  /// subtitles to be enabled, we wait until real subtitle tracks are demuxed
+  /// and a matching track is resolved rather than locking `SubtitleTrack.no()`
+  /// on an early empty `tracks` emission.
+  static bool canLockAutoSubtitleSelection({
+    required SeriesAudioSubtitlePref? seriesPref,
+    required bool isExternalMovie,
+    required Tracks tracks,
+    required ResolvedVodTrackSelection selection,
+  }) {
+    final realSubs = realSubtitleTracks(tracks.subtitle);
+    final wantsSubtitlesEnabled =
+        (seriesPref != null &&
+            !seriesPref.subtitleDisabled &&
+            seriesPref.preset != VodAudioSubtitlePreset.spanishSpainNoSubs &&
+            (seriesPref.preset != null ||
+                (seriesPref.subtitleLang != null &&
+                    seriesPref.subtitleLang!.trim().isNotEmpty) ||
+                (seriesPref.subtitleLabel != null &&
+                    seriesPref.subtitleLabel!.trim().isNotEmpty))) ||
+        isExternalMovie;
+
+    if (wantsSubtitlesEnabled) {
+      return realSubs.isNotEmpty && !selection.missingSubtitle;
+    }
+    return realSubs.isNotEmpty || selection.subtitle.id == 'no';
+  }
+
   static AudioTrack? _matchManualAudio(
     List<AudioTrack> candidates, {
     String? lang,

@@ -133,10 +133,16 @@ class VodItem {
       xtreamSeriesId != null &&
       xtreamSeriesId!.isNotEmpty;
 
+  EpisodeIdentity get resolvedEpisodeIdentity =>
+      VodSeriesProgressHelper.resolveEpisodeIdentity(this);
+
+  int get effectiveSeasonNumber => resolvedEpisodeIdentity.season;
+
+  int get effectiveEpisodeNumber => resolvedEpisodeIdentity.episode;
+
   String get episodeCode {
-    final s = seasonNumber ?? 1;
-    final e = episodeNumber ?? 1;
-    return 'T${s.toString().padLeft(2, '0')} · E${e.toString().padLeft(2, '0')}';
+    final id = resolvedEpisodeIdentity;
+    return 'T${id.season.toString().padLeft(2, '0')} · E${id.episode.toString().padLeft(2, '0')}';
   }
 
   String get remainingTimeLabel {
@@ -651,16 +657,115 @@ class VodHomeData {
   }
 }
 
+class EpisodeIdentity {
+  final int season;
+  final int episode;
+  final bool fromTitle;
+
+  const EpisodeIdentity({
+    required this.season,
+    required this.episode,
+    this.fromTitle = false,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is EpisodeIdentity &&
+          season == other.season &&
+          episode == other.episode;
+
+  @override
+  int get hashCode => Object.hash(season, episode);
+
+  @override
+  String toString() =>
+      'S${season.toString().padLeft(2, '0')}E${episode.toString().padLeft(2, '0')}';
+}
+
 /// Pure helpers for episode ordering, "Continue Watching" series progression,
 /// and primary episode resolution in series detail views.
 class VodSeriesProgressHelper {
+  static final RegExp _titleSeRegex = RegExp(
+    r'(?:^|[^a-zA-Z0-9])[ST]\s*0*(\d{1,2})\s*[-._·:\s]*E\s*0*(\d{1,3})(?:$|[^a-zA-Z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _titleWordRegex = RegExp(
+    r'\b(?:temporada|season|temp\.?)\s*0*(\d{1,2})\s*[-:,·\s]*(?:episodio|episode|cap[ií]tulo|cap\.?|ep\.?)\s*0*(\d{1,3})\b',
+    caseSensitive: false,
+  );
+  static final RegExp _titleXRegex = RegExp(
+    r'(?:^|[^a-zA-Z0-9])0*(\d{1,2})[xX]0*(\d{1,3})(?:$|[^a-zA-Z0-9])',
+  );
+  static final RegExp _titleSingleEpRegex = RegExp(
+    r'\b(?:episodio|episode|cap[ií]tulo|cap\.?|ep\.?)\s*0*(\d{1,3})\b',
+    caseSensitive: false,
+  );
+
+  /// Extracts an explicit `(season, episode)` marker from an episode title when
+  /// present (e.g. `S05E03`, `T5 E3`, `T05 · E03`, `5x03`, `Temporada 5 Episodio 3`).
+  /// Returns `season == null` when only an episode marker (e.g. `Cap. 03`) exists.
+  static ({int? season, int episode})? parseSeasonEpisodeFromTitle(
+    String rawTitle,
+  ) {
+    final title = rawTitle.trim();
+    if (title.isEmpty) return null;
+
+    for (final re in [_titleSeRegex, _titleWordRegex, _titleXRegex]) {
+      final m = re.firstMatch(title);
+      if (m != null) {
+        final s = int.tryParse(m.group(1) ?? '');
+        final e = int.tryParse(m.group(2) ?? '');
+        if (s != null && e != null && s >= 1 && s <= 60 && e >= 1 && e <= 999) {
+          return (season: s, episode: e);
+        }
+      }
+    }
+
+    final single = _titleSingleEpRegex.firstMatch(title);
+    if (single != null) {
+      final e = int.tryParse(single.group(1) ?? '');
+      if (e != null && e >= 1 && e <= 999) {
+        return (season: null, episode: e);
+      }
+    }
+    return null;
+  }
+
+  /// Resolves the canonical `(season, episode)` for an episode, preferring
+  /// explicit markers in the episode title when provider metadata is misaligned.
+  static EpisodeIdentity resolveEpisodeIdentity(VodItem item) {
+    final parsed = parseSeasonEpisodeFromTitle(item.title) ??
+        (item.cleanTitle != item.title
+            ? parseSeasonEpisodeFromTitle(item.cleanTitle)
+            : null);
+    if (parsed != null) {
+      return EpisodeIdentity(
+        season: parsed.season ?? (item.seasonNumber ?? 1),
+        episode: parsed.episode,
+        fromTitle: true,
+      );
+    }
+    return EpisodeIdentity(
+      season: item.seasonNumber ?? 1,
+      episode: item.episodeNumber ?? 1,
+      fromTitle: false,
+    );
+  }
+
   static List<VodItem> sortEpisodes(List<VodItem> episodes) {
     final copy = [...episodes];
     copy.sort((a, b) {
-      final sCmp = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+      final aId = resolveEpisodeIdentity(a);
+      final bId = resolveEpisodeIdentity(b);
+      final sCmp = aId.season.compareTo(bId.season);
       if (sCmp != 0) return sCmp;
-      final eCmp = (a.episodeNumber ?? 1).compareTo(b.episodeNumber ?? 1);
+      final eCmp = aId.episode.compareTo(bId.episode);
       if (eCmp != 0) return eCmp;
+      final rawSCmp = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+      if (rawSCmp != 0) return rawSCmp;
+      final rawECmp = (a.episodeNumber ?? 1).compareTo(b.episodeNumber ?? 1);
+      if (rawECmp != 0) return rawECmp;
       return (a.id ?? 0).compareTo(b.id ?? 0);
     });
     return copy;
@@ -669,19 +774,27 @@ class VodSeriesProgressHelper {
   static VodItem? findNextEpisode(VodItem current, List<VodItem> episodes) {
     if (episodes.isEmpty) return null;
     final ordered = sortEpisodes(episodes);
+    final curId = resolveEpisodeIdentity(current);
     var idx = -1;
     if (current.id != null) {
       idx = ordered.indexWhere((e) => e.id == current.id);
     }
+    if (idx < 0 && current.streamUrl.isNotEmpty) {
+      idx = ordered.indexWhere((e) => e.streamUrl == current.streamUrl);
+    }
     if (idx < 0) {
-      idx = ordered.indexWhere(
-        (e) =>
-            (e.seasonNumber ?? 1) == (current.seasonNumber ?? 1) &&
-            (e.episodeNumber ?? 1) == (current.episodeNumber ?? 1),
-      );
+      idx = ordered.indexWhere((e) => resolveEpisodeIdentity(e) == curId);
     }
     if (idx < 0 || idx + 1 >= ordered.length) return null;
-    return ordered[idx + 1];
+    for (var i = idx + 1; i < ordered.length; i++) {
+      final cand = ordered[i];
+      final candId = resolveEpisodeIdentity(cand);
+      if (curId.fromTitle && candId.fromTitle && candId == curId) {
+        continue;
+      }
+      return cand;
+    }
+    return null;
   }
 
   /// Resolves the single item to show in "Continuar viendo" for a series:
@@ -706,9 +819,9 @@ class VodSeriesProgressHelper {
     active.sort((a, b) {
       final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
       if (tsCmp != 0) return tsCmp;
-      final sCmp = (b.seasonNumber ?? 1).compareTo(a.seasonNumber ?? 1);
+      final sCmp = b.effectiveSeasonNumber.compareTo(a.effectiveSeasonNumber);
       if (sCmp != 0) return sCmp;
-      return (b.episodeNumber ?? 1).compareTo(a.episodeNumber ?? 1);
+      return b.effectiveEpisodeNumber.compareTo(a.effectiveEpisodeNumber);
     });
 
     final latest = active.first;
@@ -763,9 +876,9 @@ class VodSeriesProgressHelper {
       ..sort((a, b) {
         final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
         if (tsCmp != 0) return tsCmp;
-        final sCmp = (b.seasonNumber ?? 1).compareTo(a.seasonNumber ?? 1);
+        final sCmp = b.effectiveSeasonNumber.compareTo(a.effectiveSeasonNumber);
         if (sCmp != 0) return sCmp;
-        return (b.episodeNumber ?? 1).compareTo(a.episodeNumber ?? 1);
+        return b.effectiveEpisodeNumber.compareTo(a.effectiveEpisodeNumber);
       });
 
     if (watched.isNotEmpty) {
