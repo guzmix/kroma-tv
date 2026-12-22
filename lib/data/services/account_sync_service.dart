@@ -468,6 +468,10 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
   final SupabaseAccountClient _client;
   final AppDatabase? _dbOverride;
   final Future<void> Function(bool autoSelectFirstGroup)? reloadLibrary;
+  final Future<void> Function({
+    required bool autoSelectFirstGroup,
+    required bool silent,
+  })? reloadLibraryWithOptions;
   Timer? _pushDebounce;
   bool _syncInFlight = false;
 
@@ -475,6 +479,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     SupabaseAccountClient? client,
     AppDatabase? db,
     this.reloadLibrary,
+    this.reloadLibraryWithOptions,
   })  : _client = client ?? SupabaseAccountClient(),
         _dbOverride = db;
 
@@ -485,15 +490,25 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
   Future<void> _reloadLibraryAfterRemoteApply({
     required bool autoSelectFirstGroup,
+    bool silent = false,
   }) async {
+    final withOptions = reloadLibraryWithOptions;
+    if (withOptions != null) {
+      await withOptions(
+        autoSelectFirstGroup: autoSelectFirstGroup,
+        silent: silent,
+      );
+      return;
+    }
     final override = reloadLibrary;
     if (override != null) {
       await override(autoSelectFirstGroup);
       return;
     }
-    await ref
-        .read(kromaControllerProvider.notifier)
-        .reloadLibrary(autoSelectFirstGroup: autoSelectFirstGroup);
+    await ref.read(kromaControllerProvider.notifier).reloadLibrary(
+          autoSelectFirstGroup: autoSelectFirstGroup,
+          silent: silent,
+        );
   }
 
   @override
@@ -537,17 +552,22 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
   Future<void> _silentStartupSync() async {
     try {
+      final hadLocalPlaylistsBefore = (await _db.getPlaylists()).isNotEmpty;
       final result = await syncNow(allowSeedEmptyCloud: false);
       if (result.importedPlaylists > 0 || result.appliedRemote) {
+        final requiresFullReset =
+            !hadLocalPlaylistsBefore || result.replacedLocalFromCloud;
         await _reloadLibraryAfterRemoteApply(
-          autoSelectFirstGroup:
-              result.importedPlaylists > 0 || result.replacedLocalFromCloud,
+          autoSelectFirstGroup: requiresFullReset,
+          silent: !requiresFullReset,
         );
       }
     } catch (_) {
       // Silent on startup (e.g. offline); user can manually sync in Account dialog.
     }
   }
+
+  Future<void> runSilentStartupSyncForTesting() => _silentStartupSync();
 
   Future<void> saveServerConfig({
     required String url,
@@ -978,7 +998,10 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
     if (appliedRemote) {
       try {
-        await _reloadLibraryAfterRemoteApply(autoSelectFirstGroup: false);
+        await _reloadLibraryAfterRemoteApply(
+          autoSelectFirstGroup: false,
+          silent: true,
+        );
       } catch (_) {
         // UI refresh is best-effort during background sync.
       }
