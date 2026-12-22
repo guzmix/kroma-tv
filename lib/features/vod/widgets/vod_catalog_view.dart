@@ -282,16 +282,61 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final slice = ref.watch(
+      kromaControllerProvider.select((s) {
+        if (widget.isSeries) {
+          return (
+            totalInDb: s.seriesTotalCount,
+            isHydrating: s.isHydratingVod,
+            isLoadingSection: s.isLoadingSeries,
+            explorerOpen: s.seriesExplorerOpen,
+            homeData: s.seriesHomeData,
+            visibleMovies: const <VodItem>[],
+            visibleSeries: s.visibleSeries,
+            platformFilter: s.seriesPlatformFilter,
+            genreFilter: s.seriesGenreFilter,
+            decadeFilter: s.seriesDecadeFilter,
+            personFilter: s.seriesPersonFilter,
+            onlyFavorites: s.seriesOnlyFavorites,
+            searchQuery: s.seriesSearchQuery,
+            sortMode: s.seriesSortMode,
+          );
+        }
+        return (
+          totalInDb: s.moviesTotalCount,
+          isHydrating: s.isHydratingVod,
+          isLoadingSection: s.isLoadingMovies,
+          explorerOpen: s.movieExplorerOpen,
+          homeData: s.movieHomeData,
+          visibleMovies: s.visibleMovies,
+          visibleSeries: const <SeriesSummary>[],
+          platformFilter: s.moviePlatformFilter,
+          genreFilter: s.movieGenreFilter,
+          decadeFilter: s.movieDecadeFilter,
+          personFilter: s.moviePersonFilter,
+          onlyFavorites: s.movieOnlyFavorites,
+          searchQuery: s.movieSearchQuery,
+          sortMode: s.movieSortMode,
+        );
+      }),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    final totalInDb =
-        widget.isSeries ? state.seriesTotalCount : state.moviesTotalCount;
-
-    if (totalInDb == 0) {
+    if (slice.isLoadingSection && slice.totalInDb == 0) {
       return Container(
         color: AppColors.canvas,
-        child: state.isHydratingVod
+        alignment: Alignment.center,
+        child: const CircularProgressIndicator(
+          strokeWidth: 2.2,
+          color: AppColors.signalAmber,
+        ),
+      );
+    }
+
+    if (slice.totalInDb == 0) {
+      return Container(
+        color: AppColors.canvas,
+        child: slice.isHydrating
             ? const _HydratingVodState()
             : _EmptyVodState(
                 isSeries: widget.isSeries,
@@ -300,12 +345,10 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       );
     }
 
-    final explorerOpen =
-        widget.isSeries ? state.seriesExplorerOpen : state.movieExplorerOpen;
-
+    final state = ref.read(kromaControllerProvider);
     return Container(
       color: AppColors.canvas,
-      child: explorerOpen
+      child: slice.explorerOpen
           ? _buildUnifiedExplorer(state, ctrl)
           : _buildCinematicHome(state, ctrl),
     );

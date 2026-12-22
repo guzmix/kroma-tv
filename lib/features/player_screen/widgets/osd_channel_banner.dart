@@ -42,24 +42,39 @@ class OsdChannelBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(kromaControllerProvider);
+    final osd = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          hasActivePlayback: s.hasActivePlayback,
+          playingVod: s.playingVod,
+          playingChannel: s.playingChannel,
+          playingChannelVariants: s.playingChannelVariants,
+          liveProgram: s.playingChannel != null
+              ? AppDatabase.lookupLiveProgram(
+                  s.playingChannel!,
+                  s.nowPlayingEpg,
+                )
+              : null,
+          availableTracks: s.availableTracks,
+          isPlaying: s.isPlaying,
+          isMuted: s.isMuted,
+          volume: s.volume,
+          recentChannels: s.recentChannels,
+          nextEpisode: s.nextEpisode,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    if (!state.hasActivePlayback) return const SizedBox.shrink();
+    if (!osd.hasActivePlayback) return const SizedBox.shrink();
 
-    final isVod = state.playingVod != null;
-    final vod = state.playingVod;
-    final channel = state.playingChannel;
-    final liveProg = channel != null
-        ? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg)
-        : null;
+    final isVod = osd.playingVod != null;
+    final vod = osd.playingVod;
+    final channel = osd.playingChannel;
+    final liveProg = osd.liveProgram;
     final now = DateTime.now();
-    final metrics = state.streamMetrics;
 
-    final posSec = state.playbackPosition.inSeconds.toDouble();
-    final durSec = state.playbackDuration.inSeconds.toDouble();
-
-    final audioTracks = state.availableTracks.audio
+    final audioTracks = osd.availableTracks.audio
         .where((t) => t.id != 'auto' && t.id != 'no')
         .toList();
 
@@ -89,54 +104,7 @@ class OsdChannelBanner extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (isVod && durSec > 0)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Row(
-                      children: [
-                        Text(
-                          _fmtDuration(state.playbackPosition),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                            color: AppColors.ink,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: ExcludeFocus(
-                            child: SliderTheme(
-                              data: SliderTheme.of(context).copyWith(
-                                trackHeight: 3.5,
-                                thumbShape: const RoundSliderThumbShape(
-                                  enabledThumbRadius: 6,
-                                ),
-                              ),
-                              child: Slider(
-                                value: posSec.clamp(0.0, durSec),
-                                min: 0.0,
-                                max: durSec,
-                                activeColor: AppColors.signalAmber,
-                                inactiveColor: AppColors.hairlineStrong,
-                                onChanged: (v) =>
-                                    ctrl.seekTo(Duration(seconds: v.round())),
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Text(
-                          _fmtDuration(state.playbackDuration),
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontFeatures: [FontFeature.tabularFigures()],
-                            color: AppColors.inkSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                if (isVod) _OsdVodSeekBar(onSeek: ctrl.seekTo),
                 Focus(
                   focusNode: osdBarFocusNode,
                   canRequestFocus: false,
@@ -265,30 +233,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                                 const SizedBox(width: 12),
                                                 RatingBadge(rating: vod.rating),
                                               ],
-                                              if (metrics
-                                                  .resolutionBadge
-                                                  .isNotEmpty) ...[
-                                                const SizedBox(width: 12),
-                                                Text(
-                                                  [
-                                                    metrics.resolutionBadge,
-                                                    if (metrics
-                                                        .fpsBadge.isNotEmpty)
-                                                      metrics.fpsBadge,
-                                                    if (metrics.isHdr) 'HDR',
-                                                  ].join('  '),
-                                                  style: const TextStyle(
-                                                    fontSize: 11.5,
-                                                    fontWeight: FontWeight.w600,
-                                                    fontFeatures: [
-                                                      FontFeature
-                                                          .tabularFigures(),
-                                                    ],
-                                                    color:
-                                                        AppColors.signalAmber,
-                                                  ),
-                                                ),
-                                              ],
+                                              const _OsdResolutionBadge(),
                                             ],
                                           ),
                                           const SizedBox(height: 4),
@@ -385,13 +330,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                                 color: AppColors.inkMuted,
                                               ),
                                             ),
-                                          if (metrics.diagnosticsLine.isNotEmpty) ...[
-                                            const SizedBox(height: 3),
-                                            StreamQualityDiagnostics(
-                                              metrics: metrics,
-                                              compact: true,
-                                            ),
-                                          ],
+                                          const _OsdDiagnosticsLine(),
                                         ],
                                       ),
                                     ),
@@ -417,11 +356,11 @@ class OsdChannelBanner extends ConsumerWidget {
                               ),
                               IconButton(
                                 focusNode: playButtonFocusNode,
-                                tooltip: state.isPlaying
+                                tooltip: osd.isPlaying
                                     ? 'Pausar (Espacio)'
                                     : 'Reanudar (Espacio)',
                                 icon: Icon(
-                                  state.isPlaying
+                                  osd.isPlaying
                                       ? Icons.pause_rounded
                                       : Icons.play_arrow_rounded,
                                   size: 28,
@@ -437,7 +376,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                   const Duration(seconds: 10),
                                 ),
                               ),
-                              if (state.nextEpisode != null)
+                              if (osd.nextEpisode != null)
                                 TextButton.icon(
                                   onPressed: ctrl.playNextEpisode,
                                   style: TextButton.styleFrom(
@@ -448,7 +387,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                     size: 18,
                                   ),
                                   label: Text(
-                                    'Siguiente (${state.nextEpisode!.episodeCode})',
+                                    'Siguiente (${osd.nextEpisode!.episodeCode})',
                                     style: const TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w600,
@@ -465,11 +404,11 @@ class OsdChannelBanner extends ConsumerWidget {
                               ),
                               IconButton(
                                 focusNode: playButtonFocusNode,
-                                tooltip: state.isPlaying
+                                tooltip: osd.isPlaying
                                     ? 'Pausar (Espacio)'
                                     : 'Reanudar (Espacio)',
                                 icon: Icon(
-                                  state.isPlaying
+                                  osd.isPlaying
                                       ? Icons.pause_rounded
                                       : Icons.play_arrow_rounded,
                                   size: 26,
@@ -483,7 +422,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                 color: AppColors.inkSecondary,
                                 onPressed: () => ctrl.zapRelative(1),
                               ),
-                              if (state.recentChannels.isNotEmpty)
+                              if (osd.recentChannels.isNotEmpty)
                                 _OsdPopupFocusRing(
                                   borderRadius: 8,
                                   child: PopupMenuButton<Channel>(
@@ -497,14 +436,18 @@ class OsdChannelBanner extends ConsumerWidget {
                                       ch,
                                       keepGuideOpen: false,
                                     ),
-                                    itemBuilder: (_) => state.recentChannels
+                                    itemBuilder: (_) {
+                                      final latestNowEpg = ref
+                                          .read(kromaControllerProvider)
+                                          .nowPlayingEpg;
+                                      return osd.recentChannels
                                         .take(10)
                                         .map((ch) {
                                       final isCur =
-                                          state.playingChannel?.id == ch.id;
+                                          osd.playingChannel?.id == ch.id;
                                       final prog = AppDatabase.lookupLiveProgram(
                                         ch,
-                                        state.nowPlayingEpg,
+                                        latestNowEpg,
                                       );
                                       return PopupMenuItem<Channel>(
                                         value: ch,
@@ -581,7 +524,8 @@ class OsdChannelBanner extends ConsumerWidget {
                                           ],
                                         ),
                                       );
-                                    }).toList(),
+                                    }).toList();
+                                    },
                                     child: const Padding(
                                       padding: EdgeInsets.symmetric(
                                         horizontal: 10,
@@ -618,7 +562,7 @@ class OsdChannelBanner extends ConsumerWidget {
                               if (channel != null)
                                 _buildChannelVariantsButton(
                                   currentChannel: channel,
-                                  variants: state.playingChannelVariants,
+                                  variants: osd.playingChannelVariants,
                                   onSelect: (ch) => ctrl.playChannel(
                                     ch,
                                     keepGuideOpen: false,
@@ -703,11 +647,11 @@ class OsdChannelBanner extends ConsumerWidget {
                             if (PlatformCapabilities.isDesktop) ...[
                               const SizedBox(width: 4),
                               IconButton(
-                                tooltip: state.isMuted
+                                tooltip: osd.isMuted
                                     ? 'Activar sonido (M)'
                                     : 'Silenciar (M)',
                                 icon: Icon(
-                                  state.isMuted
+                                  osd.isMuted
                                       ? Icons.volume_off_rounded
                                       : Icons.volume_up_rounded,
                                   size: 20,
@@ -730,13 +674,13 @@ class OsdChannelBanner extends ConsumerWidget {
                                       ),
                                     ),
                                     child: Slider(
-                                      value: state.isMuted ? 0 : state.volume,
+                                      value: osd.isMuted ? 0 : osd.volume,
                                       min: 0,
                                       max: 100,
                                       activeColor: AppColors.ink,
                                       inactiveColor: AppColors.hairlineStrong,
                                       onChanged: (v) => ctrl.adjustVolume(
-                                        v - (state.isMuted ? 0 : state.volume),
+                                        v - (osd.isMuted ? 0 : osd.volume),
                                       ),
                                     ),
                                   ),
@@ -969,13 +913,6 @@ class OsdChannelBanner extends ConsumerWidget {
       color: AppColors.inkMuted,
     );
   }
-
-  String _fmtDuration(Duration d) {
-    final h = d.inHours;
-    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return h > 0 ? '$h:$m:$s' : '$m:$s';
-  }
 }
 
 class _OsdPopupFocusRing extends StatefulWidget {
@@ -1116,6 +1053,133 @@ class _OsdTopBackBarState extends State<OsdTopBackBar> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _OsdVodSeekBar extends ConsumerWidget {
+  final ValueChanged<Duration> onSeek;
+
+  const _OsdVodSeekBar({required this.onSeek});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final timing = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          position: s.playbackPosition,
+          duration: s.playbackDuration,
+        ),
+      ),
+    );
+    final durSec = timing.duration.inSeconds.toDouble();
+    if (durSec <= 0) return const SizedBox.shrink();
+    final posSec = timing.position.inSeconds.toDouble();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Text(
+            _fmtOsdDuration(timing.position),
+            style: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: [FontFeature.tabularFigures()],
+              color: AppColors.ink,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: ExcludeFocus(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3.5,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6,
+                  ),
+                ),
+                child: Slider(
+                  value: posSec.clamp(0.0, durSec),
+                  min: 0.0,
+                  max: durSec,
+                  activeColor: AppColors.signalAmber,
+                  inactiveColor: AppColors.hairlineStrong,
+                  onChanged: (v) => onSeek(Duration(seconds: v.round())),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            _fmtOsdDuration(timing.duration),
+            style: const TextStyle(
+              fontSize: 12,
+              fontFeatures: [FontFeature.tabularFigures()],
+              color: AppColors.inkSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _fmtOsdDuration(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+}
+
+class _OsdResolutionBadge extends ConsumerWidget {
+  const _OsdResolutionBadge();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final badge = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          res: s.streamMetrics.resolutionBadge,
+          fps: s.streamMetrics.fpsBadge,
+          isHdr: s.streamMetrics.isHdr,
+        ),
+      ),
+    );
+    if (badge.res.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(left: 12),
+      child: Text(
+        [
+          badge.res,
+          if (badge.fps.isNotEmpty) badge.fps,
+          if (badge.isHdr) 'HDR',
+        ].join('  '),
+        style: const TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          fontFeatures: [FontFeature.tabularFigures()],
+          color: AppColors.signalAmber,
+        ),
+      ),
+    );
+  }
+}
+
+class _OsdDiagnosticsLine extends ConsumerWidget {
+  const _OsdDiagnosticsLine();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final metrics = ref.watch(
+      kromaControllerProvider.select((s) => s.streamMetrics),
+    );
+    if (metrics.diagnosticsLine.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 3),
+      child: StreamQualityDiagnostics(
+        metrics: metrics,
+        compact: true,
       ),
     );
   }

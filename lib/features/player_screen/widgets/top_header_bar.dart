@@ -74,20 +74,42 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final header = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          isSidebarCollapsed: s.isSidebarCollapsed,
+          activeSection: s.activeSection,
+          playlists: s.playlists,
+          activePlaylistId: s.activePlaylistId,
+          activePlaylist: s.activePlaylist,
+          isHydratingVod: s.isHydratingVod,
+          isSyncingEpg: s.isSyncingEpg,
+          showHiddenGroups: s.showHiddenGroups,
+          qualityPreset: s.activeQualityProfile.preset,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final vpnSnap = ref.watch(warpVpnProvider);
     final vpnCtrl = ref.read(warpVpnProvider.notifier);
-    final accountSnap = ref.watch(accountSyncProvider);
+    final accountSnap = ref.watch(
+      accountSyncProvider.select(
+        (s) => (
+          isSignedIn: s.isSignedIn,
+          isSyncing: s.isSyncing,
+          email: s.session?.email,
+        ),
+      ),
+    );
 
     final timeStr =
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
-    final activePl = state.activePlaylist;
+    final activePl = header.activePlaylist;
     final activePlaylistLabel = activePl?.name ??
-        (state.playlists.length > 1
+        (header.playlists.length > 1
             ? 'Todas las listas'
-            : (state.playlists.isNotEmpty
-                ? state.playlists.first.name
+            : (header.playlists.isNotEmpty
+                ? header.playlists.first.name
                 : 'Sin lista'));
 
     return Focus(
@@ -108,8 +130,8 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
           child: Row(
             children: [
               // Sidebar toggle when collapsed in Live TV
-              if (state.isSidebarCollapsed &&
-                  state.activeSection == AppSection.live) ...[
+              if (header.isSidebarCollapsed &&
+                  header.activeSection == AppSection.live) ...[
                 IconButton(
                   tooltip: 'Mostrar categorías',
                   icon: const Icon(Icons.menu_rounded, size: 19),
@@ -158,21 +180,21 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   _HeaderSectionTab(
                     focusNode: widget.liveTabFocusNode,
                     label: 'TV en directo',
-                    active: state.activeSection == AppSection.live,
+                    active: header.activeSection == AppSection.live,
                     onTap: () => ctrl.setActiveSection(AppSection.live),
                   ),
                   const SizedBox(width: 4),
                   _HeaderSectionTab(
                     focusNode: widget.moviesTabFocusNode,
                     label: 'Películas',
-                    active: state.activeSection == AppSection.movies,
+                    active: header.activeSection == AppSection.movies,
                     onTap: () => ctrl.setActiveSection(AppSection.movies),
                   ),
                   const SizedBox(width: 4),
                   _HeaderSectionTab(
                     focusNode: widget.seriesTabFocusNode,
                     label: 'Series',
-                    active: state.activeSection == AppSection.series,
+                    active: header.activeSection == AppSection.series,
                     onTap: () => ctrl.setActiveSection(AppSection.series),
                   ),
                 ],
@@ -233,17 +255,17 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     }
                   },
                   itemBuilder: (_) => [
-                    if (state.playlists.length > 1)
+                    if (header.playlists.length > 1)
                       PopupMenuItem<int>(
                         value: -1,
                         child: Row(
                           children: [
                             Icon(
-                              state.activePlaylistId == null
+                              header.activePlaylistId == null
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activePlaylistId == null
+                              color: header.activePlaylistId == null
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
                             ),
@@ -252,17 +274,17 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                           ],
                         ),
                       ),
-                    ...state.playlists.map(
+                    ...header.playlists.map(
                       (pl) => PopupMenuItem<int>(
                         value: pl.id ?? 0,
                         child: Row(
                           children: [
                             Icon(
-                              state.activePlaylistId == pl.id
+                              header.activePlaylistId == pl.id
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activePlaylistId == pl.id
+                              color: header.activePlaylistId == pl.id
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
                             ),
@@ -302,7 +324,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (state.isHydratingVod) ...[
+                        if (header.isHydratingVod) ...[
                           const SizedBox(
                             width: 12,
                             height: 12,
@@ -316,7 +338,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 138),
                           child: Text(
-                            state.isHydratingVod
+                            header.isHydratingVod
                                 ? 'Actualizando catálogo...'
                                 : activePlaylistLabel,
                             maxLines: 1,
@@ -324,7 +346,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w500,
-                              color: state.isHydratingVod
+                              color: header.isHydratingVod
                                   ? AppColors.signalAmber
                                   : AppColors.inkSecondary,
                             ),
@@ -354,7 +376,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
               IconButton(
                 tooltip: 'Actualizar guía EPG',
-                icon: state.isSyncingEpg
+                icon: header.isSyncingEpg
                     ? const SizedBox(
                         width: 15,
                         height: 15,
@@ -366,7 +388,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     : const Icon(Icons.sync_rounded, size: 19),
                 color: AppColors.inkSecondary,
                 visualDensity: VisualDensity.compact,
-                onPressed: state.isSyncingEpg ? null : ctrl.refreshAllEpg,
+                onPressed: header.isSyncingEpg ? null : ctrl.refreshAllEpg,
               ),
 
               if (PlatformCapabilities.isDesktop) ...[
@@ -398,7 +420,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
               if (widget.onOpenAccount != null)
                 IconButton(
                   tooltip: accountSnap.isSignedIn
-                      ? 'Cuenta: ${accountSnap.session!.email}'
+                      ? 'Cuenta: ${accountSnap.email ?? ""}'
                       : 'Cuenta y sincronización',
                   icon: accountSnap.isSyncing
                       ? const SizedBox(
@@ -546,7 +568,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     PopupMenuItem(
                       value: 'hidden',
                       child: Text(
-                        state.showHiddenGroups
+                        header.showHiddenGroups
                             ? 'Ocultar categorías escondidas'
                             : 'Mostrar categorías ocultas',
                       ),
@@ -558,12 +580,11 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
-                                      VideoQualityPreset.auto
+                              header.qualityPreset == VideoQualityPreset.auto
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.auto
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
@@ -578,12 +599,11 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
-                                      VideoQualityPreset.lite
+                              header.qualityPreset == VideoQualityPreset.lite
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.lite
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
@@ -598,12 +618,12 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
+                              header.qualityPreset ==
                                       VideoQualityPreset.original
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.original
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
@@ -619,12 +639,12 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
+                              header.qualityPreset ==
                                       VideoQualityPreset.tvEnhance
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.tvEnhance
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
@@ -639,12 +659,11 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
-                                      VideoQualityPreset.auto
+                              header.qualityPreset == VideoQualityPreset.auto
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.auto
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,
@@ -659,12 +678,12 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         child: Row(
                           children: [
                             Icon(
-                              state.activeQualityProfile.preset ==
+                              header.qualityPreset ==
                                       VideoQualityPreset.original
                                   ? Icons.check_rounded
                                   : Icons.circle_outlined,
                               size: 15,
-                              color: state.activeQualityProfile.preset ==
+                              color: header.qualityPreset ==
                                       VideoQualityPreset.original
                                   ? AppColors.signalAmber
                                   : AppColors.inkMuted,

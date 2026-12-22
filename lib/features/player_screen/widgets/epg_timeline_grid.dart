@@ -104,8 +104,11 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     }
   }
 
-  String _activeGroupTitle(KromaAppState state) {
-    switch (state.selectedGroupKey) {
+  String _activeGroupTitle(
+    String selectedGroupKey,
+    List<ChannelGroupSummary> groups,
+  ) {
+    switch (selectedGroupKey) {
       case AppConstants.groupFavorites:
         return 'Favoritos';
       case AppConstants.groupRecents:
@@ -113,8 +116,8 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
       case AppConstants.groupAll:
         return 'Todos los canales';
       default:
-        return state.groups
-                .where((g) => g.key == state.selectedGroupKey)
+        return groups
+                .where((g) => g.key == selectedGroupKey)
                 .firstOrNull
                 ?.title ??
             'Canales';
@@ -123,19 +126,34 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final grid = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          visibleChannels: s.visibleChannels,
+          groups: s.groups,
+          selectedGroupKey: s.selectedGroupKey,
+          focusZone: s.focusZone,
+          timelineStartLocal: s.timelineStartLocal,
+          timelineVisibleHours: s.timelineVisibleHours,
+          epgWindowMap: s.epgWindowMap,
+          playingChannelId: s.playingChannel?.id,
+          highlightedChannelId: s.highlightedChannel?.id,
+          selectedProgramId: s.selectedProgram?.id,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
     final filteredChannels = _inlineQuery.isEmpty
-        ? state.visibleChannels
-        : state.visibleChannels
+        ? grid.visibleChannels
+        : grid.visibleChannels
             .where(
               (c) => c.name.toLowerCase().contains(_inlineQuery.toLowerCase()),
             )
             .toList();
 
-    final channelsZoneFocused = state.focusZone == GuideFocusZone.channels;
-    final epgZoneFocused = state.focusZone == GuideFocusZone.epg;
+    final channelsZoneFocused = grid.focusZone == GuideFocusZone.channels;
+    final epgZoneFocused = grid.focusZone == GuideFocusZone.epg;
 
     ref.listen<int>(
       kromaControllerProvider.select((s) => s.keyboardScrollNonce),
@@ -155,8 +173,8 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
       },
     );
 
-    final windowStartLocal = state.timelineStartLocal;
-    final visibleHours = state.timelineVisibleHours;
+    final windowStartLocal = grid.timelineStartLocal;
+    final visibleHours = grid.timelineVisibleHours;
     final windowEndLocal = windowStartLocal.add(Duration(hours: visibleHours));
     final windowStartMs = windowStartLocal.toUtc().millisecondsSinceEpoch;
     final windowEndMs = windowEndLocal.toUtc().millisecondsSinceEpoch;
@@ -191,7 +209,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                 child: Row(
                   children: [
                     Text(
-                      _activeGroupTitle(state),
+                      _activeGroupTitle(grid.selectedGroupKey, grid.groups),
                       style: const TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -530,13 +548,12 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                         final programs =
                                             AppDatabase.lookupChannelPrograms(
                                           ch,
-                                          state.epgWindowMap,
+                                          grid.epgWindowMap,
                                         );
                                         final isPlaying =
-                                            state.playingChannel?.id == ch.id;
+                                            grid.playingChannelId == ch.id;
                                         final isHighlighted =
-                                            state.highlightedChannel?.id ==
-                                                ch.id;
+                                            grid.highlightedChannelId == ch.id;
 
                                         return _SynchronizedGuideRow(
                                           channel: ch,
@@ -554,7 +571,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
                                                   isHighlighted,
                                           hasEpgZoneFocus: epgZoneFocused,
                                           selectedProgramId:
-                                              state.selectedProgram?.id,
+                                              grid.selectedProgramId,
                                           onHoverChannel: () =>
                                               ctrl.inspectChannelAndProgram(
                                             ch,
