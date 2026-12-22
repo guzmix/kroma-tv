@@ -322,7 +322,14 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    if (slice.isLoadingSection && slice.totalInDb == 0) {
+    final activeContentEmpty = slice.explorerOpen
+        ? (widget.isSeries
+            ? slice.visibleSeries.isEmpty
+            : slice.visibleMovies.isEmpty)
+        : slice.homeData.isEmpty;
+
+    if (slice.isLoadingSection &&
+        (slice.totalInDb == 0 || activeContentEmpty)) {
       return Container(
         color: AppColors.canvas,
         alignment: Alignment.center,

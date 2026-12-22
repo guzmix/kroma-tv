@@ -22,6 +22,7 @@ import 'package:kroma_tv/features/player_screen/widgets/epg_timeline_grid.dart';
 import 'package:kroma_tv/features/player_screen/widgets/groups_sidebar.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _FakePlatformPlayer extends PlatformPlayer {
@@ -81,6 +82,9 @@ class _TrackingRepository extends IptvRepository {
   int getVodHomeSeriesCalls = 0;
   int queryUnifiedMoviesCalls = 0;
   int queryUnifiedSeriesCalls = 0;
+  Future<void> Function(MediaContentType type, int callIndex)? onVodHomeGate;
+  Future<void> Function(int callIndex)? onUnifiedMoviesGate;
+  Future<void> Function(int callIndex)? onUnifiedSeriesGate;
 
   _TrackingRepository(AppDatabase db) : super(db: db);
 
@@ -118,11 +122,13 @@ class _TrackingRepository extends IptvRepository {
   Future<VodHomeData> getVodHomeData(
     MediaContentType type, {
     int? playlistId,
-  }) {
-    if (type == MediaContentType.movie) {
-      getVodHomeMoviesCalls++;
-    } else {
-      getVodHomeSeriesCalls++;
+  }) async {
+    final callIdx = type == MediaContentType.movie
+        ? ++getVodHomeMoviesCalls
+        : ++getVodHomeSeriesCalls;
+    final gate = onVodHomeGate;
+    if (gate != null) {
+      await gate(type, callIdx);
     }
     return super.getVodHomeData(type, playlistId: playlistId);
   }
@@ -138,8 +144,12 @@ class _TrackingRepository extends IptvRepository {
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
     int limit = 250,
-  }) {
-    queryUnifiedMoviesCalls++;
+  }) async {
+    final callIdx = ++queryUnifiedMoviesCalls;
+    final gate = onUnifiedMoviesGate;
+    if (gate != null) {
+      await gate(callIdx);
+    }
     return super.queryUnifiedMovies(
       playlistId: playlistId,
       platform: platform,
@@ -164,8 +174,12 @@ class _TrackingRepository extends IptvRepository {
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
     int limit = 250,
-  }) {
-    queryUnifiedSeriesCalls++;
+  }) async {
+    final callIdx = ++queryUnifiedSeriesCalls;
+    final gate = onUnifiedSeriesGate;
+    if (gate != null) {
+      await gate(callIdx);
+    }
     return super.queryUnifiedSeries(
       playlistId: playlistId,
       platform: platform,
@@ -1034,6 +1048,442 @@ void main() {
         // Neither the heavy EPG grid nor the full OsdChannelBanner root rebuilds.
         expect(rebuiltTypes, isNot(contains(EpgTimelineGrid)));
         expect(rebuiltTypes, isNot(contains(OsdChannelBanner)));
+      },
+    );
+  });
+
+  group('QA regression checks: VOD race conditions & loading spinners', () {
+    test(
+      'Mobile Movies/Series tabs reload unified explorer list when silent sync or playlist switch interrupts in-flight load',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final pl1Id = await _seedSampleLibrary(db);
+
+        final pl2Id = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Lista Secundaria',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/playlist2.m3u',
+          ),
+        );
+        await db.replacePlaylistVodItems(pl2Id, [
+          VodItem(
+            playlistId: pl2Id,
+            contentType: MediaContentType.series,
+            title: 'Dark S01E01',
+            cleanTitle: 'Dark',
+            normalizedTitle: 'dark',
+            groupName: 'Sci-Fi',
+            platform: 'Netflix',
+            canonicalGenre: 'Ciencia Ficción',
+            streamUrl: 'https://iptv.example.com/series/dark_s1e1.mp4',
+            seriesName: 'Dark',
+            seasonNumber: 1,
+            episodeNumber: 1,
+            year: 2017,
+            rating: 8.8,
+            rankScore: 9.0,
+          ),
+        ]);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: true,
+                deferredDelay: const Duration(milliseconds: 25),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: pl1Id,
+          forceExplicitPlaylistId: true,
+        );
+        await _waitUntil(
+          () => container
+              .read(kromaControllerProvider)
+              .movieHomeData
+              .topMovies
+              .isNotEmpty,
+        );
+
+        // User enters Mobile Movies tab while queryUnifiedMovies is still in flight.
+        final firstMoviesExplorerGate = Completer<void>();
+        final firstMoviesExplorerStarted = Completer<void>();
+        repo.onUnifiedMoviesGate = (callIdx) async {
+          if (callIdx == 1) {
+            firstMoviesExplorerStarted.complete();
+            await firstMoviesExplorerGate.future;
+          }
+        };
+
+        ctrl.setMobileVodTabActive(movies: true, series: false);
+        final inFlightMovies = ctrl.ensureMoviesLoaded(
+          includeExplorerList: true,
+        );
+        await firstMoviesExplorerStarted.future;
+        expect(
+          container.read(kromaControllerProvider).isLoadingMovies,
+          isTrue,
+        );
+
+        // Silent startup sync arrives and bumps _reloadToken, aborting call 1.
+        await ctrl.reloadLibrary(silent: true, autoSelectFirstGroup: false);
+        // Spinner stays up while visibleMovies is still empty and new load runs.
+        expect(
+          container.read(kromaControllerProvider).isLoadingMovies,
+          isTrue,
+        );
+
+        // Complete the stale call 1 after reloadLibrary already invalidated it.
+        firstMoviesExplorerGate.complete();
+        await inFlightMovies;
+
+        // Post-reload VOD task must reload with includeExplorerList: true.
+        await _waitUntil(() {
+          final s = container.read(kromaControllerProvider);
+          return s.visibleMovies.isNotEmpty && !s.isLoadingMovies;
+        });
+
+        final afterSync = container.read(kromaControllerProvider);
+        expect(afterSync.moviesTotalCount, greaterThan(0));
+        expect(afterSync.visibleMovies.map((m) => m.cleanTitle), ['Interstellar']);
+        expect(afterSync.isLoadingMovies, isFalse);
+
+        // Now switch to Mobile Series tab and change playlist: visibleSeries must
+        // repopulate for the new playlist instead of getting stuck empty.
+        repo.onUnifiedMoviesGate = null;
+        ctrl.setMobileVodTabActive(movies: false, series: true);
+        await ctrl.ensureSeriesLoaded(includeExplorerList: true);
+        expect(
+          container.read(kromaControllerProvider).visibleSeries.first.seriesName,
+          'Breaking Bad',
+        );
+
+        await ctrl.reloadLibrary(
+          autoSelectFirstGroup: true,
+          preferredPlaylistId: pl2Id,
+          forceExplicitPlaylistId: true,
+        );
+        await _waitUntil(() {
+          final s = container.read(kromaControllerProvider);
+          return s.visibleSeries.isNotEmpty && !s.isLoadingSeries;
+        });
+        final afterPlSwitch = container.read(kromaControllerProvider);
+        expect(afterPlSwitch.activePlaylistId, pl2Id);
+        expect(afterPlSwitch.seriesTotalCount, 1);
+        expect(afterPlSwitch.visibleSeries.map((s) => s.seriesName), ['Dark']);
+        expect(afterPlSwitch.isLoadingSeries, isFalse);
+      },
+    );
+
+    test(
+      'Stale ensureMoviesLoaded / ensureSeriesLoaded finally blocks do not clear spinner of a newer reload',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(milliseconds: 20),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+        await _waitUntil(
+          () => container.read(kromaControllerProvider).moviesTotalCount > 0,
+        );
+
+        // --- Movies race ---
+        final staleMovieGate = Completer<void>();
+        final freshMovieGate = Completer<void>();
+        final staleMovieStarted = Completer<void>();
+        final freshMovieStarted = Completer<void>();
+        repo.onVodHomeGate = (type, callIdx) async {
+          if (type != MediaContentType.movie) return;
+          if (callIdx == 1) {
+            staleMovieStarted.complete();
+            await staleMovieGate.future;
+          } else if (callIdx == 2) {
+            freshMovieStarted.complete();
+            await freshMovieGate.future;
+          }
+        };
+
+        final staleMovieFuture = ctrl.setActiveSection(AppSection.movies);
+        await staleMovieStarted.future;
+        expect(
+          container.read(kromaControllerProvider).isLoadingMovies,
+          isTrue,
+        );
+
+        // Trigger a new reload while staleMovieFuture is still pending.
+        await ctrl.reloadLibrary(
+          autoSelectFirstGroup: true,
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+        await freshMovieStarted.future;
+        expect(
+          container.read(kromaControllerProvider).isLoadingMovies,
+          isTrue,
+        );
+
+        // Finish the stale call first: its finally MUST NOT turn off isLoadingMovies.
+        staleMovieGate.complete();
+        await staleMovieFuture;
+        expect(
+          container.read(kromaControllerProvider).isLoadingMovies,
+          isTrue,
+        );
+
+        // Finish the active call: spinner turns off and data populates.
+        freshMovieGate.complete();
+        await _waitUntil(
+          () => !container.read(kromaControllerProvider).isLoadingMovies,
+        );
+        expect(
+          container.read(kromaControllerProvider).movieHomeData.topMovies,
+          isNotEmpty,
+        );
+
+        // --- Series race ---
+        final staleSeriesGate = Completer<void>();
+        final freshSeriesGate = Completer<void>();
+        final staleSeriesStarted = Completer<void>();
+        final freshSeriesStarted = Completer<void>();
+        repo.onVodHomeGate = (type, callIdx) async {
+          if (type != MediaContentType.series) return;
+          if (callIdx == 1) {
+            staleSeriesStarted.complete();
+            await staleSeriesGate.future;
+          } else if (callIdx == 2) {
+            freshSeriesStarted.complete();
+            await freshSeriesGate.future;
+          }
+        };
+
+        final staleSeriesFuture = ctrl.setActiveSection(AppSection.series);
+        await staleSeriesStarted.future;
+        expect(
+          container.read(kromaControllerProvider).isLoadingSeries,
+          isTrue,
+        );
+
+        await ctrl.reloadLibrary(
+          autoSelectFirstGroup: true,
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+        await freshSeriesStarted.future;
+        expect(
+          container.read(kromaControllerProvider).isLoadingSeries,
+          isTrue,
+        );
+
+        staleSeriesGate.complete();
+        await staleSeriesFuture;
+        expect(
+          container.read(kromaControllerProvider).isLoadingSeries,
+          isTrue,
+        );
+
+        freshSeriesGate.complete();
+        await _waitUntil(
+          () => !container.read(kromaControllerProvider).isLoadingSeries,
+        );
+        expect(
+          container.read(kromaControllerProvider).seriesHomeData.topSeries,
+          isNotEmpty,
+        );
+      },
+    );
+
+    test(
+      'Concurrent ensureMoviesLoaded / ensureSeriesLoaded deduplicates getVodHomeData after awaiting in-flight load',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(seconds: 5),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+
+        final movieHomeGate = Completer<void>();
+        final movieHomeStarted = Completer<void>();
+        final seriesHomeGate = Completer<void>();
+        final seriesHomeStarted = Completer<void>();
+        repo.onVodHomeGate = (type, callIdx) async {
+          if (type == MediaContentType.movie && callIdx == 1) {
+            movieHomeStarted.complete();
+            await movieHomeGate.future;
+          } else if (type == MediaContentType.series && callIdx == 1) {
+            seriesHomeStarted.complete();
+            await seriesHomeGate.future;
+          }
+        };
+
+        final movieHomeOnly = ctrl.ensureMoviesLoaded(includeExplorerList: false);
+        await movieHomeStarted.future;
+        final movieWithExplorer =
+            ctrl.ensureMoviesLoaded(includeExplorerList: true);
+        movieHomeGate.complete();
+        await Future.wait([movieHomeOnly, movieWithExplorer]);
+
+        expect(repo.getVodHomeMoviesCalls, 1);
+        expect(repo.queryUnifiedMoviesCalls, 1);
+        expect(
+          container.read(kromaControllerProvider).visibleMovies,
+          isNotEmpty,
+        );
+
+        final seriesHomeOnly = ctrl.ensureSeriesLoaded(includeExplorerList: false);
+        await seriesHomeStarted.future;
+        final seriesWithExplorer =
+            ctrl.ensureSeriesLoaded(includeExplorerList: true);
+        seriesHomeGate.complete();
+        await Future.wait([seriesHomeOnly, seriesWithExplorer]);
+
+        expect(repo.getVodHomeSeriesCalls, 1);
+        expect(repo.queryUnifiedSeriesCalls, 1);
+        expect(
+          container.read(kromaControllerProvider).visibleSeries,
+          isNotEmpty,
+        );
+      },
+    );
+
+    testWidgets(
+      'VodCatalogView renders loading spinner when section is loading with non-zero DB counts but empty home/explorer data',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final ctrl = _MutableStateController(
+          KromaAppState(
+            isLoadingData: false,
+            moviesTotalCount: 25,
+            isLoadingMovies: true,
+            movieHomeData: const VodHomeData(),
+            movieExplorerOpen: false,
+            seriesTotalCount: 12,
+            isLoadingSeries: true,
+            seriesHomeData: const VodHomeData(),
+            seriesExplorerOpen: true,
+            visibleSeries: const [],
+          ),
+        );
+
+        // 1) TV/Desktop Movies Cinematic Home loading after Live TV already populated moviesTotalCount > 0.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: VodCatalogView(
+                  isSeries: false,
+                  onOpenPlaylists: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+        // Once homeData loads and isLoadingMovies turns false, spinner disappears.
+        ctrl.setTestState(
+          ctrl.state.copyWith(
+            isLoadingMovies: false,
+            movieHomeData: const VodHomeData(
+              topMovies: [
+                VodItem(
+                  id: 1,
+                  playlistId: 1,
+                  contentType: MediaContentType.movie,
+                  title: 'Interstellar',
+                  cleanTitle: 'Interstellar',
+                  normalizedTitle: 'interstellar',
+                  groupName: 'Sci-Fi',
+                  streamUrl: 'https://iptv.example.com/m1.mp4',
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsNothing);
+
+        // 2) TV/Desktop Series Explorer loading with seriesTotalCount > 0 and empty visibleSeries.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: VodCatalogView(
+                  isSeries: true,
+                  onOpenPlaylists: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(CircularProgressIndicator), findsOneWidget);
       },
     );
   });

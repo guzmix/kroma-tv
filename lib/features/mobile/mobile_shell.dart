@@ -44,6 +44,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       unawaited(ctrl.stopLivePlayback(showFeedback: false));
     }
 
+    ctrl.setMobileVodTabActive(
+      movies: tab == MobileNavTab.movies,
+      series: tab == MobileNavTab.series,
+    );
     if (tab == MobileNavTab.movies) {
       unawaited(ctrl.ensureMoviesLoaded(includeExplorerList: true));
     } else if (tab == MobileNavTab.series) {
@@ -55,6 +59,7 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
 
   Future<void> _openLiveChannel(Channel channel) async {
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    ctrl.setMobileVodTabActive(movies: false, series: false);
     setState(() => _activeTab = MobileNavTab.liveTv);
     _liveTvController.showPlayingChannel();
     await ctrl.playChannel(channel, keepGuideOpen: true);

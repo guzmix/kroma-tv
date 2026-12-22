@@ -512,6 +512,20 @@ class VodHomeData {
     this.seriesGenreRows = const {},
   });
 
+  bool get isEmpty =>
+      heroMovies.isEmpty &&
+      heroSeries.isEmpty &&
+      continueWatching.isEmpty &&
+      topMovies.isEmpty &&
+      topSeries.isEmpty &&
+      platformCounts.isEmpty &&
+      genreCards.isEmpty &&
+      decadeCounts.isEmpty &&
+      directorCards.isEmpty &&
+      actorCards.isEmpty &&
+      movieGenreRows.isEmpty &&
+      seriesGenreRows.isEmpty;
+
   VodHomeData withPeople({
     List<PersonShelfCard>? directorCards,
     List<PersonShelfCard>? actorCards,

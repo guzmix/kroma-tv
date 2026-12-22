@@ -520,12 +520,30 @@ class KromaController extends Notifier<KromaAppState> {
   bool _moviesExplorerLoaded = false;
   bool _seriesHomeLoaded = false;
   bool _seriesExplorerLoaded = false;
+  bool _mobileMoviesTabActive = false;
+  bool _mobileSeriesTabActive = false;
+  bool _moviesExplorerRequested = false;
+  bool _seriesExplorerRequested = false;
+  int _moviesLoadSeq = 0;
+  int _seriesLoadSeq = 0;
   Future<void>? _moviesLoadInFlight;
   Future<void>? _seriesLoadInFlight;
   int? _vodDataPlaylistId;
 
   bool get _isMobileUi =>
       debugUseMobileUiOverride ?? PlatformCapabilities.useMobileUi;
+
+  /// Tracks which VOD explorer tab is active in the mobile shell so background
+  /// syncs and playlist switches reload the visible explorer grid too.
+  void setMobileVodTabActive({
+    required bool movies,
+    required bool series,
+  }) {
+    _mobileMoviesTabActive = movies;
+    _mobileSeriesTabActive = series;
+    if (movies) _moviesExplorerRequested = true;
+    if (series) _seriesExplorerRequested = true;
+  }
 
   int _reconnectAttempts = 0;
   int _swFallbackTriedEpoch = -1;
@@ -1116,16 +1134,40 @@ class KromaController extends Notifier<KromaAppState> {
     final playlistChanged = resolvedPlId != _vodDataPlaylistId;
     final shouldClearVodNow =
         playlists.isEmpty || (playlistChanged && !silent) || autoSelectFirstGroup;
+    final includeMoviesExplorer = playlists.isNotEmpty &&
+        (_isMobileUi
+            ? (_mobileMoviesTabActive ||
+                _moviesExplorerLoaded ||
+                _moviesExplorerRequested)
+            : (!autoSelectFirstGroup &&
+                (state.movieExplorerOpen || _moviesExplorerLoaded)));
+    final includeSeriesExplorer = playlists.isNotEmpty &&
+        (_isMobileUi
+            ? (_mobileSeriesTabActive ||
+                _seriesExplorerLoaded ||
+                _seriesExplorerRequested)
+            : (!autoSelectFirstGroup &&
+                (state.seriesExplorerOpen || _seriesExplorerLoaded)));
     final willLoadMoviesImmediately = playlists.isNotEmpty &&
         (_isMobileUi || state.activeSection == AppSection.movies);
     final willLoadSeriesImmediately = playlists.isNotEmpty &&
         (_isMobileUi || state.activeSection == AppSection.series);
     final showMoviesSpinner = willLoadMoviesImmediately &&
-        !silent &&
-        (shouldClearVodNow || state.movieHomeData.topMovies.isEmpty);
+        ((!silent &&
+                (shouldClearVodNow ||
+                    state.movieHomeData.isEmpty ||
+                    (includeMoviesExplorer && state.visibleMovies.isEmpty))) ||
+            (silent &&
+                includeMoviesExplorer &&
+                state.visibleMovies.isEmpty));
     final showSeriesSpinner = willLoadSeriesImmediately &&
-        !silent &&
-        (shouldClearVodNow || state.seriesHomeData.topSeries.isEmpty);
+        ((!silent &&
+                (shouldClearVodNow ||
+                    state.seriesHomeData.isEmpty ||
+                    (includeSeriesExplorer && state.visibleSeries.isEmpty))) ||
+            (silent &&
+                includeSeriesExplorer &&
+                state.visibleSeries.isEmpty));
 
     _epgWindowLoaded = false;
     _vodCountsLoaded = false;
@@ -1133,6 +1175,10 @@ class KromaController extends Notifier<KromaAppState> {
     _moviesExplorerLoaded = false;
     _seriesHomeLoaded = false;
     _seriesExplorerLoaded = false;
+    if (playlists.isEmpty) {
+      if (!_mobileMoviesTabActive) _moviesExplorerRequested = false;
+      if (!_mobileSeriesTabActive) _seriesExplorerRequested = false;
+    }
     _moviesLoadInFlight = null;
     _seriesLoadInFlight = null;
     _vodDataPlaylistId = resolvedPlId;
@@ -1196,6 +1242,8 @@ class KromaController extends Notifier<KromaAppState> {
           reloadToken,
           resolvedPlId,
           silent: silent,
+          includeMoviesExplorer: includeMoviesExplorer,
+          includeSeriesExplorer: includeSeriesExplorer,
         ),
       );
     });
@@ -1237,15 +1285,30 @@ class KromaController extends Notifier<KromaAppState> {
     int expectedToken,
     int? playlistId, {
     required bool silent,
+    bool includeMoviesExplorer = false,
+    bool includeSeriesExplorer = false,
   }) async {
     if (_isDisposed || expectedToken != _reloadToken) return;
 
     // Mobile Home tab displays daily top movies/series & Continue Watching, so
     // hydrate VOD home data in the background right after the first frame.
+    // When the user is on Movies/Series or already opened an explorer tab,
+    // also reload the unified explorer list so visibleMovies/visibleSeries
+    // never stay stuck empty after a sync or playlist switch.
     if (_isMobileUi) {
       await Future.wait([
-        ensureMoviesLoaded(includeExplorerList: false, silent: silent),
-        ensureSeriesLoaded(includeExplorerList: false, silent: silent),
+        ensureMoviesLoaded(
+          includeExplorerList: includeMoviesExplorer ||
+              _mobileMoviesTabActive ||
+              _moviesExplorerRequested,
+          silent: silent,
+        ),
+        ensureSeriesLoaded(
+          includeExplorerList: includeSeriesExplorer ||
+              _mobileSeriesTabActive ||
+              _seriesExplorerRequested,
+          silent: silent,
+        ),
       ]);
       return;
     }
@@ -1254,14 +1317,14 @@ class KromaController extends Notifier<KromaAppState> {
     // keep heavy VOD queries lazy until the user switches to Movies/Series.
     if (state.activeSection == AppSection.movies) {
       await ensureMoviesLoaded(
-        includeExplorerList: state.movieExplorerOpen,
+        includeExplorerList: state.movieExplorerOpen || includeMoviesExplorer,
         silent: silent,
       );
       return;
     }
     if (state.activeSection == AppSection.series) {
       await ensureSeriesLoaded(
-        includeExplorerList: state.seriesExplorerOpen,
+        includeExplorerList: state.seriesExplorerOpen || includeSeriesExplorer,
         silent: silent,
       );
       return;
@@ -1294,13 +1357,16 @@ class KromaController extends Notifier<KromaAppState> {
     bool silent = false,
   }) async {
     if (_isDisposed) return;
-    final plId = state.activePlaylistId;
+    if (includeExplorerList) {
+      _moviesExplorerRequested = true;
+    }
+    var plId = state.activePlaylistId;
     final todayKey = VodTaxonomy.dailyDateKey(DateTime.now());
-    final needsHome = forceRefresh ||
+    var needsHome = forceRefresh ||
         !_moviesHomeLoaded ||
         _vodDataPlaylistId != plId ||
         _moviesHomeDayKey != todayKey;
-    final needsExplorer = includeExplorerList &&
+    var needsExplorer = includeExplorerList &&
         (forceRefresh ||
             !_moviesExplorerLoaded ||
             _vodDataPlaylistId != plId);
@@ -1309,13 +1375,21 @@ class KromaController extends Notifier<KromaAppState> {
     final existing = _moviesLoadInFlight;
     if (existing != null && !forceRefresh) {
       await existing;
-      if (_isDisposed || !includeExplorerList || _moviesExplorerLoaded) return;
+      if (_isDisposed) return;
+      plId = state.activePlaylistId;
+      needsHome = !_moviesHomeLoaded ||
+          _vodDataPlaylistId != plId ||
+          _moviesHomeDayKey != todayKey;
+      needsExplorer = includeExplorerList &&
+          (!_moviesExplorerLoaded || _vodDataPlaylistId != plId);
+      if (!needsHome && !needsExplorer) return;
     }
 
     final token = _reloadToken;
+    final reqSeq = ++_moviesLoadSeq;
     final showSpinner = !silent &&
         !state.isLoadingMovies &&
-        ((needsHome && state.movieHomeData.topMovies.isEmpty) ||
+        ((needsHome && state.movieHomeData.isEmpty) ||
             (needsExplorer && state.visibleMovies.isEmpty));
     if (showSpinner) {
       state = state.copyWith(isLoadingMovies: true);
@@ -1343,7 +1417,8 @@ class KromaController extends Notifier<KromaAppState> {
         final results = await Future.wait<dynamic>(futures);
         if (_isDisposed ||
             token != _reloadToken ||
-            state.activePlaylistId != plId) {
+            state.activePlaylistId != plId ||
+            reqSeq != _moviesLoadSeq) {
           return;
         }
         var i = 0;
@@ -1382,7 +1457,11 @@ class KromaController extends Notifier<KromaAppState> {
           }
         }
       } finally {
-        if (!_isDisposed && state.isLoadingMovies) {
+        if (!_isDisposed &&
+            token == _reloadToken &&
+            state.activePlaylistId == plId &&
+            reqSeq == _moviesLoadSeq &&
+            state.isLoadingMovies) {
           state = state.copyWith(isLoadingMovies: false);
         }
       }
@@ -1406,13 +1485,16 @@ class KromaController extends Notifier<KromaAppState> {
     bool silent = false,
   }) async {
     if (_isDisposed) return;
-    final plId = state.activePlaylistId;
+    if (includeExplorerList) {
+      _seriesExplorerRequested = true;
+    }
+    var plId = state.activePlaylistId;
     final todayKey = VodTaxonomy.dailyDateKey(DateTime.now());
-    final needsHome = forceRefresh ||
+    var needsHome = forceRefresh ||
         !_seriesHomeLoaded ||
         _vodDataPlaylistId != plId ||
         _seriesHomeDayKey != todayKey;
-    final needsExplorer = includeExplorerList &&
+    var needsExplorer = includeExplorerList &&
         (forceRefresh ||
             !_seriesExplorerLoaded ||
             _vodDataPlaylistId != plId);
@@ -1421,13 +1503,21 @@ class KromaController extends Notifier<KromaAppState> {
     final existing = _seriesLoadInFlight;
     if (existing != null && !forceRefresh) {
       await existing;
-      if (_isDisposed || !includeExplorerList || _seriesExplorerLoaded) return;
+      if (_isDisposed) return;
+      plId = state.activePlaylistId;
+      needsHome = !_seriesHomeLoaded ||
+          _vodDataPlaylistId != plId ||
+          _seriesHomeDayKey != todayKey;
+      needsExplorer = includeExplorerList &&
+          (!_seriesExplorerLoaded || _vodDataPlaylistId != plId);
+      if (!needsHome && !needsExplorer) return;
     }
 
     final token = _reloadToken;
+    final reqSeq = ++_seriesLoadSeq;
     final showSpinner = !silent &&
         !state.isLoadingSeries &&
-        ((needsHome && state.seriesHomeData.topSeries.isEmpty) ||
+        ((needsHome && state.seriesHomeData.isEmpty) ||
             (needsExplorer && state.visibleSeries.isEmpty));
     if (showSpinner) {
       state = state.copyWith(isLoadingSeries: true);
@@ -1455,7 +1545,8 @@ class KromaController extends Notifier<KromaAppState> {
         final results = await Future.wait<dynamic>(futures);
         if (_isDisposed ||
             token != _reloadToken ||
-            state.activePlaylistId != plId) {
+            state.activePlaylistId != plId ||
+            reqSeq != _seriesLoadSeq) {
           return;
         }
         var i = 0;
@@ -1487,7 +1578,11 @@ class KromaController extends Notifier<KromaAppState> {
           isLoadingSeries: false,
         );
       } finally {
-        if (!_isDisposed && state.isLoadingSeries) {
+        if (!_isDisposed &&
+            token == _reloadToken &&
+            state.activePlaylistId == plId &&
+            reqSeq == _seriesLoadSeq &&
+            state.isLoadingSeries) {
           state = state.copyWith(isLoadingSeries: false);
         }
       }
@@ -1534,8 +1629,16 @@ class KromaController extends Notifier<KromaAppState> {
         );
         if (_isMobileUi) {
           await Future.wait([
-            ensureMoviesLoaded(includeExplorerList: false, forceRefresh: true),
-            ensureSeriesLoaded(includeExplorerList: false, forceRefresh: true),
+            ensureMoviesLoaded(
+              includeExplorerList:
+                  _mobileMoviesTabActive || _moviesExplorerRequested,
+              forceRefresh: true,
+            ),
+            ensureSeriesLoaded(
+              includeExplorerList:
+                  _mobileSeriesTabActive || _seriesExplorerRequested,
+              forceRefresh: true,
+            ),
           ]);
         } else if (state.activeSection == AppSection.movies) {
           await ensureMoviesLoaded(
@@ -1723,6 +1826,7 @@ class KromaController extends Notifier<KromaAppState> {
       visibleMovies: movies,
     );
     _moviesExplorerLoaded = true;
+    _moviesExplorerRequested = true;
     if (!_moviesHomeLoaded) {
       unawaited(ensureMoviesLoaded(includeExplorerList: false, silent: true));
     }
@@ -1774,9 +1878,14 @@ class KromaController extends Notifier<KromaAppState> {
       movieSortMode: nextSort,
       visibleMovies: movies,
     );
+    _moviesExplorerLoaded = true;
+    _moviesExplorerRequested = true;
   }
 
   void closeMovieExplorer() {
+    if (!_mobileMoviesTabActive) {
+      _moviesExplorerRequested = false;
+    }
     state = state.copyWith(movieExplorerOpen: false);
   }
 
@@ -1820,6 +1929,7 @@ class KromaController extends Notifier<KromaAppState> {
       visibleSeries: series,
     );
     _seriesExplorerLoaded = true;
+    _seriesExplorerRequested = true;
     if (!_seriesHomeLoaded) {
       unawaited(ensureSeriesLoaded(includeExplorerList: false, silent: true));
     }
@@ -1871,9 +1981,14 @@ class KromaController extends Notifier<KromaAppState> {
       seriesSortMode: nextSort,
       visibleSeries: series,
     );
+    _seriesExplorerLoaded = true;
+    _seriesExplorerRequested = true;
   }
 
   void closeSeriesExplorer() {
+    if (!_mobileSeriesTabActive) {
+      _seriesExplorerRequested = false;
+    }
     state = state.copyWith(seriesExplorerOpen: false);
   }
 
