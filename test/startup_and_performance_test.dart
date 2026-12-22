@@ -1,0 +1,1040 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:kroma_tv/core/constants/app_constants.dart';
+import 'package:kroma_tv/data/db/app_database.dart';
+import 'package:kroma_tv/data/models/channel.dart';
+import 'package:kroma_tv/data/models/epg_program.dart';
+import 'package:kroma_tv/data/models/playlist_source.dart';
+import 'package:kroma_tv/data/models/stream_metrics.dart';
+import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/data/repositories/iptv_repository.dart';
+import 'package:kroma_tv/data/services/account_sync_service.dart';
+import 'package:kroma_tv/features/player_screen/widgets/epg_timeline_grid.dart';
+import 'package:kroma_tv/features/player_screen/widgets/groups_sidebar.dart';
+import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
+import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
+import 'package:kroma_tv/player/iptv_player_controller.dart';
+
+class _FakePlatformPlayer extends PlatformPlayer {
+  final List<Media> openedMedia = [];
+  bool stopped = false;
+
+  _FakePlatformPlayer()
+      : super(configuration: const PlayerConfiguration(title: 'Test'));
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    if (playable is Media) {
+      openedMedia.add(playable);
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+  }
+
+  @override
+  Future<void> pause() async {}
+
+  @override
+  Future<void> play() async {}
+
+  @override
+  Future<void> playOrPause() async {}
+
+  @override
+  Future<void> seek(Duration duration) async {}
+
+  @override
+  Future<void> setVolume(double volume) async {}
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {}
+
+  @override
+  Future<void> dispose() async {
+    await super.dispose();
+  }
+}
+
+/// Instrumented repository wrapping a real in-memory [AppDatabase] to verify
+/// which queries run on the critical startup path vs. deferred/lazy paths.
+class _TrackingRepository extends IptvRepository {
+  int getNowPlayingCalls = 0;
+  int getEpgWindowCalls = 0;
+  int getVodCountsCalls = 0;
+  int getVodGroupSummariesCalls = 0;
+  int getVodHomeMoviesCalls = 0;
+  int getVodHomeSeriesCalls = 0;
+  int queryUnifiedMoviesCalls = 0;
+  int queryUnifiedSeriesCalls = 0;
+
+  _TrackingRepository(AppDatabase db) : super(db: db);
+
+  @override
+  Future<Map<String, EpgProgram>> getNowPlayingMap() {
+    getNowPlayingCalls++;
+    return super.getNowPlayingMap();
+  }
+
+  @override
+  Future<Map<String, List<EpgProgram>>> getEpgWindowMap(
+    DateTime fromUtc,
+    DateTime toUtc,
+  ) {
+    getEpgWindowCalls++;
+    return super.getEpgWindowMap(fromUtc, toUtc);
+  }
+
+  @override
+  Future<(int, int)> getVodCounts({int? playlistId}) {
+    getVodCountsCalls++;
+    return super.getVodCounts(playlistId: playlistId);
+  }
+
+  @override
+  Future<List<ChannelGroupSummary>> getVodGroupSummaries(
+    MediaContentType type, {
+    int? playlistId,
+  }) {
+    getVodGroupSummariesCalls++;
+    return super.getVodGroupSummaries(type, playlistId: playlistId);
+  }
+
+  @override
+  Future<VodHomeData> getVodHomeData(
+    MediaContentType type, {
+    int? playlistId,
+  }) {
+    if (type == MediaContentType.movie) {
+      getVodHomeMoviesCalls++;
+    } else {
+      getVodHomeSeriesCalls++;
+    }
+    return super.getVodHomeData(type, playlistId: playlistId);
+  }
+
+  @override
+  Future<List<VodItem>> queryUnifiedMovies({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) {
+    queryUnifiedMoviesCalls++;
+    return super.queryUnifiedMovies(
+      playlistId: playlistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      person: person,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: sortMode,
+      limit: limit,
+    );
+  }
+
+  @override
+  Future<List<SeriesSummary>> queryUnifiedSeries({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) {
+    queryUnifiedSeriesCalls++;
+    return super.queryUnifiedSeries(
+      playlistId: playlistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      person: person,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: sortMode,
+      limit: limit,
+    );
+  }
+}
+
+class _TestBootController extends KromaController {
+  final Player fakePlayer;
+  final Future<void> Function()? waitPlatform;
+  final Future<void> Function(Player player)? configureBaseline;
+  final bool? useMobileUi;
+  final Duration deferredDelay;
+  final bool skipBoot;
+
+  _TestBootController({
+    required this.fakePlayer,
+    this.waitPlatform,
+    this.configureBaseline,
+    this.useMobileUi,
+    this.deferredDelay = const Duration(milliseconds: 25),
+    this.skipBoot = false,
+  });
+
+  @override
+  KromaAppState build() {
+    debugPlayerOverride = fakePlayer;
+    debugSkipBoot = skipBoot;
+    debugWaitVideoPlatformOverride = waitPlatform;
+    debugConfigureBaselineOverride = configureBaseline;
+    debugUseMobileUiOverride = useMobileUi;
+    debugDeferredLoadDelay = deferredDelay;
+    return super.build();
+  }
+}
+
+class _MutableStateController extends KromaController {
+  KromaAppState initialState;
+
+  _MutableStateController(this.initialState);
+
+  @override
+  KromaAppState build() {
+    debugPlayerOverride = Player(platformPlayer: _FakePlatformPlayer());
+    debugSkipBoot = true;
+    super.build();
+    return initialState;
+  }
+
+  void setTestState(KromaAppState next) {
+    state = next;
+  }
+}
+
+Future<int> _seedSampleLibrary(AppDatabase db) async {
+  final plId = await db.insertPlaylist(
+    const PlaylistSource(
+      name: 'Lista Principal',
+      type: PlaylistType.m3uUrl,
+      urlOrPath: 'https://iptv.example.com/playlist.m3u',
+    ),
+  );
+
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  await db.replacePlaylistChannels(plId, [
+    Channel(
+      playlistId: plId,
+      channelNumber: 1,
+      name: 'La 1 HD',
+      normalizedName: 'la 1',
+      streamUrl: 'https://iptv.example.com/live/1.ts',
+      groupName: 'Generalistas',
+      tvgId: 'la1.es',
+      isFavorite: true,
+      lastWatchedMs: nowMs - 1000,
+    ),
+    Channel(
+      playlistId: plId,
+      channelNumber: 2,
+      name: 'DAZN 1 FHD',
+      normalizedName: 'dazn 1',
+      streamUrl: 'https://iptv.example.com/live/2.ts',
+      groupName: 'Deportes',
+      tvgId: 'dazn1.es',
+    ),
+    Channel(
+      playlistId: plId,
+      channelNumber: 3,
+      name: 'Canal Oculto',
+      normalizedName: 'canal oculto',
+      streamUrl: 'https://iptv.example.com/live/3.ts',
+      groupName: 'Adultos',
+    ),
+  ]);
+
+  final nowUtc = DateTime.now().toUtc();
+  await db.replaceEpgData(
+    [
+      EpgProgram(
+        epgChannelId: 'la1.es',
+        normalizedChannelKey: 'la 1',
+        title: 'Telediario',
+        startUtcMs: nowUtc
+            .subtract(const Duration(minutes: 15))
+            .millisecondsSinceEpoch,
+        endUtcMs: nowUtc
+            .add(const Duration(minutes: 45))
+            .millisecondsSinceEpoch,
+      ),
+      EpgProgram(
+        epgChannelId: 'la1.es',
+        normalizedChannelKey: 'la 1',
+        title: 'Película de la noche',
+        startUtcMs:
+            nowUtc.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+        endUtcMs:
+            nowUtc.add(const Duration(hours: 4)).millisecondsSinceEpoch,
+      ),
+    ],
+    const {'la 1': 'la1.es'},
+  );
+
+  await db.replacePlaylistVodItems(plId, [
+    const VodItem(
+      playlistId: 0,
+      contentType: MediaContentType.movie,
+      title: 'Interstellar (2014)',
+      cleanTitle: 'Interstellar',
+      normalizedTitle: 'interstellar',
+      groupName: 'Ciencia Ficción',
+      platform: 'Netflix',
+      canonicalGenre: 'Ciencia Ficción',
+      streamUrl: 'https://iptv.example.com/movie/1.mp4',
+      posterUrl: 'https://img.example.com/interstellar.jpg',
+      year: 2014,
+      rating: 8.7,
+      rankScore: 9.1,
+    ).copyWith(playlistId: plId),
+    const VodItem(
+      playlistId: 0,
+      contentType: MediaContentType.series,
+      title: 'Breaking Bad S01E01',
+      cleanTitle: 'Breaking Bad',
+      normalizedTitle: 'breaking bad',
+      groupName: 'Drama',
+      platform: 'Netflix',
+      canonicalGenre: 'Drama',
+      streamUrl: 'https://iptv.example.com/series/bb_s1e1.mp4',
+      posterUrl: 'https://img.example.com/bb.jpg',
+      seriesName: 'Breaking Bad',
+      seasonNumber: 1,
+      episodeNumber: 1,
+      year: 2008,
+      rating: 9.5,
+      rankScore: 9.6,
+    ).copyWith(playlistId: plId),
+  ]);
+
+  return plId;
+}
+
+Future<void> _waitUntil(
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 3),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw TimeoutException('Condition not met within $timeout');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('Phase 1: Non-blocking startup & silent background sync', () {
+    test(
+      '_boot() completes initial library load without blocking on video platform or configurePlayerBaseline',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final platformGate = Completer<void>();
+        final baselineGate = Completer<void>();
+        var baselineStarted = false;
+        var baselineFinished = false;
+        final fakePlatform = _FakePlatformPlayer();
+
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: fakePlatform),
+                waitPlatform: () => platformGate.future,
+                configureBaseline: (_) async {
+                  baselineStarted = true;
+                  await baselineGate.future;
+                  baselineFinished = true;
+                },
+                useMobileUi: false,
+                deferredDelay: const Duration(milliseconds: 200),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        // Trigger provider build & microtask _boot().
+        container.read(kromaControllerProvider);
+
+        // Library must become usable while video engine platform/baseline are STILL pending.
+        await _waitUntil(
+          () => !container.read(kromaControllerProvider).isLoadingData,
+        );
+        final state = container.read(kromaControllerProvider);
+        expect(state.isLoadingData, isFalse);
+        expect(state.playlists, hasLength(1));
+        expect(state.visibleChannels, hasLength(3));
+        expect(state.nowPlayingEpg, isNotEmpty);
+        expect(state.recentChannels, hasLength(1));
+        expect(platformGate.isCompleted, isFalse);
+        expect(baselineStarted, isFalse);
+        expect(baselineFinished, isFalse);
+
+        // Starting playback while baseline is pending must wait cleanly for baseline
+        // before applying per-stream properties and opening the stream.
+        final setProps = <String>[];
+        container.read(kromaControllerProvider.notifier).debugPropertySetter =
+            (k, v) => setProps.add(k);
+
+        final playFuture = container
+            .read(kromaControllerProvider.notifier)
+            .playChannel(state.visibleChannels.first);
+
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(fakePlatform.openedMedia, isEmpty);
+
+        // Release platform and baseline gates.
+        platformGate.complete();
+        await _waitUntil(() => baselineStarted);
+        expect(fakePlatform.openedMedia, isEmpty);
+
+        baselineGate.complete();
+        await playFuture;
+        expect(baselineFinished, isTrue);
+        expect(setProps, contains('hwdec'));
+        expect(fakePlatform.openedMedia, hasLength(1));
+      },
+    );
+
+    test(
+      'reloadLibrary(silent: true) never sets isLoadingData=true and preserves current user navigation',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(milliseconds: 20),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary();
+        await ctrl.selectGroup('Deportes');
+        final deportesBefore = container.read(kromaControllerProvider);
+        expect(deportesBefore.selectedGroupKey, 'Deportes');
+        expect(deportesBefore.highlightedChannel?.name, 'DAZN 1 FHD');
+
+        // Record every isLoadingData transition during silent refresh.
+        final loadingHistory = <bool>[];
+        final sub = container.listen<bool>(
+          kromaControllerProvider.select((s) => s.isLoadingData),
+          (_, next) => loadingHistory.add(next),
+        );
+        addTearDown(sub.close);
+
+        await ctrl.reloadLibrary(silent: true, autoSelectFirstGroup: false);
+
+        expect(loadingHistory, isNot(contains(true)));
+        final after = container.read(kromaControllerProvider);
+        expect(after.isLoadingData, isFalse);
+        expect(after.selectedGroupKey, 'Deportes');
+        expect(after.highlightedChannel?.name, 'DAZN 1 FHD');
+      },
+    );
+
+    test(
+      'AccountSyncNotifier._silentStartupSync uses silent=true when local playlists exist and cloud merges without replacement, and silent=false when empty or replaced',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        await _seedSampleLibrary(db);
+
+        final nowIso = DateTime.now().toUtc().toIso8601String();
+        String remoteEpoch = 'ep_same';
+        final mock = MockClient((req) async {
+          if (req.url.path == '/auth/v1/user') {
+            return http.Response(jsonEncode({'id': 'uid-1'}), 200);
+          }
+          if (req.method == 'GET' &&
+              req.url.path == '/rest/v1/user_account_state') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'playlists': const [],
+                  'favorite_channels': const [],
+                  'hidden_groups': const ['CloudHidden'],
+                  'recent_channels': const [],
+                  'favorite_vods': const [],
+                  'vod_progress': const [],
+                  'sync_epoch': remoteEpoch,
+                  'updated_at': nowIso,
+                },
+              ]),
+              200,
+            );
+          }
+          if (req.method == 'POST' &&
+              req.url.path == '/rest/v1/user_account_state') {
+            return http.Response('', 201);
+          }
+          return http.Response('unexpected', 500);
+        });
+
+        final sessionJson = jsonEncode({
+          'user_id': 'uid-1',
+          'email': 'test@kromatv.app',
+          'access_token': 'tok-1',
+          'refresh_token': 'ref-1',
+          'expires_at_utc': DateTime.now()
+              .toUtc()
+              .add(const Duration(hours: 1))
+              .toIso8601String(),
+        });
+
+        SharedPreferences.setMockInitialValues({
+          'kroma_supabase_url_override': 'https://example.supabase.co',
+          'kroma_supabase_anon_key_override': 'anon-key',
+          'kroma_account_session_v1': sessionJson,
+          'kroma_account_sync_epoch_v1': 'ep_same',
+        });
+
+        final calls = <({bool autoSelectFirstGroup, bool silent})>[];
+        final container = ProviderContainer(
+          overrides: [
+            accountSyncProvider.overrideWith(
+              () => AccountSyncNotifier(
+                client: SupabaseAccountClient(httpClient: mock),
+                db: db,
+                reloadLibraryWithOptions: ({
+                  required bool autoSelectFirstGroup,
+                  required bool silent,
+                }) async {
+                  calls.add((
+                    autoSelectFirstGroup: autoSelectFirstGroup,
+                    silent: silent,
+                  ));
+                },
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final notifier = container.read(accountSyncProvider.notifier);
+        // Wait for _restore() + automatic _silentStartupSync() to settle.
+        await _waitUntil(() => calls.isNotEmpty);
+
+        // Case 1: Same epoch, local playlists existed -> silent refresh without resetting group.
+        expect(calls.last.silent, isTrue);
+        expect(calls.last.autoSelectFirstGroup, isFalse);
+
+        // Case 2: Remote epoch changed (full replacement from cloud) -> non-silent reset.
+        calls.clear();
+        remoteEpoch = 'ep_new_authoritative';
+        await notifier.runSilentStartupSyncForTesting();
+        expect(calls, hasLength(1));
+        expect(calls.single.silent, isFalse);
+        expect(calls.single.autoSelectFirstGroup, isTrue);
+
+        // Case 3: Local had NO playlists before -> non-silent reset.
+        final emptyDb = await AppDatabase.openInMemoryForTesting();
+        addTearDown(emptyDb.closeForTesting);
+        SharedPreferences.setMockInitialValues({
+          'kroma_supabase_url_override': 'https://example.supabase.co',
+          'kroma_supabase_anon_key_override': 'anon-key',
+          'kroma_account_session_v1': sessionJson,
+          'kroma_account_sync_epoch_v1': 'ep_new_authoritative',
+        });
+        final emptyCalls = <({bool autoSelectFirstGroup, bool silent})>[];
+        final emptyContainer = ProviderContainer(
+          overrides: [
+            accountSyncProvider.overrideWith(
+              () => AccountSyncNotifier(
+                client: SupabaseAccountClient(httpClient: mock),
+                db: emptyDb,
+                reloadLibraryWithOptions: ({
+                  required bool autoSelectFirstGroup,
+                  required bool silent,
+                }) async {
+                  emptyCalls.add((
+                    autoSelectFirstGroup: autoSelectFirstGroup,
+                    silent: silent,
+                  ));
+                },
+              ),
+            ),
+          ],
+        );
+        addTearDown(emptyContainer.dispose);
+        emptyContainer.read(accountSyncProvider);
+        await _waitUntil(() => emptyCalls.isNotEmpty);
+        expect(emptyCalls.last.silent, isFalse);
+        expect(emptyCalls.last.autoSelectFirstGroup, isTrue);
+      },
+    );
+  });
+
+  group('Phase 2: Lazy loading of EPG window & VOD catalog', () {
+    test(
+      'TV/Desktop reloadLibrary loads only Live TV critical path first, defers 30h EPG window, and loads Movies/Series on demand',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(milliseconds: 60),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary();
+
+        // Immediately after reloadLibrary returns: Live TV is interactive,
+        // heavy EPG window & VOD queries have NOT run yet.
+        final immediate = container.read(kromaControllerProvider);
+        expect(immediate.isLoadingData, isFalse);
+        expect(immediate.visibleChannels, hasLength(3));
+        expect(immediate.nowPlayingEpg, isNotEmpty);
+        expect(immediate.recentChannels, hasLength(1));
+        expect(immediate.epgWindowMap, isEmpty);
+        expect(repo.getNowPlayingCalls, 1);
+        expect(repo.getEpgWindowCalls, 0);
+        expect(repo.getVodGroupSummariesCalls, 0);
+        expect(repo.getVodHomeMoviesCalls, 0);
+        expect(repo.getVodHomeSeriesCalls, 0);
+        expect(repo.queryUnifiedMoviesCalls, 0);
+        expect(repo.queryUnifiedSeriesCalls, 0);
+
+        // After deferred post-frame task runs: 30h EPG window is populated,
+        // but Movies & Series heavy queries STILL stay lazy (0 calls on Live TV).
+        await _waitUntil(
+          () => container.read(kromaControllerProvider).epgWindowMap.isNotEmpty,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(repo.getEpgWindowCalls, 1);
+        expect(repo.getVodGroupSummariesCalls, 0);
+        expect(repo.getVodHomeMoviesCalls, 0);
+        expect(repo.getVodHomeSeriesCalls, 0);
+        expect(repo.queryUnifiedMoviesCalls, 0);
+        expect(repo.queryUnifiedSeriesCalls, 0);
+
+        // Switching to Movies loads Movies home on demand, without loading Series.
+        await ctrl.setActiveSection(AppSection.movies);
+        final moviesState = container.read(kromaControllerProvider);
+        expect(moviesState.movieHomeData.topMovies, isNotEmpty);
+        expect(repo.getVodHomeMoviesCalls, 1);
+        expect(repo.getVodHomeSeriesCalls, 0);
+        expect(repo.queryUnifiedSeriesCalls, 0);
+
+        // Switching to Series loads Series home on demand.
+        await ctrl.setActiveSection(AppSection.series);
+        final seriesState = container.read(kromaControllerProvider);
+        expect(seriesState.seriesHomeData.topSeries, isNotEmpty);
+        expect(repo.getVodHomeSeriesCalls, 1);
+
+        // Switching back to Movies on the same day reuses cached home without re-querying.
+        await ctrl.setActiveSection(AppSection.movies);
+        expect(repo.getVodHomeMoviesCalls, 1);
+      },
+    );
+
+    test(
+      'Mobile reloadLibrary still exits loading immediately and hydrates VOD Home data in background for MobileHomeTab',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: true,
+                deferredDelay: const Duration(milliseconds: 40),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary();
+
+        // First frame ready immediately without blocking on VOD queries.
+        final immediate = container.read(kromaControllerProvider);
+        expect(immediate.isLoadingData, isFalse);
+        expect(immediate.isLoadingMovies, isTrue);
+        expect(immediate.isLoadingSeries, isTrue);
+        expect(repo.getVodHomeMoviesCalls, 0);
+        expect(repo.getVodHomeSeriesCalls, 0);
+
+        // Background task hydrates Movies & Series home data automatically for MobileHomeTab.
+        await _waitUntil(() {
+          final s = container.read(kromaControllerProvider);
+          return s.movieHomeData.topMovies.isNotEmpty &&
+              s.seriesHomeData.topSeries.isNotEmpty &&
+              !s.isLoadingMovies &&
+              !s.isLoadingSeries;
+        });
+
+        expect(repo.getVodHomeMoviesCalls, 1);
+        expect(repo.getVodHomeSeriesCalls, 1);
+        // Explorer lists stay deferred until Movies/Series tabs request them.
+        expect(repo.queryUnifiedMoviesCalls, 0);
+        expect(repo.queryUnifiedSeriesCalls, 0);
+
+        await ctrl.ensureMoviesLoaded(includeExplorerList: true);
+        expect(
+          container.read(kromaControllerProvider).visibleMovies,
+          isNotEmpty,
+        );
+        expect(repo.queryUnifiedMoviesCalls, 1);
+      },
+    );
+  });
+
+  group('Phase 3: SQL single-scan summaries, safe indexes & UI ref.select isolation', () {
+    test(
+      'AppDatabase keeps version 8, installs safe composite indexes, and single-scan getGroupSummaries matches exact counts',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedSampleLibrary(db);
+        await db.toggleGroupHidden('Adultos');
+
+        final raw = await db.database;
+        final version = (await raw.rawQuery('PRAGMA user_version'))
+            .first['user_version'];
+        expect(version, 8);
+
+        final indexRows = await raw.rawQuery(
+          "SELECT name FROM sqlite_master WHERE type = 'index'",
+        );
+        final indexNames = indexRows.map((r) => r['name'] as String).toSet();
+        expect(
+          indexNames,
+          containsAll([
+            'idx_ch_pl_hidden_group',
+            'idx_ch_pl_norm',
+            'idx_epg_end_start',
+            'idx_vod_type_genre_rank',
+            'idx_vod_type_pl_genre_rank',
+            'idx_vod_type_pl_platform_rank',
+            'idx_vod_type_resume',
+          ]),
+        );
+
+        final summaries = await db.getGroupSummaries(
+          includeHidden: false,
+          playlistId: plId,
+        );
+        final byKey = {for (final g in summaries) g.key: g};
+        expect(byKey[AppConstants.groupFavorites]?.channelCount, 1);
+        expect(byKey[AppConstants.groupRecents]?.channelCount, 1);
+        expect(byKey[AppConstants.groupAll]?.channelCount, 3);
+        expect(byKey['Generalistas']?.channelCount, 1);
+        expect(byKey['Deportes']?.channelCount, 1);
+        expect(byKey.containsKey('Adultos'), isFalse);
+
+        final withHidden = await db.getGroupSummaries(
+          includeHidden: true,
+          playlistId: plId,
+        );
+        expect(
+          withHidden.any((g) => g.key == 'Adultos' && g.isHidden),
+          isTrue,
+        );
+
+        // Verify parallelized getVodHomeData populates movie & series shelves accurately.
+        final movieHome = await db.getVodHomeData(
+          MediaContentType.movie,
+          playlistId: plId,
+        );
+        expect(movieHome.topMovies, hasLength(1));
+        expect(movieHome.movieGenreRows.keys, contains('Ciencia Ficción'));
+        expect(movieHome.movieGenreRows.keys, isNot(contains('Animación')));
+
+        final seriesHome = await db.getVodHomeData(
+          MediaContentType.series,
+          playlistId: plId,
+        );
+        expect(seriesHome.topSeries, hasLength(1));
+        expect(seriesHome.seriesGenreRows.keys, contains('Drama'));
+      },
+    );
+
+    testWidgets(
+      'TopHeaderBar and GroupsSidebar do not rebuild on high-frequency playbackPosition, buffering, or streamMetrics ticks',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final ctrl = _MutableStateController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [
+              PlaylistSource(
+                id: 1,
+                name: 'Mi Lista',
+                type: PlaylistType.m3uUrl,
+                urlOrPath: 'https://iptv.example.com/a.m3u',
+              ),
+            ],
+            activePlaylistId: 1,
+            groups: const [
+              ChannelGroupSummary(
+                key: AppConstants.groupAll,
+                title: 'Todos los canales',
+                channelCount: 2,
+                isVirtual: true,
+              ),
+              ChannelGroupSummary(
+                key: 'Deportes',
+                title: 'Deportes',
+                channelCount: 2,
+              ),
+            ],
+          ),
+        );
+
+        final rebuiltTypes = <Type>[];
+        final prevHook = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (Element e, bool _) {
+          rebuiltTypes.add(e.widget.runtimeType);
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = prevHook);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 1280,
+                  height: 720,
+                  child: Column(
+                    children: [
+                      TopHeaderBar(
+                        onOpenPlaylists: () {},
+                        onOpenSearch: () {},
+                        onOpenShortcuts: () {},
+                        isOsFullscreen: false,
+                        onToggleOsFullscreen: () {},
+                      ),
+                      const Expanded(
+                        child: Row(
+                          children: [
+                            GroupsSidebar(),
+                            Expanded(child: SizedBox.shrink()),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        rebuiltTypes.clear();
+
+        // Emit rapid playback ticks (position, buffering, metrics, toast).
+        for (var sec = 1; sec <= 5; sec++) {
+          ctrl.setTestState(
+            ctrl.state.copyWith(
+              playbackPosition: Duration(seconds: sec),
+              isBuffering: sec.isOdd,
+              streamMetrics: StreamMetrics(
+                width: 1920,
+                height: 1080,
+                fps: 50,
+                videoBitrateKbps: 3000 + sec * 100,
+              ),
+              statusToast: 'Tick $sec',
+            ),
+          );
+          await tester.pump();
+        }
+
+        expect(rebuiltTypes, isNot(contains(TopHeaderBar)));
+        expect(rebuiltTypes, isNot(contains(GroupsSidebar)));
+
+        // Changing a relevant field (activeSection) must rebuild TopHeaderBar, not GroupsSidebar.
+        rebuiltTypes.clear();
+        ctrl.setTestState(
+          ctrl.state.copyWith(activeSection: AppSection.movies),
+        );
+        await tester.pump();
+        expect(rebuiltTypes, contains(TopHeaderBar));
+        expect(rebuiltTypes, isNot(contains(GroupsSidebar)));
+
+        // Changing selectedGroupKey must rebuild GroupsSidebar, not TopHeaderBar.
+        rebuiltTypes.clear();
+        ctrl.setTestState(
+          ctrl.state.copyWith(selectedGroupKey: 'Deportes'),
+        );
+        await tester.pump();
+        expect(rebuiltTypes, contains(GroupsSidebar));
+        expect(rebuiltTypes, isNot(contains(TopHeaderBar)));
+      },
+    );
+
+    testWidgets(
+      'EpgTimelineGrid and OsdChannelBanner stay isolated from playbackPosition & streamMetrics ticks',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        const sampleMovie = VodItem(
+          id: 10,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Interstellar',
+          cleanTitle: 'Interstellar',
+          normalizedTitle: 'interstellar',
+          groupName: 'Sci-Fi',
+          streamUrl: 'https://iptv.example.com/movie/10.mp4',
+          durationSec: 6000,
+        );
+        const sampleChannel = Channel(
+          id: 1,
+          playlistId: 1,
+          channelNumber: 1,
+          name: 'La 1 HD',
+          normalizedName: 'la 1',
+          streamUrl: 'https://iptv.example.com/live/1.ts',
+          groupName: 'Generalistas',
+        );
+
+        final ctrl = _MutableStateController(
+          KromaAppState(
+            isLoadingData: false,
+            visibleChannels: const [sampleChannel],
+            highlightedChannel: sampleChannel,
+            playingVod: sampleMovie,
+            playbackPosition: const Duration(seconds: 10),
+            playbackDuration: const Duration(seconds: 6000),
+            isPlaying: true,
+          ),
+        );
+
+        final rebuiltTypes = <Type>[];
+        final prevHook = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (Element e, bool _) {
+          rebuiltTypes.add(e.widget.runtimeType);
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = prevHook);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: Column(
+                  children: [
+                    const EpgTimelineGrid(),
+                    OsdChannelBanner(
+                      visible: true,
+                      isOsFullscreen: false,
+                      onToggleOsFullscreen: () {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        rebuiltTypes.clear();
+
+        // Emit 5 seconds of VOD playback position + live bitrate/metrics ticks.
+        for (var sec = 11; sec <= 15; sec++) {
+          ctrl.setTestState(
+            ctrl.state.copyWith(
+              playbackPosition: Duration(seconds: sec),
+              isBuffering: sec.isEven,
+              streamMetrics: StreamMetrics(
+                width: 1920,
+                height: 1080,
+                fps: 24,
+                videoBitrateKbps: 2500 + sec * 50,
+              ),
+            ),
+          );
+          await tester.pump();
+        }
+
+        // Neither the heavy EPG grid nor the full OsdChannelBanner root rebuilds.
+        expect(rebuiltTypes, isNot(contains(EpgTimelineGrid)));
+        expect(rebuiltTypes, isNot(contains(OsdChannelBanner)));
+      },
+    );
+  });
+}
