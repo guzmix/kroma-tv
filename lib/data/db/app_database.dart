@@ -1056,6 +1056,67 @@ class AppDatabase {
     return result;
   }
 
+  /// Lightweight read-only query loading sports-related EPG programs within
+  /// `[fromUtc, toUtc]`, keyed identically to [getEpgWindowMap] for O(1) lookup.
+  Future<Map<String, List<EpgProgram>>> getSportsEpgWindowMap(
+    DateTime fromUtc,
+    DateTime toUtc,
+  ) async {
+    final db = await database;
+    final fromMs = fromUtc.millisecondsSinceEpoch;
+    final toMs = toUtc.millisecondsSinceEpoch;
+
+    final rows = await db.query(
+      'epg_programs',
+      where:
+          'end_utc_ms > ? AND start_utc_ms < ? AND ('
+          "LOWER(COALESCE(category, '')) LIKE '%sport%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%deport%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%futbol%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%fútbol%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%baloncesto%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%motor%' OR "
+          "UPPER(title) LIKE '%DIRECTO%'"
+          ')',
+      whereArgs: [fromMs, toMs],
+      orderBy: 'start_utc_ms ASC',
+    );
+
+    final byId = <String, List<EpgProgram>>{};
+    final result = <String, List<EpgProgram>>{};
+
+    for (final r in rows) {
+      final prog = EpgProgram.fromMap(r);
+      byId.putIfAbsent(prog.epgChannelId, () => <EpgProgram>[]).add(prog);
+      if (prog.normalizedChannelKey.isNotEmpty) {
+        result
+            .putIfAbsent(
+              'norm:${prog.normalizedChannelKey}',
+              () => <EpgProgram>[],
+            )
+            .add(prog);
+      }
+    }
+
+    byId.forEach((cid, list) {
+      result[cid] = list;
+    });
+
+    if (byId.isNotEmpty) {
+      final aliasRows = await db.query('epg_channel_aliases');
+      for (final a in aliasRows) {
+        final norm = a['normalized_name'] as String;
+        final cid = a['epg_channel_id'] as String;
+        final list = byId[cid];
+        if (list != null) {
+          result.putIfAbsent('norm:$norm', () => list);
+        }
+      }
+    }
+
+    return result;
+  }
+
   static List<EpgProgram> lookupChannelPrograms(
     Channel channel,
     Map<String, List<EpgProgram>> windowMap,

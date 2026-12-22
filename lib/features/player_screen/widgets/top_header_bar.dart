@@ -19,6 +19,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
   final FocusNode? liveTabFocusNode;
   final FocusNode? moviesTabFocusNode;
   final FocusNode? seriesTabFocusNode;
+  final FocusNode? sportsTabFocusNode;
   final VoidCallback onOpenPlaylists;
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenShortcuts;
@@ -37,6 +38,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
     this.liveTabFocusNode,
     this.moviesTabFocusNode,
     this.seriesTabFocusNode,
+    this.sportsTabFocusNode,
     required this.onOpenPlaylists,
     required this.onOpenSearch,
     required this.onOpenShortcuts,
@@ -149,7 +151,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 ],
               ),
 
-              const SizedBox(width: 28),
+              const SizedBox(width: 20),
 
               // Left-aligned clean typographic navigation tabs (no boxy borders)
               Row(
@@ -174,6 +176,13 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     label: 'Series',
                     active: state.activeSection == AppSection.series,
                     onTap: () => ctrl.setActiveSection(AppSection.series),
+                  ),
+                  const SizedBox(width: 4),
+                  _HeaderSectionTab(
+                    focusNode: widget.sportsTabFocusNode,
+                    label: 'Deportes',
+                    active: state.activeSection == AppSection.sports,
+                    onTap: () => ctrl.setActiveSection(AppSection.sports),
                   ),
                 ],
               ),

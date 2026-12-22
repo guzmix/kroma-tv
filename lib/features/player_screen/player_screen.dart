@@ -14,6 +14,7 @@ import '../../player/iptv_player_controller.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
 import '../addons/stremio_addons_dialog.dart';
+import '../sports/sports_tab_view.dart';
 import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
@@ -57,6 +58,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _liveTabNode = FocusNode(debugLabel: 'LiveTab');
   final FocusNode _moviesTabNode = FocusNode(debugLabel: 'MoviesTab');
   final FocusNode _seriesTabNode = FocusNode(debugLabel: 'SeriesTab');
+  final FocusNode _sportsTabNode = FocusNode(debugLabel: 'SportsTab');
   final FocusNode _liveGuideNode = FocusNode(debugLabel: 'LiveGuideSurface');
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
   final VodCatalogFocusHandle _vodFocusHandle = VodCatalogFocusHandle();
@@ -154,6 +156,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _liveTabNode.dispose();
     _moviesTabNode.dispose();
     _seriesTabNode.dispose();
+    _sportsTabNode.dispose();
     _liveGuideNode.dispose();
     _vodBodyNode.dispose();
     _videoSurfaceNode.dispose();
@@ -256,6 +259,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _moviesTabNode.requestFocus();
       case AppSection.series:
         _seriesTabNode.requestFocus();
+      case AppSection.sports:
+        _sportsTabNode.requestFocus();
     }
   }
 
@@ -765,6 +770,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       });
       return KeyEventResult.handled;
     }
+    if (key == LogicalKeyboardKey.digit4 && !isRepeat) {
+      ctrl.setActiveSection(AppSection.sports);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusFirstVodChild();
+      });
+      return KeyEventResult.handled;
+    }
 
     if (key == LogicalKeyboardKey.keyG && !isRepeat) {
       if (state.hasActivePlayback) {
@@ -806,6 +818,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       liveTabNode: _liveTabNode,
       moviesTabNode: _moviesTabNode,
       seriesTabNode: _seriesTabNode,
+      sportsTabNode: _sportsTabNode,
     );
     if (sectionTabResult == KeyEventResult.handled) {
       return sectionTabResult;
@@ -1193,6 +1206,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   liveTabFocusNode: _liveTabNode,
                   moviesTabFocusNode: _moviesTabNode,
                   seriesTabFocusNode: _seriesTabNode,
+                  sportsTabFocusNode: _sportsTabNode,
                   onOpenPlaylists: _openPlaylistDialog,
                   onOpenSearch: () => ctrl.toggleSearch(true),
                   onOpenShortcuts: _openShortcutsDialog,
@@ -1260,6 +1274,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           isSeries: true,
                           focusHandle: _vodFocusHandle,
                           onOpenPlaylists: _openPlaylistDialog,
+                        ),
+                      ),
+                    AppSection.sports => Focus(
+                        focusNode: _vodBodyNode,
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: SportsTabView(
+                          isMobile: false,
+                          onFocusHeader: _focusHeaderBar,
+                          onPlayChannel: (ch) {
+                            unawaited(
+                              ctrl.playChannel(ch, keepGuideOpen: false),
+                            );
+                            _kickOsdTimer();
+                          },
+                          onSearchChannel: (query) =>
+                              ctrl.openSearchWithQuery(query, liveOnly: true),
                         ),
                       ),
                   },
@@ -1445,6 +1476,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           // Global Search Overlay
           if (state.isSearchOpen)
             QuickSearchOverlay(
+              initialQuery: state.pendingSearchQuery,
+              initialLiveTab: state.pendingSearchLiveOnly,
               onOpenMovieDetail: _openMovieDetail,
               onOpenSeriesDetail: _openSeriesDetail,
             ),

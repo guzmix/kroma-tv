@@ -9,6 +9,8 @@ import '../../data/models/vod_item.dart';
 import '../../player/iptv_player_controller.dart';
 import '../account/account_dialog.dart';
 import '../onboarding/playlist_setup_dialog.dart';
+import '../sports/sports_provider.dart';
+import '../sports/sports_tab_view.dart';
 import 'mobile_fullscreen_player.dart';
 import 'mobile_home_tab.dart';
 import 'mobile_live_tv_tab.dart';
@@ -16,7 +18,7 @@ import 'mobile_sheets.dart';
 import 'mobile_theme.dart';
 import 'mobile_vod_tabs.dart';
 
-enum MobileNavTab { home, movies, liveTv, series, favorites }
+enum MobileNavTab { home, sports, liveTv, movies, series, favorites }
 
 /// Portrait-first mobile shell for KromaTV on Android smartphones.
 /// Keeps all browsing vertical and switches to landscape only when playing
@@ -42,6 +44,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
         tab != MobileNavTab.liveTv &&
         state.playingChannel != null) {
       unawaited(ctrl.stopLivePlayback(showFeedback: false));
+    }
+
+    if (tab == MobileNavTab.sports) {
+      unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
     }
 
     setState(() => _activeTab = tab);
@@ -109,9 +115,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
     await MobileFullscreenPlayerScreen.open(context, stopVodOnExit: true);
   }
 
-  void _openSearch() {
+  void _openSearch({String? initialQuery}) {
     MobileSearchSheet.show(
       context,
+      initialQuery: initialQuery,
       onSelectChannel: _openLiveChannel,
       onSelectMovie: _openMovieDetail,
       onSelectSeries: _openSeriesDetail,
@@ -192,9 +199,11 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                   onSeeAllSeries: () => _selectTab(MobileNavTab.series),
                   onSeeAllTv: () => _selectTab(MobileNavTab.liveTv),
                 ),
-                MobileMoviesTab(
-                  onOpenSearch: _openSearch,
-                  onSelectMovie: _openMovieDetail,
+                SportsTabView(
+                  isMobile: true,
+                  autoLoad: false,
+                  onPlayChannel: _openLiveChannel,
+                  onSearchChannel: (q) => _openSearch(initialQuery: q),
                 ),
                 MobileLiveTvTab(
                   controller: _liveTvController,
@@ -203,6 +212,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                     context,
                     stopVodOnExit: false,
                   ),
+                ),
+                MobileMoviesTab(
+                  onOpenSearch: _openSearch,
+                  onSelectMovie: _openMovieDetail,
                 ),
                 MobileSeriesTab(
                   onOpenSearch: _openSearch,
@@ -293,11 +306,11 @@ class _MobileBottomNavBar extends StatelessWidget {
                 onTap: () => onSelect(MobileNavTab.home),
               ),
               _NavItem(
-                icon: Icons.movie_outlined,
-                activeIcon: Icons.movie_rounded,
-                label: 'Películas',
-                selected: activeTab == MobileNavTab.movies,
-                onTap: () => onSelect(MobileNavTab.movies),
+                icon: Icons.sports_soccer_outlined,
+                activeIcon: Icons.sports_soccer_rounded,
+                label: 'Deportes',
+                selected: activeTab == MobileNavTab.sports,
+                onTap: () => onSelect(MobileNavTab.sports),
               ),
               _NavItem(
                 icon: Icons.live_tv_outlined,
@@ -306,6 +319,13 @@ class _MobileBottomNavBar extends StatelessWidget {
                 selected: activeTab == MobileNavTab.liveTv,
                 emphasize: true,
                 onTap: () => onSelect(MobileNavTab.liveTv),
+              ),
+              _NavItem(
+                icon: Icons.movie_outlined,
+                activeIcon: Icons.movie_rounded,
+                label: 'Películas',
+                selected: activeTab == MobileNavTab.movies,
+                onTap: () => onSelect(MobileNavTab.movies),
               ),
               _NavItem(
                 icon: Icons.video_library_outlined,

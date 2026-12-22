@@ -58,6 +58,8 @@ class QuickSearchOverlay extends ConsumerStatefulWidget {
   final http.Client? stremioHttpClient;
   final Future<void> Function(StremioStreamSource source, CinemetaMovie movie)?
       onPlayStremioStream;
+  final String? initialQuery;
+  final bool initialLiveTab;
 
   const QuickSearchOverlay({
     super.key,
@@ -71,6 +73,8 @@ class QuickSearchOverlay extends ConsumerStatefulWidget {
     this.stremioAddonService,
     this.stremioHttpClient,
     this.onPlayStremioStream,
+    this.initialQuery,
+    this.initialLiveTab = false,
   });
 
   @override
@@ -115,6 +119,21 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
   void initState() {
     super.initState();
     _resultsFocusNode.addListener(_onResultsFocusChange);
+    if (widget.initialLiveTab) {
+      _activeTab = _SearchFilterTab.live;
+    }
+    final prefill = widget.initialQuery?.trim();
+    if (prefill != null && prefill.isNotEmpty) {
+      _ctrl.text = prefill;
+      _ctrl.selection = TextSelection.collapsed(offset: prefill.length);
+      _searching = true;
+      final token = ++_searchToken;
+      Future.microtask(() {
+        if (mounted) {
+          unawaited(_executeSearch(prefill, token));
+        }
+      });
+    }
     _loadAddonsState();
     Future.microtask(_requestInputFocus);
     WidgetsBinding.instance.addPostFrameCallback((_) => _requestInputFocus());

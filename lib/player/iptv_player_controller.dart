@@ -114,6 +114,8 @@ class KromaAppState {
   final StreamMetrics streamMetrics;
   final bool isGuideOpen;
   final bool isSearchOpen;
+  final String? pendingSearchQuery;
+  final bool pendingSearchLiveOnly;
   final bool isSidebarCollapsed;
   final bool showHiddenGroups;
   final ChannelSortMode sortMode;
@@ -192,6 +194,8 @@ class KromaAppState {
     this.streamMetrics = const StreamMetrics(),
     this.isGuideOpen = true,
     this.isSearchOpen = false,
+    this.pendingSearchQuery,
+    this.pendingSearchLiveOnly = false,
     this.isSidebarCollapsed = false,
     this.showHiddenGroups = false,
     this.sortMode = ChannelSortMode.number,
@@ -314,6 +318,9 @@ class KromaAppState {
     StreamMetrics? streamMetrics,
     bool? isGuideOpen,
     bool? isSearchOpen,
+    String? pendingSearchQuery,
+    bool clearPendingSearchQuery = false,
+    bool? pendingSearchLiveOnly,
     bool? isSidebarCollapsed,
     bool? showHiddenGroups,
     ChannelSortMode? sortMode,
@@ -434,6 +441,11 @@ class KromaAppState {
       streamMetrics: streamMetrics ?? this.streamMetrics,
       isGuideOpen: isGuideOpen ?? this.isGuideOpen,
       isSearchOpen: isSearchOpen ?? this.isSearchOpen,
+      pendingSearchQuery: clearPendingSearchQuery
+          ? null
+          : (pendingSearchQuery ?? this.pendingSearchQuery),
+      pendingSearchLiveOnly:
+          pendingSearchLiveOnly ?? this.pendingSearchLiveOnly,
       isSidebarCollapsed: isSidebarCollapsed ?? this.isSidebarCollapsed,
       showHiddenGroups: showHiddenGroups ?? this.showHiddenGroups,
       sortMode: sortMode ?? this.sortMode,
@@ -3374,7 +3386,22 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   void toggleSearch([bool? open]) {
-    state = state.copyWith(isSearchOpen: open ?? !state.isSearchOpen);
+    final next = open ?? !state.isSearchOpen;
+    state = state.copyWith(
+      isSearchOpen: next,
+      clearPendingSearchQuery: !next,
+      pendingSearchLiveOnly: next ? state.pendingSearchLiveOnly : false,
+    );
+  }
+
+  void openSearchWithQuery(String query, {bool liveOnly = false}) {
+    final trimmed = query.trim();
+    state = state.copyWith(
+      isSearchOpen: true,
+      pendingSearchQuery: trimmed.isNotEmpty ? trimmed : null,
+      clearPendingSearchQuery: trimmed.isEmpty,
+      pendingSearchLiveOnly: liveOnly,
+    );
   }
 
   Future<void> refreshAllEpg() async {
