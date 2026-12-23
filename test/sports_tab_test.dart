@@ -476,6 +476,270 @@ void main() {
     );
 
     test(
+      'loads upcoming NFL week via ESPN object calendar and Liga Endesa ACB via official acb.com RSC feed, linking local EPG channels',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 12, 0);
+        final nflKickoff = DateTime.utc(2026, 12, 25, 1, 15);
+        final acbTipoff = DateTime.utc(2026, 12, 27, 20, 0);
+
+        final acbPayload = [
+          r'$',
+          'div',
+          null,
+          {
+            'data': {
+              'teams': [
+                {
+                  'id': 4467,
+                  'fullName': 'Barça',
+                  'shortName': 'Barça',
+                  'abbreviatedName': 'BAR',
+                  'primaryColorHex': '#154284',
+                  'logo':
+                      'https://static.acb.com/img/www/clubes2024/2324BarcaLogoweb.png',
+                  'secondaryLogo':
+                      'https://static.acb.com/img/www/clubes2024/2324BarcaLogoweb.png',
+                  'contrastRequired': false,
+                },
+                {
+                  'id': 4479,
+                  'fullName': 'Real Madrid',
+                  'shortName': 'Real Madrid',
+                  'abbreviatedName': 'RMB',
+                  'primaryColorHex': '#1D428A',
+                  'logo':
+                      'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Pos.png',
+                  'secondaryLogo':
+                      'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Neg.png',
+                  'contrastRequired': true,
+                },
+              ],
+              'rounds': [
+                {
+                  'id': 6028,
+                  'roundNumber': 14,
+                  'matches': [
+                    {
+                      'id': 105500,
+                      'homeTeam': r'$4d:props:data:teams:0',
+                      'awayTeam': r'$4d:props:data:teams:1',
+                      'homeTeamScore': 0,
+                      'awayTeamScore': 0,
+                      'startDateTime': acbTipoff.toIso8601String(),
+                      'matchStatus': 'NOT_STARTED',
+                      'isOnHalfTime': false,
+                      'currentQuarter': 1,
+                    },
+                    {
+                      'id': 105501,
+                      'homeTeam': r'$4d:props:data:teams:0',
+                      'awayTeam': r'$4d:props:data:teams:1',
+                      'homeTeamScore': 0,
+                      'awayTeamScore': 0,
+                      'startDateTime': '2027-04-04T15:00:00Z',
+                      'matchStatus': 'UNSCHEDULED',
+                      'isOnHalfTime': false,
+                      'currentQuarter': 1,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ];
+        final acbRscBody = '1:I["chunk"]\n4d:${jsonEncode(acbPayload)}\n';
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.host.contains('acb.com')) {
+            return http.Response(acbRscBody, 200);
+          }
+          if (req.url.path.contains('football/nfl')) {
+            if (req.url.queryParameters['seasontype'] == '2' &&
+                req.url.queryParameters['week'] == '16') {
+              return http.Response(
+                jsonEncode({
+                  'leagues': [
+                    {
+                      'logos': [
+                        {
+                          'href':
+                              'https://a.espncdn.com/i/teamlogos/leagues/500-dark/nfl.png',
+                          'rel': ['full', 'dark'],
+                        },
+                      ],
+                    },
+                  ],
+                  'events': [
+                    {
+                      'id': 'nfl-w16-1',
+                      'name': 'Houston Texans at Philadelphia Eagles',
+                      'date': nflKickoff.toIso8601String(),
+                      'competitions': [
+                        {
+                          'date': nflKickoff.toIso8601String(),
+                          'venue': {'fullName': 'Lincoln Financial Field'},
+                          'status': {
+                            'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                          },
+                          'competitors': [
+                            {
+                              'homeAway': 'home',
+                              'team': {
+                                'displayName': 'Philadelphia Eagles',
+                                'shortDisplayName': 'Eagles',
+                                'abbreviation': 'PHI',
+                                'color': '004C54',
+                                'logo':
+                                    'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/phi.png',
+                              },
+                            },
+                            {
+                              'homeAway': 'away',
+                              'team': {
+                                'displayName': 'Houston Texans',
+                                'shortDisplayName': 'Texans',
+                                'abbreviation': 'HOU',
+                                'color': '03202F',
+                                'logo':
+                                    'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/hou.png',
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'season': {'type': 2},
+                'week': {'number': 15},
+                'leagues': [
+                  {
+                    'calendar': [
+                      {
+                        'label': 'Regular Season',
+                        'value': '2',
+                        'entries': [
+                          {
+                            'value': '15',
+                            'startDate': '2026-12-16T08:00Z',
+                            'endDate': '2026-12-23T07:59Z',
+                          },
+                          {
+                            'value': '16',
+                            'startDate': '2026-12-23T08:00Z',
+                            'endDate': '2026-12-30T07:59Z',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                'events': const [],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+
+        final channels = [
+          _makeChannel(
+            id: 30,
+            name: 'M+ Deportes FHD',
+            tvgId: 'mdeportes.es',
+            number: 30,
+          ),
+        ];
+        final epg = <String, List<EpgProgram>>{
+          'mdeportes.es': [
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO NFL: Eagles - Texans',
+              category: 'Sports',
+              startUtcMs: nflKickoff
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nflKickoff
+                  .add(const Duration(hours: 3))
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Liga Endesa ACB: Barça - Real Madrid',
+              category: 'Sports',
+              startUtcMs: acbTipoff
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs: acbTipoff
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: epg,
+        );
+
+        expect(snap.apiAvailable, isTrue);
+        expect(snap.events, hasLength(2));
+
+        final nflEv = snap.events.firstWhere((e) => e.competition == 'NFL');
+        expect(nflEv.hasMatchup, isTrue);
+        expect(nflEv.sport, SportKind.other);
+        expect(nflEv.homeTeam, 'Philadelphia Eagles');
+        expect(nflEv.awayTeam, 'Houston Texans');
+        expect(nflEv.homeAbbr, 'PHI');
+        expect(nflEv.awayAbbr, 'HOU');
+        expect(
+          nflEv.homeLogoUrl,
+          'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/phi.png',
+        );
+        expect(
+          nflEv.competitionLogoUrl,
+          'https://a.espncdn.com/i/teamlogos/leagues/500-dark/nfl.png',
+        );
+        expect(nflEv.hasDirectEpgChannel, isTrue);
+        expect(
+          nflEv.matchedChannels.first.primaryChannel.name,
+          'M+ Deportes FHD',
+        );
+
+        final acbEv =
+            snap.events.firstWhere((e) => e.competition == 'Liga Endesa ACB');
+        expect(acbEv.hasMatchup, isTrue);
+        expect(acbEv.sport, SportKind.basketball);
+        expect(acbEv.homeTeam, 'Barça');
+        expect(acbEv.awayTeam, 'Real Madrid');
+        expect(acbEv.homeAbbr, 'BAR');
+        expect(acbEv.awayAbbr, 'RMB');
+        expect(
+          acbEv.awayLogoUrl,
+          'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Neg.png',
+        );
+        expect(acbEv.homeScore, isNull);
+        expect(acbEv.hasDirectEpgChannel, isTrue);
+        expect(
+          acbEv.matchedChannels.first.primaryChannel.name,
+          'M+ Deportes FHD',
+        );
+      },
+    );
+
+    test(
       'parses official EuroLeague v2 + MotoGP PulseLive APIs, cross-references local EPG channels, and ignores unrelated EPG shows',
       () async {
         final nowUtc = DateTime.utc(2026, 12, 23, 19, 30);
