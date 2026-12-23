@@ -28,6 +28,7 @@ import '../data/services/stremio_addon_service.dart';
 import '../data/services/vod_taxonomy.dart';
 import 'video_quality_engine.dart';
 import 'vod_stream_headers.dart';
+import '../core/utils/app_log.dart';
 
 const String _qualityPresetPrefKey = 'kroma_video_quality_preset';
 
@@ -684,7 +685,9 @@ class KromaController extends Notifier<KromaAppState> {
     if (platform is NativePlayer) {
       try {
         await platform.setProperty(property, value);
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+      }
     }
   }
 
@@ -739,7 +742,9 @@ class KromaController extends Notifier<KromaAppState> {
           await videoController.platform.future
               .timeout(const Duration(seconds: 5));
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+      }
       if (_isDisposed) return;
       try {
         final baselineOverride = debugConfigureBaselineOverride;
@@ -748,7 +753,9 @@ class KromaController extends Notifier<KromaAppState> {
         } else {
           await _qualityEngine.configurePlayerBaseline(player);
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+      }
     }();
     _playerBaselineFuture = future;
     return future;
@@ -759,7 +766,9 @@ class KromaController extends Notifier<KromaAppState> {
     if (future == null) return;
     try {
       await future;
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> _boot() async {
@@ -968,7 +977,9 @@ class KromaController extends Notifier<KromaAppState> {
           // preferences and IPTV default 'no' subs are enforced deterministically.
           try {
             await player.setSubtitleTrack(selection.subtitle);
-          } catch (_) {}
+          } catch (e, st) {
+            AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+          }
         }
       }
 
@@ -982,7 +993,9 @@ class KromaController extends Notifier<KromaAppState> {
             _userOverrodeAudioEpoch != epoch) {
           try {
             await player.setAudioTrack(targetAudio);
-          } catch (_) {}
+          } catch (e, st) {
+            AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+          }
         }
       }
       return;
@@ -996,7 +1009,9 @@ class KromaController extends Notifier<KromaAppState> {
       if (epoch == _streamLoadEpoch && _userOverrodeSubEpoch != epoch) {
         try {
           await player.setSubtitleTrack(SubtitleTrack.no());
-        } catch (_) {}
+        } catch (e, st) {
+          AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+        }
       }
     }
 
@@ -1011,7 +1026,9 @@ class KromaController extends Notifier<KromaAppState> {
           player.state.track.audio.id != preferred.id) {
         try {
           await player.setAudioTrack(preferred);
-        } catch (_) {}
+        } catch (e, st) {
+          AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+        }
       }
     }
   }
@@ -1702,7 +1719,9 @@ class KromaController extends Notifier<KromaAppState> {
           Future.microtask(() => _scheduleBackgroundCreditsHydration(plId));
         }
       }
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+    
     } finally {
       if (!_isDisposed) {
         state = state.copyWith(isHydratingVod: false);
@@ -2073,7 +2092,8 @@ class KromaController extends Notifier<KromaAppState> {
   void _scheduleCloudSync() {
     try {
       ref.read(accountSyncProvider.notifier).scheduleBackgroundPush();
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       // Safe no-op if provider is not active in isolated unit tests.
     }
   }
@@ -2430,32 +2450,38 @@ class KromaController extends Notifier<KromaAppState> {
       'hwdec',
       isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('user-agent', resolvedUserAgent);
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('referrer', resolvedReferer ?? '');
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty(
       'start',
       shouldResume ? '+$resumeSec' : 'none',
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty(
       'sid',
       isExternalPlayback ? 'auto' : 'no',
     );
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     await _applySilentAutoQuality();
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     if (PlatformCapabilities.isAndroid && _hasVideoController) {
       try {
         await videoController.platform.future
             .timeout(const Duration(seconds: 4));
-      } catch (_) {}
-      if (_streamLoadEpoch != epoch) return;
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+      }
+      if (_isDisposed || _streamLoadEpoch != epoch) return;
       if (wasGuideOpen && !state.isGuideOpen) {
         await Future<void>.delayed(const Duration(milliseconds: 60));
       }
     }
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     final httpHeaders = <String, String>{};
     for (final entry in activeVodHeaders.entries) {
@@ -2471,6 +2497,8 @@ class KromaController extends Notifier<KromaAppState> {
       httpHeaders['Referer'] = resolvedReferer;
     }
 
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
+
     final tracksBeforeOpen = player.state.tracks;
     await player.open(
       Media(
@@ -2480,6 +2508,7 @@ class KromaController extends Notifier<KromaAppState> {
       ),
       play: true,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     if (_streamLoadEpoch == epoch &&
         !identical(player.state.tracks, tracksBeforeOpen) &&
@@ -2631,7 +2660,8 @@ class KromaController extends Notifier<KromaAppState> {
           clearExternalSubtitlesError: error == null,
         );
         _externalSubtitlesLoadedEpoch = epoch;
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
         if (epoch != _streamLoadEpoch || !_isCurrentExternalVod(vod)) return;
         state = state.copyWith(
           externalSubtitles: const [],
@@ -2694,7 +2724,8 @@ class KromaController extends Notifier<KromaAppState> {
         showToast('Subtítulos: ${source.displayLabel}');
       }
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       if (epoch == _streamLoadEpoch &&
           actionSeq == _userTrackActionSeq &&
           _isExternalMoviePlaying()) {
@@ -2767,7 +2798,8 @@ class KromaController extends Notifier<KromaAppState> {
           ? fetched.mergeWithFallback(existing)
           : fetched;
       state = state.copyWith(activeEpisodeSegments: merged);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       // Never block or disrupt VOD playback.
     }
   }
@@ -2788,7 +2820,9 @@ class KromaController extends Notifier<KromaAppState> {
           ? existing.mergeWithFallback(chapterSegs)
           : chapterSegs;
       state = state.copyWith(activeEpisodeSegments: merged);
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> _handleVodPlaybackCompleted() async {
@@ -2796,7 +2830,9 @@ class KromaController extends Notifier<KromaAppState> {
     // Always stop/pause cleanly at the end without auto-advancing to the next episode.
     try {
       await player.pause();
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+    }
     state = state.copyWith(
       vodPlaybackCompleted: true,
       isPlaying: false,
@@ -3256,7 +3292,8 @@ class KromaController extends Notifier<KromaAppState> {
     SeriesSummary? summary;
     try {
       summary = await resolveSeriesForVodItem(episode);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       // Fall back to the repository's own DB lookup below.
     }
     try {
@@ -3265,7 +3302,8 @@ class KromaController extends Notifier<KromaAppState> {
         playlistId: summary?.playlistId ?? episode.playlistId,
         seriesSummary: summary,
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       return const [];
     }
   }
@@ -3794,9 +3832,10 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _repo.markWatched(channel);
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     _invalidateGroupChannelsCache(AppConstants.groupRecents);
     _scheduleCloudSync();
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     await _waitForPlayerBaselineReady();
     if (_isDisposed || _streamLoadEpoch != epoch) return;
@@ -3808,25 +3847,32 @@ class KromaController extends Notifier<KromaAppState> {
       'hwdec',
       isSoftwareFallback ? 'no' : PlatformCapabilities.hwdecValue,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('user-agent', ua);
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('referrer', channel.referrer ?? '');
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('start', 'none');
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     await _setPlayerProperty('sid', 'no');
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     await _applySilentAutoQuality();
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     if (PlatformCapabilities.isAndroid && _hasVideoController) {
       try {
         await videoController.platform.future
             .timeout(const Duration(seconds: 4));
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+      }
+      if (_isDisposed || _streamLoadEpoch != epoch) return;
       if (wasGuideOpen && !state.isGuideOpen) {
         await Future<void>.delayed(const Duration(milliseconds: 60));
       }
     }
-    if (_streamLoadEpoch != epoch) return;
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     final httpHeaders = <String, String>{
       'User-Agent': (channel.userAgent != null && channel.userAgent!.isNotEmpty)
@@ -3840,11 +3886,13 @@ class KromaController extends Notifier<KromaAppState> {
       Media(channel.streamUrl, httpHeaders: httpHeaders),
       play: true,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
 
     final groups = await _repo.getGroupSummaries(
       includeHidden: state.showHiddenGroups,
       playlistId: state.activePlaylistId,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
     state = state.copyWith(groups: groups);
   }
 
@@ -3982,7 +4030,8 @@ class KromaController extends Notifier<KromaAppState> {
       }
       await _refreshEpgMapsFromDb();
       showToast('Guía EPG actualizada ($total programas)');
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       showToast('Error al actualizar la EPG');
     } finally {
       state = state.copyWith(isSyncingEpg: false);
@@ -4045,7 +4094,9 @@ class KromaController extends Notifier<KromaAppState> {
     }
     try {
       await player.stop();
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> togglePlayPause() async {
@@ -4102,7 +4153,8 @@ class KromaController extends Notifier<KromaAppState> {
     AppliedPipelineReport report;
     try {
       report = await _qualityEngine.applyProfile(player, profile, metrics);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       report = await _qualityEngine.applyProfile(
         player,
         VideoQualityProfile.fromPreset(VideoQualityPreset.original),

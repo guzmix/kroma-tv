@@ -3,12 +3,14 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../core/constants/app_constants.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../db/app_database.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
 import '../models/sport_event.dart';
 import 'sports_team_branding.dart';
+import '../../core/utils/app_log.dart';
 
 class EspnCompetitionConfig {
   final String slug;
@@ -107,7 +109,7 @@ class SportsEventsService {
     EspnCompetitionConfig(
       slug: 'football/nfl',
       label: 'NFL',
-      sport: SportKind.other,
+      sport: SportKind.americanFootball,
     ),
     EspnCompetitionConfig(
       slug: 'racing/f1',
@@ -117,12 +119,12 @@ class SportsEventsService {
     EspnCompetitionConfig(
       slug: 'tennis/atp',
       label: 'Tenis',
-      sport: SportKind.other,
+      sport: SportKind.tennis,
     ),
     EspnCompetitionConfig(
       slug: 'tennis/wta',
       label: 'WTA',
-      sport: SportKind.other,
+      sport: SportKind.tennis,
     ),
     EspnCompetitionConfig(
       slug: 'mma/ufc',
@@ -133,6 +135,12 @@ class SportsEventsService {
 
   static const Duration defaultCacheTtl = Duration(minutes: 6);
   static const Duration defaultTimeout = Duration(seconds: 6);
+  static const int httpConcurrency = 5;
+  static String get sportsUserAgent =>
+      '${AppConstants.appName}/${AppConstants.appVersion}';
+  static Map<String, String> get sportsHeaders => {
+        'User-Agent': sportsUserAgent,
+      };
 
   final http.Client? httpClient;
   final Duration cacheTtl;
@@ -142,6 +150,7 @@ class SportsEventsService {
 
   _CachedApiBatch? _apiCache;
   final Map<String, SportTeamBranding?> _dynamicLogoCache = {};
+  final _HttpGate _httpGate = _HttpGate(httpConcurrency);
 
   /// Total primary schedule feeds queried in a single batch (ESPN leagues +
   /// official EuroLeague v2 + official Liga Endesa ACB + MotoGP PulseLive).
@@ -159,6 +168,17 @@ class SportsEventsService {
 
   void clearCache() {
     _apiCache = null;
+  }
+
+  Future<http.Response> _gatedGet(
+    http.Client client,
+    Uri uri, {
+    required Map<String, String> headers,
+    Duration? requestTimeout,
+  }) {
+    return _httpGate.run(
+      () => client.get(uri, headers: headers).timeout(requestTimeout ?? timeout),
+    );
   }
 
   /// Loads the hybrid sports schedule for the user's active IPTV channels and
@@ -181,15 +201,47 @@ class SportsEventsService {
       nowUtc: nowUtc,
     );
 
-    if (_enableDynamicLogoLookup) {
-      events = await _enrichMissingLogosDynamically(events);
-    }
+    // Apply any logos already resolved in this process, but never block the
+    // Sports tab on TheSportsDB lookups (those can take many seconds).
+    events = applyCachedLogos(events);
 
     return SportsScheduleSnapshot(
       events: events,
       fetchedAtUtc: nowUtc,
       apiAvailable: apiBatch.anySucceeded,
     );
+  }
+
+  bool get dynamicLogoLookupEnabled => _enableDynamicLogoLookup;
+
+  List<SportEvent> applyCachedLogos(List<SportEvent> events) {
+    return events.map((ev) {
+      if (!ev.hasMatchup) return ev;
+      SportTeamBranding? homeFound;
+      SportTeamBranding? awayFound;
+      if (ev.homeLogoUrl == null && ev.homeTeam != null) {
+        homeFound =
+            _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.homeTeam!)}'];
+      }
+      if (ev.awayLogoUrl == null && ev.awayTeam != null) {
+        awayFound =
+            _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.awayTeam!)}'];
+      }
+      if (homeFound == null && awayFound == null) return ev;
+      return ev.copyWith(
+        homeLogoUrl: homeFound?.logoUrl,
+        homeColorHex: ev.homeColorHex ?? homeFound?.colorHex,
+        awayLogoUrl: awayFound?.logoUrl,
+        awayColorHex: ev.awayColorHex ?? awayFound?.colorHex,
+      );
+    }).toList(growable: false);
+  }
+
+  /// Background logo enrichment. Safe to call after the snapshot is on screen.
+  Future<List<SportEvent>> enrichMissingLogosDynamically(
+    List<SportEvent> events,
+  ) {
+    return _enrichMissingLogosDynamically(events);
   }
 
   Future<_CachedApiBatch> _fetchEspnBatch(
@@ -206,12 +258,15 @@ class SportsEventsService {
     final ownsClient = httpClient == null;
     final client = httpClient ?? http.Client();
     try {
-      final results = await Future.wait<({List<SportEvent> events, bool ok})>([
-        ...competitions.map((cfg) => _fetchSingleCompetition(client, cfg, nowUtc)),
-        _fetchEuroLeagueGames(client, nowUtc),
-        _fetchAcbGames(client, nowUtc),
-        _fetchMotoGpEvents(client, nowUtc),
-      ]);
+      final tasks = <Future<({List<SportEvent> events, bool ok})> Function()>[
+        ...competitions.map(
+          (cfg) => () => _fetchSingleCompetition(client, cfg, nowUtc),
+        ),
+        () => _fetchEuroLeagueGames(client, nowUtc),
+        () => _fetchAcbGames(client, nowUtc),
+        () => _fetchMotoGpEvents(client, nowUtc),
+      ];
+      final results = await _mapPool(tasks, httpConcurrency);
 
       final all = <SportEvent>[];
       var anyOk = false;
@@ -246,10 +301,7 @@ class SportsEventsService {
       'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/games?limit=400',
     );
     try {
-      final resp = await client.get(
-        uri,
-        headers: const {'User-Agent': 'KromaTV/1.5'},
-      ).timeout(timeout);
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -259,7 +311,8 @@ class SportsEventsService {
       }
       final parsed = parseEuroLeagueGamesJson(decoded, nowUtc: nowUtc);
       return (events: parsed, ok: true);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
     }
   }
@@ -401,19 +454,21 @@ class SportsEventsService {
   ) async {
     final uri = Uri.parse('https://acb.com/es/liga/calendario');
     try {
-      final resp = await client.get(
+      final resp = await _gatedGet(
+        client,
         uri,
-        headers: const {
-          'User-Agent': 'KromaTV/1.6',
+        headers: {
+          ...sportsHeaders,
           'RSC': '1',
         },
-      ).timeout(timeout);
+      );
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
       final parsed = parseAcbCalendarRsc(resp.body, nowUtc: nowUtc);
       return (events: parsed, ok: parsed.isNotEmpty || resp.body.contains('"rounds":['));
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
     }
   }
@@ -436,7 +491,9 @@ class SportsEventsService {
         final decoded = jsonDecode(line.substring(colonIdx + 1));
         calendarData = _findAcbCalendarNode(decoded);
         if (calendarData != null) break;
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
+      }
     }
     if (calendarData == null) return const [];
 
@@ -635,10 +692,7 @@ class SportsEventsService {
       'https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${nowUtc.year}',
     );
     try {
-      final resp = await client.get(
-        uri,
-        headers: const {'User-Agent': 'KromaTV/1.5'},
-      ).timeout(timeout);
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -648,7 +702,8 @@ class SportsEventsService {
       }
       final parsed = parseMotoGpEventsJson(decoded, nowUtc: nowUtc);
       return (events: parsed, ok: true);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
     }
   }
@@ -776,12 +831,16 @@ class SportsEventsService {
             await Future<void>.delayed(const Duration(milliseconds: 350));
           }
           final item = batch[i];
-          final found = await _lookupTeamLogoOnTheSportsDb(
+          final lookup = await _lookupTeamLogoOnTheSportsDb(
             client,
             item.teamName,
             item.sport,
           );
-          _dynamicLogoCache[item.cacheKey] = found;
+          // Cache genuine hits and genuine misses, but never persist a network
+          // failure as a permanent negative result.
+          if (lookup.cacheable) {
+            _dynamicLogoCache[item.cacheKey] = lookup.branding;
+          }
         }
       } finally {
         if (ownsClient) {
@@ -790,27 +849,11 @@ class SportsEventsService {
       }
     }
 
-    return events.map((ev) {
-      if (!ev.hasMatchup) return ev;
-      SportTeamBranding? homeFound;
-      SportTeamBranding? awayFound;
-      if (ev.homeLogoUrl == null && ev.homeTeam != null) {
-        homeFound = _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.homeTeam!)}'];
-      }
-      if (ev.awayLogoUrl == null && ev.awayTeam != null) {
-        awayFound = _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.awayTeam!)}'];
-      }
-      if (homeFound == null && awayFound == null) return ev;
-      return ev.copyWith(
-        homeLogoUrl: homeFound?.logoUrl,
-        homeColorHex: ev.homeColorHex ?? homeFound?.colorHex,
-        awayLogoUrl: awayFound?.logoUrl,
-        awayColorHex: ev.awayColorHex ?? awayFound?.colorHex,
-      );
-    }).toList(growable: false);
+    return applyCachedLogos(events);
   }
 
-  Future<SportTeamBranding?> _lookupTeamLogoOnTheSportsDb(
+  Future<({SportTeamBranding? branding, bool cacheable})>
+      _lookupTeamLogoOnTheSportsDb(
     http.Client client,
     String teamName,
     SportKind sport,
@@ -820,15 +863,23 @@ class SportsEventsService {
       'https://www.thesportsdb.com/api/v1/json/123/searchteams.php?t=$encoded',
     );
     try {
-      final resp = await client.get(
+      final resp = await _gatedGet(
+        client,
         uri,
-        headers: const {'User-Agent': 'Mozilla/5.0'},
-      ).timeout(const Duration(seconds: 4));
-      if (resp.statusCode != 200) return null;
+        headers: sportsHeaders,
+        requestTimeout: const Duration(seconds: 4),
+      );
+      if (resp.statusCode != 200) {
+        return (branding: null, cacheable: false);
+      }
       final decoded = jsonDecode(resp.body);
-      if (decoded is! Map<String, dynamic>) return null;
+      if (decoded is! Map<String, dynamic>) {
+        return (branding: null, cacheable: false);
+      }
       final teams = decoded['teams'];
-      if (teams is! List || teams.isEmpty) return null;
+      if (teams is! List || teams.isEmpty) {
+        return (branding: null, cacheable: true);
+      }
 
       for (final raw in teams) {
         if (raw is! Map<String, dynamic>) continue;
@@ -841,15 +892,19 @@ class SportsEventsService {
           raw['strColour2'],
           null,
         );
-        return SportTeamBranding(
-          logoUrl: badge,
-          abbr: SportsBrandingCatalog.buildMonogram(teamName),
-          colorHex: color ?? 'E2A83E',
+        return (
+          branding: SportTeamBranding(
+            logoUrl: badge,
+            abbr: SportsBrandingCatalog.buildMonogram(teamName),
+            colorHex: color ?? 'E2A83E',
+          ),
+          cacheable: true,
         );
       }
-      return null;
-    } catch (_) {
-      return null;
+      return (branding: null, cacheable: true);
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
+      return (branding: null, cacheable: false);
     }
   }
 
@@ -857,9 +912,17 @@ class SportsEventsService {
     return switch (kind) {
       SportKind.basketball => tsdbSport == 'basketball',
       SportKind.football => tsdbSport == 'soccer' || tsdbSport == 'football',
+      SportKind.americanFootball =>
+        tsdbSport == 'american football' || tsdbSport == 'american_football',
+      SportKind.tennis => tsdbSport == 'tennis',
+      SportKind.padel => tsdbSport == 'padel',
       SportKind.motorsport => tsdbSport == 'motorsport',
       SportKind.other =>
-        tsdbSport != 'soccer' && tsdbSport != 'basketball',
+        tsdbSport != 'soccer' &&
+            tsdbSport != 'basketball' &&
+            tsdbSport != 'american football' &&
+            tsdbSport != 'tennis' &&
+            tsdbSport != 'padel',
     };
   }
 
@@ -872,10 +935,7 @@ class SportsEventsService {
       'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard',
     );
     try {
-      final resp = await client.get(
-        uri,
-        headers: const {'User-Agent': 'KromaTV/1.5'},
-      ).timeout(timeout);
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -910,9 +970,9 @@ class SportsEventsService {
         return (events: initialParsed, ok: true);
       }
 
-      final extraBatches = await Future.wait<List<SportEvent>>([
+      final extraTasks = <Future<List<SportEvent>> Function()>[
         ...extraDateTokens.map(
-          (dateToken) => _fetchCompetitionDate(
+          (dateToken) => () => _fetchCompetitionDate(
             client,
             cfg,
             dateToken: dateToken,
@@ -920,7 +980,7 @@ class SportsEventsService {
           ),
         ),
         ...extraWeekQueries.map(
-          (wq) => _fetchCompetitionWeek(
+          (wq) => () => _fetchCompetitionWeek(
             client,
             cfg,
             seasonType: wq.seasonType,
@@ -928,7 +988,8 @@ class SportsEventsService {
             nowUtc: nowUtc,
           ),
         ),
-      ]);
+      ];
+      final extraBatches = await _mapPool(extraTasks, httpConcurrency);
 
       final byId = <String, SportEvent>{
         for (final e in initialParsed) e.id: e,
@@ -939,7 +1000,8 @@ class SportsEventsService {
         }
       }
       return (events: byId.values.toList(), ok: true);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
     }
   }
@@ -955,10 +1017,7 @@ class SportsEventsService {
       'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard?seasontype=$seasonType&week=$week',
     );
     try {
-      final resp = await client.get(
-        uri,
-        headers: const {'User-Agent': 'KromaTV/1.6'},
-      ).timeout(timeout);
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map<String, dynamic>) return const [];
@@ -969,7 +1028,8 @@ class SportsEventsService {
         slug: cfg.slug,
         nowUtc: nowUtc,
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return const [];
     }
   }
@@ -1036,10 +1096,7 @@ class SportsEventsService {
       'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard?dates=$dateToken',
     );
     try {
-      final resp = await client.get(
-        uri,
-        headers: const {'User-Agent': 'KromaTV/1.5'},
-      ).timeout(timeout);
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
       final decoded = jsonDecode(resp.body);
       if (decoded is! Map<String, dynamic>) return const [];
@@ -1050,7 +1107,8 @@ class SportsEventsService {
         slug: cfg.slug,
         nowUtc: nowUtc,
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return const [];
     }
   }
@@ -1692,10 +1750,16 @@ class SportsEventsService {
         comp.contains('eurocup')) {
       return const ['nba', 'movistardeportes', 'mdeportes', 'vamos'];
     }
-    if (comp.contains('nfl')) {
+    if (comp.contains('nfl') || event.sport == SportKind.americanFootball) {
       return const ['nfl', 'movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
     }
-    if (comp.contains('tenis') || comp.contains('wta') || comp.contains('atp')) {
+    if (comp.contains('padel') || event.sport == SportKind.padel) {
+      return const ['padel', 'redbull', 'movistardeportes', 'mdeportes', 'vamos'];
+    }
+    if (comp.contains('tenis') ||
+        comp.contains('wta') ||
+        comp.contains('atp') ||
+        event.sport == SportKind.tennis) {
       return const ['eurosport', 'movistardeportes', 'mdeportes', 'vamos'];
     }
     if (comp.contains('ufc')) {
@@ -1731,23 +1795,27 @@ class SportsEventsService {
         combined.contains('acb');
   }
 
-  /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) when multiple
-  /// variants of the same logical channel are grouped under one title.
+  /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) and empty
+  /// brackets (`()`, `[]`, `{}`) when displaying a logical channel title.
   static String cleanLogicalChannelName(String rawName, int variantCount) {
     final cleaned = ChannelNameNormalizer.cleanDisplayName(rawName);
-    if (variantCount <= 1) return cleaned;
-    final stripped = cleaned
-        .replaceAll(
-          RegExp(
-            r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(RegExp(r'\s{2,}'), ' ')
+    var result = cleaned;
+    if (variantCount > 1) {
+      result = result.replaceAll(
+        RegExp(
+          r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
+          caseSensitive: false,
+        ),
+        '',
+      );
+    }
+    final sanitized = result
+        .replaceAll(RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]'), ' ')
+        .replaceAll(RegExp(r'^[\|\-:\s]+'), '')
         .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
-    return stripped.isNotEmpty ? stripped : cleaned;
+    return sanitized.isNotEmpty ? sanitized : cleaned;
   }
 
   // =========================================================================
@@ -2469,6 +2537,15 @@ class SportsEventsService {
   }
 
   static SportKind _detectSportKind(String norm) {
+    if (_isPadelText(norm)) {
+      return SportKind.padel;
+    }
+    if (norm.contains('nfl') ||
+        norm.contains('super bowl') ||
+        norm.contains('futbol americano') ||
+        norm.contains('american football')) {
+      return SportKind.americanFootball;
+    }
     if (norm.contains('euroliga') ||
         norm.contains('euroleague') ||
         norm.contains('baloncesto') ||
@@ -2496,12 +2573,14 @@ class SportsEventsService {
         norm.contains('australian open') ||
         norm.contains('open de australia') ||
         norm.contains('copa davis') ||
-        norm.contains('ufc') ||
+        norm.contains('masters 1000')) {
+      return SportKind.tennis;
+    }
+    if (norm.contains('ufc') ||
         norm.contains('boxeo') ||
         norm.contains('tour de francia') ||
         norm.contains('vuelta a espana') ||
-        norm.contains('giro de italia') ||
-        norm.contains('nfl')) {
+        norm.contains('giro de italia')) {
       return SportKind.other;
     }
     if (norm.contains('futbol') ||
@@ -2612,4 +2691,51 @@ class ParsedEpgEvent {
     required this.awayTeam,
     required this.dedupeKey,
   });
+}
+
+Future<List<T>> _mapPool<T>(
+  List<Future<T> Function()> tasks,
+  int concurrency,
+) async {
+  if (tasks.isEmpty) return <T>[];
+  final results = List<T?>.filled(tasks.length, null);
+  var next = 0;
+
+  Future<void> worker() async {
+    while (true) {
+      final i = next;
+      next += 1;
+      if (i >= tasks.length) return;
+      results[i] = await tasks[i]();
+    }
+  }
+
+  final workerCount = concurrency < tasks.length ? concurrency : tasks.length;
+  await Future.wait(List.generate(workerCount, (_) => worker()));
+  return [for (final item in results) item as T];
+}
+
+class _HttpGate {
+  _HttpGate(this.maxConcurrent);
+
+  final int maxConcurrent;
+  int _active = 0;
+  final List<Completer<void>> _waiters = [];
+
+  Future<T> run<T>(Future<T> Function() action) async {
+    if (_active >= maxConcurrent) {
+      final waiter = Completer<void>();
+      _waiters.add(waiter);
+      await waiter.future;
+    }
+    _active += 1;
+    try {
+      return await action();
+    } finally {
+      _active -= 1;
+      if (_waiters.isNotEmpty) {
+        _waiters.removeAt(0).complete();
+      }
+    }
+  }
 }

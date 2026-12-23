@@ -14,6 +14,7 @@ import '../../player/iptv_player_controller.dart';
 import '../player_screen/widgets/audio_subtitle_dialog.dart';
 import 'mobile_cast_sheet.dart';
 import 'mobile_theme.dart';
+import '../../core/utils/app_log.dart';
 
 /// Controller exposed to [KromaMobileShell] so Back gestures and Home/Favorites
 /// taps can coordinate Live TV browsing state cleanly.
@@ -160,7 +161,8 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
         _selectedEpgDayIndex = todayIdx;
         _loadingEpg = false;
       });
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/mobile/mobile_live_tv_tab.dart: swallowed error', e, st);
       if (!mounted) return;
       setState(() {
         _channelEpg = const [];

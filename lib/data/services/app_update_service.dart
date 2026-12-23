@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
+import '../../core/utils/app_log.dart';
 
 enum UpdateCheckStatus {
   upToDate,
@@ -227,7 +228,8 @@ class AppUpdateService {
           }
           return _cachedVersion!;
         }
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
         // Fallback to constant
       }
     }
@@ -248,7 +250,8 @@ class AppUpdateService {
       final ok = await _androidChannel
           .invokeMethod<bool>('canRequestPackageInstalls');
       return ok ?? false;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
       return false;
     }
   }
@@ -257,7 +260,9 @@ class AppUpdateService {
     if (!Platform.isAndroid) return;
     try {
       await _androidChannel.invokeMethod<bool>('openInstallPermissionSettings');
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> ignoreVersion(String version) async {
@@ -299,7 +304,8 @@ class AppUpdateService {
         if (cdnResp.statusCode == 200) {
           resp = cdnResp;
         }
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
         // Fall through to GitHub REST API
       }
 
@@ -438,7 +444,9 @@ class AppUpdateService {
                 entity.path.endsWith('.part'))) {
           try {
             await entity.delete();
-          } catch (_) {}
+          } catch (e, st) {
+            AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
+          }
         }
       }
     }
@@ -498,7 +506,9 @@ class AppUpdateService {
       await sink?.close();
       try {
         if (await partFile.exists()) await partFile.delete();
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
+      }
       rethrow;
     } finally {
       client.close();
@@ -680,7 +690,8 @@ try {
       final probe = File(p.join(installDir, '.kroma_update_write_test.tmp'));
       await probe.writeAsString('ok', flush: true);
       await probe.delete();
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
       return 'Sin permisos de escritura en $installDir.\n'
           'Ejecuta KromaTV como administrador o extrae manualmente: ${zipFile.path}';
     }
@@ -700,7 +711,9 @@ try {
     for (final oldLog in [logFile, bootstrapLogFile]) {
       try {
         if (await oldLog.exists()) await oldLog.delete();
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/app_update_service.dart: swallowed error', e, st);
+      }
     }
 
     final script = buildWindowsUpdaterPowerShellScript(

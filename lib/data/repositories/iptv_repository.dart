@@ -19,6 +19,7 @@ import '../parsers/xmltv_parser.dart';
 import '../parsers/xtream_client.dart';
 import '../services/media_metadata_service.dart';
 import '../services/vod_taxonomy.dart';
+import '../../core/utils/app_log.dart';
 
 class ImportProgress {
   final String message;
@@ -893,7 +894,8 @@ class IptvRepository {
           offsetMinutes: saved.epgOffsetMinutes,
           onProgress: onProgress,
         );
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/repositories/iptv_repository.dart: swallowed error', e, st);
         // Keep channels usable even if remote EPG temporarily fails
         onProgress?.call(
           ImportProgress(

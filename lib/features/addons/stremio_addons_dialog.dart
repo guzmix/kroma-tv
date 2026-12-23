@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/stremio_addon.dart';
 import '../../data/services/stremio_addon_service.dart';
+import '../../core/utils/app_log.dart';
 
 /// Local management of user-supplied Stremio-compatible stream addons.
 class StremioAddonsDialog extends StatefulWidget {
@@ -98,7 +99,8 @@ class _StremioAddonsDialogState extends State<StremioAddonsDialog> {
         _busy = false;
         _error = e.message;
       });
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/addons/stremio_addons_dialog.dart: swallowed error', e, st);
       if (!mounted) return;
       setState(() {
         _busy = false;
@@ -123,7 +125,8 @@ class _StremioAddonsDialogState extends State<StremioAddonsDialog> {
         _busy = false;
         _status = 'Addon eliminado.';
       });
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/addons/stremio_addons_dialog.dart: swallowed error', e, st);
       if (!mounted) return;
       setState(() {
         _busy = false;

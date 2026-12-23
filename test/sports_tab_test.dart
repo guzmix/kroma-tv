@@ -16,6 +16,7 @@ import 'package:kroma_tv/data/services/sports_events_service.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/features/sports/sports_tab_view.dart';
+import 'package:kroma_tv/features/sports/widgets/sports_visual_widgets.dart';
 
 class _StubSportsScheduleNotifier extends SportsScheduleNotifier {
   final SportsScheduleState initial;
@@ -699,7 +700,7 @@ void main() {
 
         final nflEv = snap.events.firstWhere((e) => e.competition == 'NFL');
         expect(nflEv.hasMatchup, isTrue);
-        expect(nflEv.sport, SportKind.other);
+        expect(nflEv.sport, SportKind.americanFootball);
         expect(nflEv.homeTeam, 'Philadelphia Eagles');
         expect(nflEv.awayTeam, 'Houston Texans');
         expect(nflEv.homeAbbr, 'PHI');
@@ -884,7 +885,7 @@ void main() {
     );
 
     test(
-      'AppDatabase.getSportsEpgWindowMap stays read-only on schema v8 and filters sports/DIRECTO rows',
+      'AppDatabase.getSportsEpgWindowMap stays read-only on schema v9 and filters sports/DIRECTO rows',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
         addTearDown(db.closeForTesting);
@@ -892,7 +893,7 @@ void main() {
         final raw = await db.database;
         final version = (await raw.rawQuery('PRAGMA user_version'))
             .first['user_version'];
-        expect(version, 8);
+        expect(version, 9);
 
         final nowUtc = DateTime.now().toUtc();
         await db.replaceEpgData(
@@ -982,9 +983,24 @@ void main() {
         });
 
         final daznVariants = [
-          _makeChannel(id: 101, name: 'DAZN 1 4K', number: 1),
-          _makeChannel(id: 102, name: 'DAZN 1 FHD', number: 2),
-          _makeChannel(id: 103, name: 'DAZN 1 HD', number: 3),
+          _makeChannel(
+            id: 101,
+            name: '(4K) DAZN 1',
+            groupName: '02 · DEPORTES · FAVORITOS',
+            number: 1,
+          ),
+          _makeChannel(
+            id: 102,
+            name: '(FHD) DAZN 1',
+            groupName: '09 · M+ DEPORTES Y DAZN',
+            number: 2,
+          ),
+          _makeChannel(
+            id: 103,
+            name: 'DAZN 1 HD',
+            groupName: '09 · M+ DEPORTES Y DAZN',
+            number: 3,
+          ),
         ];
 
         final liveMatch = buildLiveMatchEvent(daznVariants);
@@ -1020,36 +1036,77 @@ void main() {
         );
         await tester.pump();
 
-        // Sections, scores, channel versions badge, and filter chips are rendered
-        expect(find.text('Deportes'), findsOneWidget);
+        // Compact header removes redundant "Deportes" title and "Próximos eventos"
+        // divider; competition badge lives on top-left artwork and bottom meta
+        // prioritizes time + sanitized channel without version counts.
+        expect(find.text('Deportes'), findsNothing);
+        expect(find.text('Próximos eventos'), findsNothing);
         expect(find.text('En directo ahora'), findsOneWidget);
-        expect(find.text('Próximos eventos'), findsOneWidget);
-        expect(find.text('Real Madrid'), findsOneWidget);
-        expect(find.text('FC Barcelona'), findsOneWidget);
-        expect(find.text('DAZN 1'), findsOneWidget);
-        expect(find.text('3 versiones'), findsOneWidget);
-        expect(find.text('Ver ahora'), findsOneWidget);
-        expect(find.text('Buscar canal'), findsOneWidget);
+        expect(find.text('LaLiga'), findsOneWidget);
+        expect(find.text('NBA'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsOneWidget);
+        expect(find.textContaining('• DAZN 1'), findsOneWidget);
+        expect(find.textContaining('DAZN 1 (3)'), findsNothing);
+        expect(find.text('Ver ahora'), findsNothing);
+        expect(find.text('Buscar canal'), findsNothing);
 
-        // Tapping multi-version event opens the channel version picker dialog
-        await tester.tap(find.text('Ver ahora'));
+        // Clean broken channel prefixes like "() M+ VAMOS"
+        expect(
+          SportsEventsService.cleanLogicalChannelName('(FHD) M+ VAMOS', 2),
+          'M+ VAMOS',
+        );
+        expect(
+          SportsEventsService.cleanLogicalChannelName('() M+ VAMOS', 1),
+          'M+ VAMOS',
+        );
+
+        // Sanitization unit checks for channel titles & M3U groups
+        expect(formatCleanChannelTitle('(FHD) DAZN 1'), 'DAZN 1');
+        expect(formatCleanChannelTitle('DAZN 1 HD'), 'DAZN 1');
+        expect(formatCleanChannelTitle('(SD) DAZN 1'), 'DAZN 1');
+        expect(formatCleanChannelTitle('() M+ VAMOS'), 'M+ VAMOS');
+        expect(
+          formatCleanM3uGroupName('02 · DEPORTES · FAVORITOS'),
+          'Favoritos',
+        );
+        expect(
+          formatCleanM3uGroupName('09 · M+ DEPORTES Y DAZN'),
+          'M+ Deportes y DAZN',
+        );
+
+        // Tapping the compact multi-version card directly opens the refactored
+        // signal picker modal: matchup headline, competition subtitle, grouped
+        // channel header once, cleaned M3U origin rows, and resolution pills.
+        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
         await tester.pumpAndSettle();
-        expect(find.text('Elegir canal'), findsOneWidget);
-        expect(find.text('DAZN 1 4K'), findsOneWidget);
-        expect(find.text('DAZN 1 FHD'), findsOneWidget);
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('LaLiga · Elegir señal'), findsOneWidget);
+        expect(find.text('DAZN 1'), findsOneWidget);
+        expect(find.text('Recomendado'), findsOneWidget);
+        expect(find.text('Sugerido'), findsNothing);
+        expect(find.text('Favoritos'), findsOneWidget);
+        expect(find.text('M+ Deportes y DAZN'), findsNWidgets(2));
+        expect(find.text('4K'), findsOneWidget);
+        expect(find.text('FHD'), findsOneWidget);
+        expect(find.text('(FHD) DAZN 1'), findsNothing);
 
-        await tester.tap(find.text('DAZN 1 FHD'));
+        await tester.tap(find.text('FHD'));
         await tester.pumpAndSettle();
         expect(playedChannel?.id, 102);
 
         // Filtering by Baloncesto hides LaLiga match and shows NBA match
         await tester.tap(find.text('Baloncesto'));
         await tester.pump();
-        expect(find.text('Real Madrid'), findsNothing);
-        expect(find.text('Los Angeles Lakers'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('Los Angeles Lakers vs Boston Celtics'), findsOneWidget);
 
-        // Tapping "Buscar canal" triggers search callback with event query
-        await tester.tap(find.text('Buscar canal'));
+        // New dedicated sport filter chips are rendered
+        expect(find.text('Fútbol americano'), findsOneWidget);
+        expect(find.text('Tenis'), findsOneWidget);
+        expect(find.text('Pádel'), findsOneWidget);
+
+        // Tapping a card without matched EPG channels triggers search directly
+        await tester.tap(find.text('Los Angeles Lakers vs Boston Celtics'));
         await tester.pump();
         expect(searchedQuery, 'Lakers');
       },
@@ -1131,14 +1188,14 @@ void main() {
         // Both days appear in the Day Calendar Rail and both matches render
         expect(find.text('Hoy'), findsWidgets);
         expect(find.text('Mañana'), findsWidgets);
-        expect(find.text('Sevilla'), findsOneWidget);
-        expect(find.text('Liverpool'), findsOneWidget);
+        expect(find.text('Sevilla vs Real Betis'), findsOneWidget);
+        expect(find.text('Liverpool vs Arsenal'), findsOneWidget);
 
         // Selecting "Mañana" in the Day Calendar Rail filters out today's match
         await tester.tap(find.text('Mañana').first);
         await tester.pump();
-        expect(find.text('Sevilla'), findsNothing);
-        expect(find.text('Liverpool'), findsOneWidget);
+        expect(find.text('Sevilla vs Real Betis'), findsNothing);
+        expect(find.text('Liverpool vs Arsenal'), findsOneWidget);
       },
     );
 
@@ -1193,8 +1250,8 @@ void main() {
         await tester.pump();
 
         expect(find.text('Fórmula 1'), findsOneWidget);
+        expect(find.textContaining('• Carrera'), findsOneWidget);
         expect(find.text('Spanish GP'), findsOneWidget);
-        expect(find.text('Carrera'), findsOneWidget);
         expect(find.text('Circuit de Barcelona-Catalunya'), findsOneWidget);
         expect(find.text('VS'), findsNothing);
       },
@@ -1243,10 +1300,107 @@ void main() {
         await tester.pump();
 
         expect(find.text('En directo ahora'), findsOneWidget);
-        await tester.tap(find.text('Ver ahora'));
+        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
         await tester.pump();
         expect(playedChannel?.id, 201);
-        expect(find.text('Elegir canal'), findsNothing);
+        expect(find.text('LaLiga · Elegir señal'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'filters American Football, Tennis, and Padel independently via dedicated chips',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final future = DateTime.now().toUtc().add(const Duration(hours: 2));
+        final nflEvent = SportEvent(
+          id: 'nfl-1',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          title: 'Bears vs Packers',
+          homeTeam: 'Bears',
+          awayTeam: 'Packers',
+          startTimeUtc: future,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'NFL',
+        );
+        final tennisEvent = SportEvent(
+          id: 'tennis-1',
+          sport: SportKind.tennis,
+          source: SportEventSource.espn,
+          competition: 'Tenis',
+          title: 'Alcaraz vs Sinner',
+          homeTeam: 'Alcaraz',
+          awayTeam: 'Sinner',
+          startTimeUtc: future,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Alcaraz',
+        );
+        final padelEvent = SportEvent(
+          id: 'padel-1',
+          sport: SportKind.padel,
+          source: SportEventSource.espn,
+          competition: 'Premier Padel',
+          title: 'Coello / Tapia vs Galán / Chingotto',
+          homeTeam: 'Coello / Tapia',
+          awayTeam: 'Galán / Chingotto',
+          startTimeUtc: future,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Premier Padel',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [nflEvent, tennisEvent, padelEvent],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        await tester.tap(find.text('Fútbol americano'));
+        await tester.pump();
+        expect(find.text('Bears vs Packers'), findsOneWidget);
+        expect(find.text('Alcaraz vs Sinner'), findsNothing);
+        expect(find.text('Coello / Tapia vs Galán / Chingotto'), findsNothing);
+
+        await tester.tap(find.text('Tenis').first);
+        await tester.pump();
+        expect(find.text('Bears vs Packers'), findsNothing);
+        expect(find.text('Alcaraz vs Sinner'), findsOneWidget);
+        expect(find.text('Coello / Tapia vs Galán / Chingotto'), findsNothing);
+
+        await tester.ensureVisible(find.text('Pádel'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Pádel'));
+        await tester.pump();
+        expect(find.text('Bears vs Packers'), findsNothing);
+        expect(find.text('Alcaraz vs Sinner'), findsNothing);
+        expect(find.text('Coello / Tapia vs Galán / Chingotto'), findsOneWidget);
       },
     );
 

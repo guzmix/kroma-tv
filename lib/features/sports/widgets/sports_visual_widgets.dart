@@ -1,3 +1,5 @@
+import 'dart:ui' show ImageFilter;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,9 +10,7 @@ import '../../../data/services/sports_team_branding.dart';
 import '../../mobile/mobile_theme.dart';
 
 /// Resolves a club hex string (e.g. `"A50044"`) into a muted broadcast tint,
-/// falling back to a deterministic low-saturation tonal hue derived from the
-/// team name so every club has an authentic, cinema-quiet visual signature
-/// without using hardcoded opaque hex literals in UI widgets.
+/// falling back to a deterministic tonal hue derived from the team name.
 Color resolveClubAccentColor(String? colorHex, String seedName) {
   final parsed = _parseHexRgb(colorHex);
   if (parsed != null) {
@@ -28,8 +28,63 @@ Color resolveClubAccentColor(String? colorHex, String seedName) {
   return HSLColor.fromAHSL(1.0, hue, 0.34, 0.48).toColor();
 }
 
-/// Resolves a competition's signature broadcast accent color (used at low alpha
-/// for the top hairline rail, tournament crest frame, and Event Pass backdrop).
+/// Resolves muted, dark-UI-calibrated left/right panel colors for a diagonal
+/// split sports card. Uses subdued club colors when available and stepped
+/// neutral dark surfaces when missing, offsetting nearly identical club hues so
+/// the diagonal cut always stays clean.
+({Color left, Color right}) resolveDiagonalTeamColors({
+  required String? homeColorHex,
+  required String? awayColorHex,
+  required bool isMobile,
+}) {
+  final neutralLeft =
+      isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
+  final neutralRight =
+      isMobile ? MobileColors.logoWell : AppColors.surfaceLift;
+
+  final leftParsed = _parseHexRgb(homeColorHex);
+  final rightParsed = _parseHexRgb(awayColorHex);
+
+  final left =
+      leftParsed != null ? _calibratePanelColor(leftParsed) : neutralLeft;
+  var right =
+      rightParsed != null ? _calibratePanelColor(rightParsed) : neutralRight;
+
+  final hslL = HSLColor.fromColor(left);
+  final hslR = HSLColor.fromColor(right);
+  final rawHueDiff = (hslL.hue - hslR.hue).abs();
+  final hueDiff = rawHueDiff > 180 ? 360 - rawHueDiff : rawHueDiff;
+  final lightDiff = (hslL.lightness - hslR.lightness).abs();
+  final bothNeutralish = hslL.saturation < 0.14 && hslR.saturation < 0.14;
+
+  if ((bothNeutralish || hueDiff < 24) && lightDiff < 0.08) {
+    final targetLightness = hslR.lightness > 0.24
+        ? (hslR.lightness - 0.08).clamp(0.14, 0.30)
+        : (hslR.lightness + 0.08).clamp(0.14, 0.30);
+    right = hslR.withLightness(targetLightness).toColor();
+  }
+
+  return (left: left, right: right);
+}
+
+Color _calibratePanelColor(Color raw) {
+  final hsl = HSLColor.fromColor(raw);
+  // Preserve neutral white/silver/black club palettes as calm matte slate.
+  if (hsl.saturation < 0.14) {
+    return hsl
+        .withSaturation(hsl.saturation.clamp(0.0, 0.06))
+        .withLightness(hsl.lightness.clamp(0.17, 0.27))
+        .toColor();
+  }
+  // Subdue vivid greens/oranges/yellows/blues so crests and competition badges
+  // stand out cleanly in dark mode.
+  return hsl
+      .withSaturation(hsl.saturation.clamp(0.22, 0.50))
+      .withLightness(hsl.lightness.clamp(0.18, 0.28))
+      .toColor();
+}
+
+/// Resolves a competition's signature broadcast accent color.
 Color resolveCompetitionAccentColor(String competition, SportKind sport) {
   final norm = SportsEventsService.normalizeSearchText(competition);
   final branding = SportsBrandingCatalog.lookupCompetition(norm);
@@ -40,6 +95,9 @@ Color resolveCompetitionAccentColor(String competition, SportKind sport) {
   return switch (sport) {
     SportKind.football => AppColors.signalAmber,
     SportKind.basketball => AppColors.signalAmber,
+    SportKind.americanFootball => AppColors.signalAmber,
+    SportKind.tennis => AppColors.signalAmber,
+    SportKind.padel => AppColors.signalAmber,
     SportKind.motorsport => AppColors.onAirRed,
     SportKind.other => AppColors.signalAmber,
   };
@@ -51,6 +109,220 @@ String? resolveCompetitionLogoUrl(SportEvent event) {
   if (direct != null && direct.isNotEmpty) return direct;
   final norm = SportsEventsService.normalizeSearchText(event.competition);
   return SportsBrandingCatalog.lookupCompetitionLogo(norm);
+}
+
+/// Concise display name for the top-left competition badge inside each card.
+String formatShortCompetitionName(String competition) {
+  final trimmed = competition.trim();
+  final norm = SportsEventsService.normalizeSearchText(trimmed);
+  return switch (norm) {
+    'champions league' => 'Champions',
+    'europa league' => 'Europa League',
+    'conference league' => 'Conference',
+    'liga endesa acb' => 'Liga Endesa',
+    'laliga hypermotion' => 'LaLiga 2',
+    'supercopa de espana' => 'Supercopa',
+    _ => trimmed,
+  };
+}
+
+/// Strips broken empty brackets (`()`, `[]`, `{}`) and stray punctuation from
+/// IPTV channel display names (e.g. `"() M+ VAMOS"` -> `"M+ VAMOS"`).
+String sanitizeSportChannelName(String raw) {
+  return raw
+      .replaceAll(RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]'), ' ')
+      .replaceAll(RegExp(r'^[\|\-:\s]+'), '')
+      .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
+      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .trim();
+}
+
+/// Strips resolution/quality tags and broken brackets from a channel title so
+/// modal headers and rows stay clean (e.g. `"(FHD) DAZN 1"` -> `"DAZN 1"`,
+/// `"() M+ VAMOS"` -> `"M+ VAMOS"`).
+String formatCleanChannelTitle(String rawName) {
+  final stripped = rawName
+      .replaceAll(
+        RegExp(r'\s*\[(Geo-blocked|Not 24/7)\]', caseSensitive: false),
+        '',
+      )
+      .replaceAll(
+        RegExp(
+          r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|576p|576i|480p|50fps|60fps|25fps|raw|vip|backup)\b',
+          caseSensitive: false,
+        ),
+        '',
+      );
+  final clean = sanitizeSportChannelName(stripped);
+  return clean.isNotEmpty ? clean : sanitizeSportChannelName(rawName);
+}
+
+const Set<String> _preservedAcronyms = {
+  'M+',
+  'DAZN',
+  'TV',
+  'ESPN',
+  'NBA',
+  'NFL',
+  'NHL',
+  'MLB',
+  'UFC',
+  'WWE',
+  'F1',
+  'ACB',
+  'PPV',
+  'VIP',
+  'UHD',
+  'FHD',
+  'HD',
+  'SD',
+  '4K',
+  'ES',
+  'UK',
+  'US',
+  'USA',
+  'EU',
+  'UEFA',
+  'FIFA',
+  'ATP',
+  'WTA',
+  'FIP',
+  'TDP',
+  'RTVE',
+  'GOL',
+  'BBC',
+  'ITV',
+  'TNT',
+  'CBS',
+  'NBC',
+  'ABC',
+  'FOX',
+  'SKY',
+};
+
+const Map<String, String> _specialBrandCasings = {
+  'LALIGA': 'LaLiga',
+  'MOVISTAR+': 'Movistar+',
+  'MOVISTAR': 'Movistar',
+  'EUROSPORT': 'Eurosport',
+  'MOTOGP': 'MotoGP',
+  'BEIN': 'beIN',
+};
+
+const Set<String> _lowercaseSpanishConnectors = {
+  'y',
+  'e',
+  'o',
+  'u',
+  'de',
+  'del',
+  'la',
+  'las',
+  'lo',
+  'los',
+  'el',
+  'en',
+  'por',
+  'para',
+  'con',
+  'sin',
+  'a',
+  'al',
+};
+
+/// Cleans numeric sorting prefixes and ALL-CAPS noise from M3U group names
+/// when rendering channel picker rows:
+/// - `"02 · DEPORTES · FAVORITOS"` -> `"Favoritos"`
+/// - `"09 · M+ DEPORTES Y DAZN"` -> `"M+ Deportes y DAZN"`
+String formatCleanM3uGroupName(String rawGroup) {
+  final trimmed = rawGroup.trim();
+  if (trimmed.isEmpty) return 'General';
+
+  final rawSegments = trimmed
+      .split(RegExp(r'\s*[·|•>/]\s*'))
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toList();
+
+  final cleanedSegments = <String>[];
+  for (final seg in rawSegments) {
+    final noNumPrefix = seg
+        .replaceFirst(RegExp(r'^\d{1,3}\s*[\.\-–—:·\|]*\s*'), '')
+        .trim();
+    if (noNumPrefix.isEmpty) continue;
+    cleanedSegments.add(noNumPrefix);
+  }
+
+  if (cleanedSegments.isEmpty) return 'General';
+
+  final lastNorm = SportsEventsService.normalizeSearchText(cleanedSegments.last);
+  if (lastNorm == 'favoritos' ||
+      lastNorm == 'favorites' ||
+      lastNorm == 'fav' ||
+      lastNorm == 'favs') {
+    return 'Favoritos';
+  }
+
+  if (cleanedSegments.length > 1) {
+    final firstNorm =
+        SportsEventsService.normalizeSearchText(cleanedSegments.first);
+    if (firstNorm == 'deportes' ||
+        firstNorm == 'sports' ||
+        firstNorm == 'sport') {
+      cleanedSegments.removeAt(0);
+    }
+  }
+
+  return cleanedSegments.map(_smartTitleCaseM3uSegment).join(' · ');
+}
+
+String _smartTitleCaseM3uSegment(String segment) {
+  final lettersOnly = segment.replaceAll(RegExp(r'[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]'), '');
+  final hasLower = lettersOnly.contains(RegExp(r'[a-záéíóúüñ]'));
+  if (hasLower) return segment;
+
+  final words = segment.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  final formatted = <String>[];
+  for (var i = 0; i < words.length; i++) {
+    final word = words[i];
+    final upper = word.toUpperCase();
+    if (_specialBrandCasings.containsKey(upper)) {
+      formatted.add(_specialBrandCasings[upper]!);
+      continue;
+    }
+    if (_preservedAcronyms.contains(upper)) {
+      formatted.add(upper);
+      continue;
+    }
+    final lower = word.toLowerCase();
+    if (i > 0 && _lowercaseSpanishConnectors.contains(lower)) {
+      formatted.add(lower);
+      continue;
+    }
+    if (lower.length == 1) {
+      formatted.add(upper);
+      continue;
+    }
+    formatted.add('${lower[0].toUpperCase()}${lower.substring(1)}');
+  }
+  return formatted.join(' ');
+}
+
+/// Returns true if a signal belongs to Favorites (either marked favorite or
+/// originating from a Favorites M3U group).
+bool isFavoriteChannelGroup(String groupName, {bool isFavoriteFlag = false}) {
+  if (isFavoriteFlag) return true;
+  final norm = SportsEventsService.normalizeSearchText(groupName);
+  return norm.contains('favorit') || norm == 'fav' || norm == 'favs';
+}
+
+/// Clean event headline for modal headers (e.g. `"Bears vs Packers"` or
+/// `"Spanish GP"`).
+String formatModalEventTitle(SportEvent event) {
+  if (event.hasMatchup) {
+    return '${event.homeTeam} vs ${event.awayTeam}';
+  }
+  return parseEventPassTitle(event.title).headline;
 }
 
 Color? _parseHexRgb(String? raw) {
@@ -69,136 +341,238 @@ IconData sportKindIcon(SportKind kind) {
   return switch (kind) {
     SportKind.football => Icons.sports_soccer_rounded,
     SportKind.basketball => Icons.sports_basketball_rounded,
+    SportKind.americanFootball => Icons.sports_football_rounded,
+    SportKind.tennis => Icons.sports_tennis_rounded,
+    SportKind.padel => Icons.sports_tennis_outlined,
     SportKind.motorsport => Icons.sports_motorsports_rounded,
     SportKind.other => Icons.emoji_events_outlined,
   };
 }
 
-/// Large, broadcast-grade team crest medallion.
-///
-/// Renders the official transparent PNG crest over a subtle club-tinted halo.
-/// When a team has no online logo, renders a bespoke heraldic shield with a
-/// crisp `BarlowCondensed` 3-letter monogram instead of a generic icon.
-class SportTeamCrest extends StatelessWidget {
-  final String teamName;
-  final String? logoUrl;
-  final String? abbr;
-  final String? colorHex;
-  final SportKind sport;
-  final double size;
+/// Apple TV / YouTube TV-inspired diagonal split artwork for two-team matchups:
+/// subdued diagonal color cut with subtle downward darkening scrim, top-left
+/// frosted competition pill, and centered flat team crests without halos.
+class DiagonalMatchupArtwork extends StatelessWidget {
+  final SportEvent event;
   final bool isMobile;
 
-  const SportTeamCrest({
+  const DiagonalMatchupArtwork({
     super.key,
-    required this.teamName,
-    required this.logoUrl,
-    required this.abbr,
-    required this.colorHex,
-    required this.sport,
-    this.size = 56,
+    required this.event,
     this.isMobile = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final accent = resolveClubAccentColor(colorHex, teamName);
-    final wellColor =
-        isMobile ? MobileColors.logoWell : AppColors.surfaceElevated;
-    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
-    final url = logoUrl?.trim();
-    final monogram = (abbr != null && abbr!.trim().isNotEmpty)
-        ? abbr!.trim().toUpperCase()
-        : SportsBrandingCatalog.buildMonogram(teamName);
-
-    final fallback = _HeraldicShieldBadge(
-      monogram: monogram,
-      accent: accent,
-      size: size * 0.78,
+    final colors = resolveDiagonalTeamColors(
+      homeColorHex: event.homeColorHex,
+      awayColorHex: event.awayColorHex,
+      isMobile: isMobile,
     );
 
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: RadialGradient(
-          colors: [
-            accent.withValues(alpha: 0.20),
-            wellColor.withValues(alpha: 0.92),
-          ],
-          stops: const [0.0, 0.88],
-        ),
-        border: Border.all(
-          color: accent.withValues(alpha: 0.28),
-          width: 1,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: accent.withValues(alpha: 0.14),
-            blurRadius: size * 0.32,
-            spreadRadius: 0,
-          ),
-        ],
-      ),
-      child: Container(
-        margin: const EdgeInsets.all(2),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: hairline, width: 0.6),
-        ),
-        padding: EdgeInsets.all(size * 0.13),
-        alignment: Alignment.center,
-        child: (url != null && url.isNotEmpty)
-            ? CachedNetworkImage(
-                imageUrl: url,
-                fit: BoxFit.contain,
-                memCacheWidth: (size * 2.5).round(),
-                fadeInDuration: AppMotion.duration(
-                  context,
-                  const Duration(milliseconds: 140),
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final crestSize = (constraints.maxHeight * 0.44).clamp(40.0, 56.0);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                painter: _DiagonalSplitPainter(
+                  leftColor: colors.left,
+                  rightColor: colors.right,
                 ),
-                placeholder: (_, _) => fallback,
-                errorWidget: (_, _, _) => fallback,
-              )
-            : fallback,
+              ),
+              const _ArtworkDarkeningScrim(),
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: FlatTeamCrest(
+                            teamName: event.homeTeam!,
+                            logoUrl: event.homeLogoUrl,
+                            abbr: event.homeAbbr,
+                            size: crestSize,
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Center(
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 6),
+                          child: FlatTeamCrest(
+                            teamName: event.awayTeam!,
+                            logoUrl: event.awayLogoUrl,
+                            abbr: event.awayAbbr,
+                            size: crestSize,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _CompetitionCornerBadge(event: event),
+              _ArtworkStatusOverlay(event: event),
+            ],
+          );
+        },
       ),
     );
   }
 }
 
-class _HeraldicShieldBadge extends StatelessWidget {
-  final String monogram;
-  final Color accent;
-  final double size;
+/// Clean diagonal split artwork for non-matchup sports events (F1, MotoGP,
+/// Tennis, UFC, Cycling) with subdued competition planes, top-left competition
+/// pill, and centered flat emblem.
+class DiagonalCompetitionArtwork extends StatelessWidget {
+  final SportEvent event;
+  final bool isMobile;
 
-  const _HeraldicShieldBadge({
-    required this.monogram,
-    required this.accent,
-    required this.size,
+  const DiagonalCompetitionArtwork({
+    super.key,
+    required this.event,
+    this.isMobile = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final fontSize = (size * 0.34).round().clamp(12, 24).toDouble();
-    return SizedBox(
-      width: size,
-      height: size,
-      child: CustomPaint(
-        painter: _ShieldPainter(accent: accent),
-        child: Center(
-          child: Padding(
-            padding: EdgeInsets.only(bottom: size * 0.06),
-            child: Text(
-              monogram,
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              style: TextStyle(
-                fontFamily: AppFonts.display,
-                fontSize: fontSize,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.8,
-                color: AppColors.ink,
-                height: 1.0,
+    final accent = resolveCompetitionAccentColor(event.competition, event.sport);
+    final hsl = HSLColor.fromColor(_calibratePanelColor(accent));
+    final leftColor = hsl.toColor();
+    final rightColor = hsl
+        .withLightness((hsl.lightness - 0.06).clamp(0.12, 0.24))
+        .toColor();
+
+    return AspectRatio(
+      aspectRatio: 16 / 9,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final emblemSize = (constraints.maxHeight * 0.44).clamp(40.0, 56.0);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                painter: _DiagonalSplitPainter(
+                  leftColor: leftColor,
+                  rightColor: rightColor,
+                ),
+              ),
+              const _ArtworkDarkeningScrim(),
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: Center(
+                  child: CompetitionLogoBadge(
+                    logoUrl: resolveCompetitionLogoUrl(event),
+                    sport: event.sport,
+                    accentColor: AppColors.ink,
+                    size: emblemSize,
+                    withWell: false,
+                    isMobile: isMobile,
+                  ),
+                ),
+              ),
+              _CompetitionCornerBadge(event: event),
+              _ArtworkStatusOverlay(event: event),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Subtle downward darkening wash (14% -> 26%) over diagonal club colors so
+/// vivid palettes stay dark-mode comfortable and crests/badges stay crisp.
+class _ArtworkDarkeningScrim extends StatelessWidget {
+  const _ArtworkDarkeningScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                Colors.black.withValues(alpha: 0.14),
+                Colors.black.withValues(alpha: 0.26),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Frosted dark pill anchored to the top-left corner of each card's color area
+/// showing the competition emblem (when available) + concise league name.
+class _CompetitionCornerBadge extends StatelessWidget {
+  final SportEvent event;
+
+  const _CompetitionCornerBadge({required this.event});
+
+  @override
+  Widget build(BuildContext context) {
+    final logoUrl = resolveCompetitionLogoUrl(event);
+    final label = formatShortCompetitionName(event.competition);
+
+    return Positioned(
+      left: 10,
+      top: 10,
+      right: 10,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadii.sm),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+              color: Colors.black.withValues(alpha: 0.55),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (logoUrl != null && logoUrl.isNotEmpty) ...[
+                    CachedNetworkImage(
+                      imageUrl: logoUrl,
+                      width: 14,
+                      height: 14,
+                      fit: BoxFit.contain,
+                      memCacheWidth: 42,
+                      fadeInDuration: AppMotion.duration(
+                        context,
+                        const Duration(milliseconds: 100),
+                      ),
+                      placeholder: (_, _) => const SizedBox(width: 14, height: 14),
+                      errorWidget: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -208,49 +582,204 @@ class _HeraldicShieldBadge extends StatelessWidget {
   }
 }
 
-class _ShieldPainter extends CustomPainter {
-  final Color accent;
-  const _ShieldPainter({required this.accent});
+class _DiagonalSplitPainter extends CustomPainter {
+  final Color leftColor;
+  final Color rightColor;
+
+  const _DiagonalSplitPainter({
+    required this.leftColor,
+    required this.rightColor,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final path = Path()
-      ..moveTo(w * 0.5, h * 0.06)
-      ..lineTo(w * 0.88, h * 0.20)
-      ..lineTo(w * 0.84, h * 0.58)
-      ..quadraticBezierTo(w * 0.78, h * 0.82, w * 0.5, h * 0.94)
-      ..quadraticBezierTo(w * 0.22, h * 0.82, w * 0.16, h * 0.58)
-      ..lineTo(w * 0.12, h * 0.20)
+    final topSplit = w * 0.555;
+    final bottomSplit = w * 0.445;
+
+    final leftPath = Path()
+      ..moveTo(0, 0)
+      ..lineTo(topSplit, 0)
+      ..lineTo(bottomSplit, h)
+      ..lineTo(0, h)
       ..close();
 
-    final fillPaint = Paint()
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          accent.withValues(alpha: 0.36),
-          AppColors.surface.withValues(alpha: 0.94),
-        ],
-      ).createShader(Rect.fromLTWH(0, 0, w, h));
-
-    final strokePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4
-      ..color = accent.withValues(alpha: 0.72);
-
-    canvas.drawPath(path, fillPaint);
-    canvas.drawPath(path, strokePaint);
+    // Fill full canvas with rightColor first so anti-aliasing along the seam
+    // never reveals a 1px background gap.
+    canvas.drawRect(
+      Rect.fromLTWH(0, 0, w, h),
+      Paint()
+        ..color = rightColor
+        ..isAntiAlias = true,
+    );
+    canvas.drawPath(
+      leftPath,
+      Paint()
+        ..color = leftColor
+        ..isAntiAlias = true,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _ShieldPainter oldDelegate) =>
-      oldDelegate.accent != accent;
+  bool shouldRepaint(covariant _DiagonalSplitPainter oldDelegate) =>
+      oldDelegate.leftColor != leftColor ||
+      oldDelegate.rightColor != rightColor;
 }
 
-/// Official competition/league emblem rendered cleanly in a framed dark
-/// medallion tinted subtly by the tournament's signature hue.
+class _ArtworkStatusOverlay extends StatelessWidget {
+  final SportEvent event;
+
+  const _ArtworkStatusOverlay({required this.event});
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = event.statusDetail?.trim();
+    final hasExtraClock = detail != null &&
+        detail.isNotEmpty &&
+        detail.toLowerCase() != 'en directo';
+
+    return Stack(
+      children: [
+        if (event.isLive)
+          Positioned(
+            left: 10,
+            bottom: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.onAirRed,
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+              ),
+              child: Text(
+                hasExtraClock ? 'EN DIRECTO · $detail' : 'EN DIRECTO',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.canvas,
+                  height: 1.1,
+                ),
+              ),
+            ),
+          )
+        else if (event.isFinished)
+          Positioned(
+            left: 10,
+            bottom: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.canvas.withValues(alpha: 0.84),
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+              ),
+              child: const Text(
+                'FINAL',
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.5,
+                  color: AppColors.inkSecondary,
+                  height: 1.1,
+                ),
+              ),
+            ),
+          ),
+        if (event.hasScore)
+          Positioned(
+            right: 10,
+            bottom: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.canvas.withValues(alpha: 0.86),
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+              ),
+              child: Text(
+                '${event.homeScore} - ${event.awayScore}',
+                style: const TextStyle(
+                  fontFamily: AppFonts.display,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.6,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.ink,
+                  height: 1.05,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Clean, flat team crest with zero radial halo, circular frame, or drop glow.
+/// Falls back to a crisp `BarlowCondensed` monogram when no logo URL exists.
+class FlatTeamCrest extends StatelessWidget {
+  final String teamName;
+  final String? logoUrl;
+  final String? abbr;
+  final double size;
+
+  const FlatTeamCrest({
+    super.key,
+    required this.teamName,
+    required this.logoUrl,
+    required this.abbr,
+    this.size = 52,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final url = logoUrl?.trim();
+    final monogram = (abbr != null && abbr!.trim().isNotEmpty)
+        ? abbr!.trim().toUpperCase()
+        : SportsBrandingCatalog.buildMonogram(teamName);
+
+    final fallback = Center(
+      child: Text(
+        monogram,
+        maxLines: 1,
+        overflow: TextOverflow.clip,
+        style: TextStyle(
+          fontFamily: AppFonts.display,
+          fontSize: (size * 0.44).round().clamp(16, 26).toDouble(),
+          fontWeight: FontWeight.w700,
+          letterSpacing: 1.0,
+          color: AppColors.ink,
+          height: 1.0,
+        ),
+      ),
+    );
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: (url != null && url.isNotEmpty)
+          ? CachedNetworkImage(
+              imageUrl: url,
+              fit: BoxFit.contain,
+              memCacheWidth: (size * 2.5).round(),
+              fadeInDuration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 120),
+              ),
+              placeholder: (_, _) => fallback,
+              errorWidget: (_, _, _) => fallback,
+            )
+          : fallback,
+    );
+  }
+}
+
+/// Official competition/league emblem. Used flat inside diagonal artwork
+/// (`withWell: false`) or framed inside channel picker headers (`withWell: true`).
 class CompetitionLogoBadge extends StatelessWidget {
   final String? logoUrl;
   final SportKind sport;
@@ -275,7 +804,7 @@ class CompetitionLogoBadge extends StatelessWidget {
     final tint = accentColor ?? AppColors.signalAmber;
     final Widget iconFallback = Icon(
       sportKindIcon(sport),
-      size: withWell ? size * 0.54 : size * 0.78,
+      size: withWell ? size * 0.54 : size * 0.72,
       color: tint,
     );
 
@@ -309,7 +838,8 @@ class CompetitionLogoBadge extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         color: wellBg.withValues(alpha: 0.85),
-        borderRadius: BorderRadius.circular(size >= 40 ? AppRadii.lg : AppRadii.md),
+        borderRadius:
+            BorderRadius.circular(size >= 40 ? AppRadii.lg : AppRadii.md),
         border: Border.all(
           color: tint.withValues(alpha: 0.36),
           width: 1,
@@ -321,226 +851,9 @@ class CompetitionLogoBadge extends StatelessWidget {
   }
 }
 
-/// Prominent tournament identity header displayed on every sports card:
-/// framed official league/tournament emblem + crisp title + optional venue.
-class TournamentIdentityHeader extends StatelessWidget {
-  final SportEvent event;
-  final bool large;
-  final bool isMobile;
-
-  const TournamentIdentityHeader({
-    super.key,
-    required this.event,
-    this.large = false,
-    this.isMobile = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = resolveCompetitionAccentColor(event.competition, event.sport);
-    final logoUrl = resolveCompetitionLogoUrl(event);
-    final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        CompetitionLogoBadge(
-          logoUrl: logoUrl,
-          sport: event.sport,
-          accentColor: accent,
-          size: large ? 34 : 28,
-          withWell: true,
-          isMobile: isMobile,
-        ),
-        const SizedBox(width: 10),
-        Flexible(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                event.competition,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: large ? 14 : 13,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                  height: 1.15,
-                ),
-              ),
-              if (event.venue != null && event.venue!.isNotEmpty) ...[
-                const SizedBox(height: 1),
-                Text(
-                  event.venue!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w400,
-                    color: inkSecondary,
-                    height: 1.15,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// Ultra-subtle ghosted competition emblem rendered in the background of each
-/// card arena to give unmistakable tournament presence without visual clutter.
-class TournamentWatermarkCrest extends StatelessWidget {
-  final SportEvent event;
-  final double size;
-  final double opacity;
-
-  const TournamentWatermarkCrest({
-    super.key,
-    required this.event,
-    this.size = 116,
-    this.opacity = 0.065,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final url = resolveCompetitionLogoUrl(event);
-    final accent = resolveCompetitionAccentColor(event.competition, event.sport);
-
-    return IgnorePointer(
-      child: Opacity(
-        opacity: opacity,
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: (url != null && url.isNotEmpty)
-              ? CachedNetworkImage(
-                  imageUrl: url,
-                  fit: BoxFit.contain,
-                  memCacheWidth: (size * 1.8).round(),
-                  placeholder: (_, _) => const SizedBox.shrink(),
-                  errorWidget: (_, _, _) => Icon(
-                    sportKindIcon(event.sport),
-                    size: size * 0.72,
-                    color: accent,
-                  ),
-                )
-              : Icon(
-                  sportKindIcon(event.sport),
-                  size: size * 0.72,
-                  color: accent,
-                ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Architectural discipline-tailored vector backdrop for non-matchup
-/// Broadcast Event Pass cards (Motorsport apex lines, Tennis/Pádel court lines,
-/// or subtle stadium contour arcs). Kept ultra-quiet (`6–9%` alpha).
-class EventDisciplineBackdropPainter extends CustomPainter {
-  final SportKind sport;
-  final String competitionNormalized;
-  final Color accent;
-
-  const EventDisciplineBackdropPainter({
-    required this.sport,
-    required this.competitionNormalized,
-    required this.accent,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final linePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..color = accent.withValues(alpha: 0.13);
-
-    final faintPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8
-      ..color = AppColors.ink.withValues(alpha: 0.05);
-
-    if (sport == SportKind.motorsport) {
-      // Sweeping racing apex curves + subtle start-grid ticks
-      for (var i = 0; i < 3; i++) {
-        final dy = i * 11.0;
-        final path = Path()
-          ..moveTo(size.width * 0.42, size.height + 6)
-          ..quadraticBezierTo(
-            size.width * 0.64,
-            size.height * 0.24 + dy,
-            size.width + 10,
-            size.height * 0.14 + dy,
-          );
-        canvas.drawPath(path, i == 0 ? linePaint : faintPaint);
-      }
-      // Subtle telemetry ticks along top-right corner
-      for (var i = 0; i < 5; i++) {
-        final x = size.width - 20 - (i * 12.0);
-        canvas.drawLine(
-          Offset(x, 12),
-          Offset(x + 5, 12),
-          faintPaint,
-        );
-      }
-      return;
-    }
-
-    if (competitionNormalized.contains('tenis') ||
-        competitionNormalized.contains('atp') ||
-        competitionNormalized.contains('wta') ||
-        competitionNormalized.contains('padel')) {
-      // Minimalist angled court baseline & service-box geometry
-      final rect = Rect.fromLTWH(
-        size.width * 0.56,
-        14,
-        size.width * 0.42,
-        size.height - 28,
-      );
-      canvas.drawRect(rect, faintPaint);
-      canvas.drawLine(
-        Offset(rect.left, rect.center.dy),
-        Offset(rect.right, rect.center.dy),
-        linePaint,
-      );
-      canvas.drawLine(
-        Offset(rect.center.dx, rect.top),
-        Offset(rect.center.dx, rect.bottom),
-        faintPaint,
-      );
-      return;
-    }
-
-    // Broadcast stadium contour arcs for general / cycling / combat / golf events
-    final center = Offset(size.width * 0.86, size.height * 0.52);
-    for (var i = 1; i <= 3; i++) {
-      canvas.drawCircle(
-        center,
-        size.height * (0.28 * i),
-        i == 2 ? linePaint : faintPaint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant EventDisciplineBackdropPainter oldDelegate) =>
-      oldDelegate.sport != sport ||
-      oldDelegate.competitionNormalized != competitionNormalized ||
-      oldDelegate.accent != accent;
-}
-
 /// Splits a non-matchup event title (e.g. `"Spanish GP · Race"` or
 /// `"Gran Premio de Italia - Clasificación"`) into headline + optional session
-/// tag for the editorial Broadcast Event Pass.
+/// tag for the card metadata line.
 ({String headline, String? sessionTag}) parseEventPassTitle(String rawTitle) {
   final trimmed = rawTitle.trim();
   final dotIdx = trimmed.indexOf('·');
@@ -577,7 +890,7 @@ String _translateMotorsportSession(String raw) {
 }
 
 /// Compact dark tile rendering the real IPTV channel logo (`ch.logoUrl`) with a
-/// sharp `BarlowCondensed` monogram fallback, matching `ChannelLogoTile`.
+/// sharp `BarlowCondensed` monogram fallback (used inside channel pickers).
 class SportChannelLogoWell extends StatelessWidget {
   final String? logoUrl;
   final String channelName;
@@ -651,8 +964,44 @@ class SportChannelLogoWell extends StatelessWidget {
   }
 }
 
+/// Clean single-line bottom metadata prioritizing kickoff time and sanitized
+/// channel name without repeating the competition or redundant "HOY," prefix:
+/// e.g. `17:00 • M+ Baloncesto 3` or `14:00 • Carrera • DAZN F1`.
+String formatCardMetaLine(
+  SportEvent event, {
+  String? sessionTag,
+}) {
+  final parts = <String>[formatClockHm(event.startTimeLocal)];
+
+  if (sessionTag != null && sessionTag.trim().isNotEmpty) {
+    parts.add(sessionTag.trim());
+  }
+
+  if (event.hasChannels) {
+    final channelLabel =
+        sanitizeSportChannelName(event.matchedChannels.first.displayName);
+    if (channelLabel.isNotEmpty) {
+      parts.add(channelLabel);
+    }
+  }
+
+  return parts.join(' • ');
+}
+
+/// Concise single-line label for the compact Date filter rail:
+/// `Hoy`, `Mañana`, `Vie 25`, `Sáb 26`, ...
+String formatCompactDayChipLabel(DateTime day, DateTime nowLocal) {
+  const shortDays = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+  final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
+  final diff = day.difference(today).inDays;
+  if (diff == 0) return 'Hoy';
+  if (diff == 1) return 'Mañana';
+  if (diff == -1) return 'Ayer';
+  return '${shortDays[(day.weekday - 1).clamp(0, 6)]} ${day.day}';
+}
+
 /// Formats a local [DateTime] into a concise Spanish relative countdown (e.g.
-/// `En 45 min`, `En 2h 15m`, `Mañana`) for upcoming event cards.
+/// `En 45 min`, `En 2h 15m`, `Mañana`).
 String formatRelativeCountdown(DateTime startLocal, DateTime nowLocal) {
   final diff = startLocal.difference(nowLocal);
   if (diff.inMinutes <= 0) return 'Comienza ya';
@@ -712,13 +1061,4 @@ String formatEditorialDayTitle(DateTime day, DateTime nowLocal) {
   if (diff == -1) return 'Ayer, $wd ${day.day} de $mo';
   final capWd = '${wd[0].toUpperCase()}${wd.substring(1)}';
   return '$capWd ${day.day} de $mo';
-}
-
-String formatDayPillWeekday(DateTime day, DateTime nowLocal) {
-  const short = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
-  final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
-  final diff = day.difference(today).inDays;
-  if (diff == 0) return 'Hoy';
-  if (diff == 1) return 'Mañana';
-  return short[(day.weekday - 1).clamp(0, 6)];
 }

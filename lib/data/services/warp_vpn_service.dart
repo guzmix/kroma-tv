@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/utils/app_log.dart';
 
 enum WarpVpnState {
   disconnected,
@@ -201,7 +202,9 @@ class WarpVpnService {
           return first;
         }
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/warp_vpn_service.dart: swallowed error', e, st);
+    }
     return null;
   }
 
@@ -394,7 +397,8 @@ class WarpVpnService {
       try {
         final ok = await _channel.invokeMethod<bool>('openExternalWarpOrSettings');
         return ok ?? false;
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/warp_vpn_service.dart: swallowed error', e, st);
         return false;
       }
     }
@@ -406,7 +410,8 @@ class WarpVpnService {
           mode: ProcessStartMode.detached,
         );
         return true;
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/warp_vpn_service.dart: swallowed error', e, st);
         return false;
       }
     }

@@ -6,6 +6,7 @@ import '../../core/constants/app_constants.dart';
 import '../../data/models/sport_event.dart';
 import '../../data/services/sports_events_service.dart';
 import '../../player/iptv_player_controller.dart';
+import '../../core/utils/app_log.dart';
 
 final sportsEventsServiceProvider = Provider<SportsEventsService>((ref) {
   return SportsEventsService();
@@ -200,23 +201,18 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
 
     try {
       final nowUtc = DateTime.now().toUtc();
-      final results = await Future.wait<dynamic>([
+      final (channels, sportsEpgMap) = await (
         repo.getChannelsForGroup(AppConstants.groupAll, playlistId: activePlId),
         repo.getSportsEpgWindowMap(
           nowUtc.subtract(const Duration(hours: 2)),
           nowUtc.add(const Duration(days: 7)),
         ),
-      ]);
+      ).wait;
       if (token != _loadToken) return;
 
-      final channels = results[0] as List<dynamic>;
-      final sportsEpgMap = results[1] as Map<String, List<dynamic>>;
-
       final snap = await service.loadEvents(
-        channels: channels.cast(),
-        sportsEpgWindowMap: {
-          for (final kv in sportsEpgMap.entries) kv.key: kv.value.cast(),
-        },
+        channels: channels,
+        sportsEpgWindowMap: sportsEpgMap,
         forceRefreshApi: forceApi,
       );
       if (token != _loadToken) return;
@@ -230,7 +226,26 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         apiAvailable: snap.apiAvailable,
         clearError: true,
       );
-    } catch (_) {
+
+      if (service.dynamicLogoLookupEnabled) {
+        unawaited(() async {
+          try {
+            final enriched = await service.enrichMissingLogosDynamically(
+              snap.events,
+            );
+            if (token != _loadToken) return;
+            state = state.copyWith(events: enriched);
+          } catch (e, st) {
+            AppLog.swallowed(
+              'lib/features/sports/sports_provider.dart: logo enrichment failed',
+              e,
+              st,
+            );
+          }
+        }());
+      }
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/sports/sports_provider.dart: swallowed error', e, st);
       if (token != _loadToken) return;
       state = state.copyWith(
         isLoading: false,

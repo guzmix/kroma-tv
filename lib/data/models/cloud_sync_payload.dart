@@ -1,3 +1,5 @@
+import '../../core/utils/secret_box.dart';
+import '../../core/utils/xtream_credential_codec.dart';
 import '../models/playlist_source.dart';
 
 /// Cloud-portable representation of a user's IPTV playlist source.
@@ -65,19 +67,19 @@ class CloudPlaylistEntry {
   }
 
   Map<String, Object?> toJson() => {
-        'name': name,
-        'type': type.name,
-        'url_or_path': urlOrPath,
-        if (epgUrl != null && epgUrl!.isNotEmpty) 'epg_url': epgUrl,
-        if (xtreamServerUrl != null && xtreamServerUrl!.isNotEmpty)
-          'xtream_server_url': xtreamServerUrl,
-        if (xtreamUsername != null && xtreamUsername!.isNotEmpty)
-          'xtream_username': xtreamUsername,
-        if (xtreamPassword != null && xtreamPassword!.isNotEmpty)
-          'xtream_password': xtreamPassword,
-        'user_agent': userAgent,
-        'epg_offset_minutes': epgOffsetMinutes,
-      };
+    'name': name,
+    'type': type.name,
+    'url_or_path': urlOrPath,
+    if (epgUrl != null && epgUrl!.isNotEmpty) 'epg_url': epgUrl,
+    if (xtreamServerUrl != null && xtreamServerUrl!.isNotEmpty)
+      'xtream_server_url': xtreamServerUrl,
+    if (xtreamUsername != null && xtreamUsername!.isNotEmpty)
+      'xtream_username': xtreamUsername,
+    // xtream_password is intentionally omitted from plaintext JSON. Cloud
+    // uploads add an encrypted value in [CloudSyncPayload.toSupabaseRow].
+    'user_agent': userAgent,
+    'epg_offset_minutes': epgOffsetMinutes,
+  };
 
   factory CloudPlaylistEntry.fromJson(Map<String, dynamic> json) {
     final typeName = (json['type'] as String?) ?? PlaylistType.m3uUrl.name;
@@ -116,11 +118,11 @@ class CloudChannelRef {
       streamUrl.trim().isNotEmpty ? streamUrl.trim() : 'norm:$normalizedName';
 
   Map<String, Object?> toJson() => {
-        'stream_url': streamUrl,
-        'normalized_name': normalizedName,
-        'name': name,
-        if (lastWatchedMs != null) 'last_watched_ms': lastWatchedMs,
-      };
+    'stream_url': streamUrl,
+    'normalized_name': normalizedName,
+    'name': name,
+    if (lastWatchedMs != null) 'last_watched_ms': lastWatchedMs,
+  };
 
   factory CloudChannelRef.fromJson(Map<String, dynamic> json) {
     return CloudChannelRef(
@@ -154,13 +156,13 @@ class CloudVodRef {
       : '$contentType|$normalizedTitle|${seasonNumber ?? -1}|${episodeNumber ?? -1}';
 
   Map<String, Object?> toJson() => {
-        'content_type': contentType,
-        'stream_url': streamUrl,
-        'normalized_title': normalizedTitle,
-        if (seriesName != null) 'series_name': seriesName,
-        if (seasonNumber != null) 'season_number': seasonNumber,
-        if (episodeNumber != null) 'episode_number': episodeNumber,
-      };
+    'content_type': contentType,
+    'stream_url': streamUrl,
+    'normalized_title': normalizedTitle,
+    if (seriesName != null) 'series_name': seriesName,
+    if (seasonNumber != null) 'season_number': seasonNumber,
+    if (episodeNumber != null) 'episode_number': episodeNumber,
+  };
 
   factory CloudVodRef.fromJson(Map<String, dynamic> json) {
     return CloudVodRef(
@@ -204,17 +206,17 @@ class CloudVodProgress {
       : '$contentType|$normalizedTitle|${seasonNumber ?? -1}|${episodeNumber ?? -1}';
 
   Map<String, Object?> toJson() => {
-        'content_type': contentType,
-        'stream_url': streamUrl,
-        'normalized_title': normalizedTitle,
-        if (seriesName != null) 'series_name': seriesName,
-        if (seasonNumber != null) 'season_number': seasonNumber,
-        if (episodeNumber != null) 'episode_number': episodeNumber,
-        'resume_position_sec': resumePositionSec,
-        'duration_sec': durationSec,
-        'last_watched_ms': lastWatchedMs,
-        'is_watched': isWatched,
-      };
+    'content_type': contentType,
+    'stream_url': streamUrl,
+    'normalized_title': normalizedTitle,
+    if (seriesName != null) 'series_name': seriesName,
+    if (seasonNumber != null) 'season_number': seasonNumber,
+    if (episodeNumber != null) 'episode_number': episodeNumber,
+    'resume_position_sec': resumePositionSec,
+    'duration_sec': durationSec,
+    'last_watched_ms': lastWatchedMs,
+    'is_watched': isWatched,
+  };
 
   factory CloudVodProgress.fromJson(Map<String, dynamic> json) {
     final rawWatched = json['is_watched'];
@@ -264,20 +266,20 @@ class CloudSeriesAudioPref {
   String get naturalKey => seriesKey.trim().toLowerCase();
 
   Map<String, Object?> toJson() => {
-        'content_type': embeddedContentType,
-        'stream_url': '',
-        'normalized_title': seriesKey,
-        'last_watched_ms': 0,
-        'series_key': seriesKey,
-        'series_name': seriesName,
-        if (preset != null) 'preset': preset,
-        if (audioLang != null) 'audio_lang': audioLang,
-        if (audioLabel != null) 'audio_label': audioLabel,
-        if (subtitleLang != null) 'subtitle_lang': subtitleLang,
-        if (subtitleLabel != null) 'subtitle_label': subtitleLabel,
-        'subtitle_disabled': subtitleDisabled,
-        'updated_at_ms': updatedAtMs,
-      };
+    'content_type': embeddedContentType,
+    'stream_url': '',
+    'normalized_title': seriesKey,
+    'last_watched_ms': 0,
+    'series_key': seriesKey,
+    'series_name': seriesName,
+    if (preset != null) 'preset': preset,
+    if (audioLang != null) 'audio_lang': audioLang,
+    if (audioLabel != null) 'audio_label': audioLabel,
+    if (subtitleLang != null) 'subtitle_lang': subtitleLang,
+    if (subtitleLabel != null) 'subtitle_label': subtitleLabel,
+    'subtitle_disabled': subtitleDisabled,
+    'updated_at_ms': updatedAtMs,
+  };
 
   factory CloudSeriesAudioPref.fromJson(Map<String, dynamic> json) {
     final rawDisabled = json['subtitle_disabled'];
@@ -285,7 +287,8 @@ class CloudSeriesAudioPref {
         ? rawDisabled
         : (rawDisabled is num ? rawDisabled.toInt() == 1 : false);
     return CloudSeriesAudioPref(
-      seriesKey: (json['series_key'] as String?) ??
+      seriesKey:
+          (json['series_key'] as String?) ??
           (json['normalized_title'] as String?) ??
           '',
       seriesName: (json['series_name'] as String?) ?? '',
@@ -386,13 +389,12 @@ class CloudSyncPayload {
   /// favorites, hidden groups and audio preferences, while merging VOD
   /// progress with [local] so newer local watch/unwatch timestamps survive
   /// an epoch adoption.
-  CloudSyncPayload mergeAuthoritativeWithLocalProgress(
-    CloudSyncPayload local,
-  ) {
+  CloudSyncPayload mergeAuthoritativeWithLocalProgress(CloudSyncPayload local) {
     return copyWith(
-      vodProgress: _mergeVodProgressLists(vodProgress, local.vodProgress)
-          .take(2000)
-          .toList(),
+      vodProgress: _mergeVodProgressLists(
+        vodProgress,
+        local.vodProgress,
+      ).take(2000).toList(),
       updatedAtUtc: DateTime.now().toUtc(),
     );
   }
@@ -420,10 +422,7 @@ class CloudSyncPayload {
       favChMap[c.naturalKey] = c;
     }
 
-    final hiddenSet = <String>{
-      ...remote.hiddenGroups,
-      ...hiddenGroups,
-    };
+    final hiddenSet = <String>{...remote.hiddenGroups, ...hiddenGroups};
 
     final recentMap = <String, CloudChannelRef>{};
     void addRecent(CloudChannelRef c) {
@@ -441,9 +440,7 @@ class CloudSyncPayload {
       addRecent(c);
     }
     final mergedRecents = recentMap.values.toList()
-      ..sort(
-        (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
-      );
+      ..sort((a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0));
 
     final favVodMap = <String, CloudVodRef>{};
     for (final v in remote.favoriteVods) {
@@ -490,34 +487,129 @@ class CloudSyncPayload {
   }
 
   Map<String, Object?> toSupabaseRow(String userId) => {
-        'user_id': userId,
-        'playlists': playlists.map((e) => e.toJson()).toList(),
-        'favorite_channels': favoriteChannels.map((e) => e.toJson()).toList(),
-        'hidden_groups': hiddenGroups,
-        'recent_channels': recentChannels.map((e) => e.toJson()).toList(),
-        'favorite_vods': favoriteVods.map((e) => e.toJson()).toList(),
-        // Series audio/subtitle preferences are embedded alongside vod_progress
-        // with `content_type: 'series_audio_pref'` and `last_watched_ms: 0` so
-        // existing Supabase tables sync seamlessly without requiring manual SQL migrations
-        // and older app versions safely ignore them.
-        'vod_progress': [
-          ...vodProgress.map((e) => e.toJson()),
-          ...seriesAudioPrefs.map((e) => e.toJson()),
-        ],
-        'sync_epoch': syncEpoch,
-        'updated_at': (updatedAtUtc ?? DateTime.now().toUtc()).toIso8601String(),
-      };
+    'user_id': userId,
+        'playlists': playlists
+            .map((e) => _protectPlaylistJson(e, userId))
+            .toList(),
+    'favorite_channels': favoriteChannels
+        .map((e) => _protectStreamJson(e.toJson(), userId))
+        .toList(),
+    'hidden_groups': hiddenGroups,
+    'recent_channels': recentChannels
+        .map((e) => _protectStreamJson(e.toJson(), userId))
+        .toList(),
+    'favorite_vods': favoriteVods
+        .map((e) => _protectStreamJson(e.toJson(), userId))
+        .toList(),
+    // Series audio/subtitle preferences are embedded alongside vod_progress
+    // with `content_type: 'series_audio_pref'` and `last_watched_ms: 0` so
+    // existing Supabase tables sync seamlessly without requiring manual SQL migrations
+    // and older app versions safely ignore them.
+    'vod_progress': [
+      ...vodProgress.map((e) => _protectStreamJson(e.toJson(), userId)),
+      ...seriesAudioPrefs.map((e) => e.toJson()),
+    ],
+    'sync_epoch': syncEpoch,
+    'updated_at': (updatedAtUtc ?? DateTime.now().toUtc()).toIso8601String(),
+  };
+
+  static Map<String, Object?> _protectPlaylistJson(
+    CloudPlaylistEntry entry,
+    String userId,
+  ) {
+    final out = Map<String, Object?>.from(entry.toJson());
+    final password = entry.xtreamPassword;
+    if (password != null && password.isNotEmpty) {
+      out['xtream_password'] = SecretBox.encryptForCloud(password, userId);
+    }
+    out['url_or_path'] =
+        XtreamCredentialCodec.protectCloud(
+          out['url_or_path'] as String?,
+          userId,
+        ) ??
+        '';
+    if (out['epg_url'] != null) {
+      out['epg_url'] = XtreamCredentialCodec.protectCloud(
+        out['epg_url'] as String?,
+        userId,
+      );
+    }
+    return out;
+  }
+
+  static Map<String, Object?> _protectStreamJson(
+    Map<String, Object?> json,
+    String userId,
+  ) {
+    final out = Map<String, Object?>.from(json);
+    if (out['stream_url'] != null) {
+      out['stream_url'] =
+          XtreamCredentialCodec.protectCloud(
+            out['stream_url'] as String?,
+            userId,
+          ) ??
+          '';
+    }
+    return out;
+  }
+
+  static Map<String, dynamic> _revealPlaylistJson(
+    Map<String, dynamic> json,
+    String userId,
+  ) {
+    final out = Map<String, dynamic>.from(json);
+    final password = out['xtream_password'] as String?;
+    if (password != null && password.isNotEmpty) {
+      out['xtream_password'] = XtreamCredentialCodec.revealCloud(
+        password,
+        userId,
+      );
+    }
+    out['url_or_path'] =
+        XtreamCredentialCodec.revealCloud(
+          out['url_or_path'] as String?,
+          userId,
+        ) ??
+        '';
+    if (out['epg_url'] != null) {
+      out['epg_url'] = XtreamCredentialCodec.revealCloud(
+        out['epg_url'] as String?,
+        userId,
+      );
+    }
+    return out;
+  }
+
+  static Map<String, dynamic> _revealStreamJson(
+    Map<String, dynamic> json,
+    String userId,
+  ) {
+    final out = Map<String, dynamic>.from(json);
+    if (out['stream_url'] != null) {
+      out['stream_url'] =
+          XtreamCredentialCodec.revealCloud(
+            out['stream_url'] as String?,
+            userId,
+          ) ??
+          '';
+    }
+    return out;
+  }
 
   factory CloudSyncPayload.fromSupabaseRow(Map<String, dynamic> row) {
+    final userId = (row['user_id'] as String?) ?? '';
+
     List<T> parseList<T>(
       Object? raw,
-      T Function(Map<String, dynamic>) mapper,
-    ) {
+      T Function(Map<String, dynamic>) mapper, {
+      Map<String, dynamic> Function(Map<String, dynamic>)? transform,
+    }) {
       if (raw is! List) return const [];
-      return raw
-          .whereType<Map>()
-          .map((m) => mapper(Map<String, dynamic>.from(m)))
-          .toList();
+      return raw.whereType<Map>().map((m) {
+        var map = Map<String, dynamic>.from(m);
+        if (transform != null) map = transform(map);
+        return mapper(map);
+      }).toList();
     }
 
     final rawHidden = row['hidden_groups'];
@@ -544,7 +636,9 @@ class CloudSyncPayload {
         if (map['content_type'] == CloudSeriesAudioPref.embeddedContentType) {
           recordPref(CloudSeriesAudioPref.fromJson(map));
         } else {
-          parsedProgress.add(CloudVodProgress.fromJson(map));
+          parsedProgress.add(
+            CloudVodProgress.fromJson(_revealStreamJson(map, userId)),
+          );
         }
       }
     }
@@ -559,13 +653,27 @@ class CloudSyncPayload {
 
     final updatedRaw = row['updated_at'] as String?;
     return CloudSyncPayload(
-      playlists: parseList(row['playlists'], CloudPlaylistEntry.fromJson),
-      favoriteChannels:
-          parseList(row['favorite_channels'], CloudChannelRef.fromJson),
+      playlists: parseList(
+        row['playlists'],
+        CloudPlaylistEntry.fromJson,
+        transform: (m) => _revealPlaylistJson(m, userId),
+      ),
+      favoriteChannels: parseList(
+        row['favorite_channels'],
+        CloudChannelRef.fromJson,
+        transform: (m) => _revealStreamJson(m, userId),
+      ),
       hiddenGroups: hidden,
-      recentChannels:
-          parseList(row['recent_channels'], CloudChannelRef.fromJson),
-      favoriteVods: parseList(row['favorite_vods'], CloudVodRef.fromJson),
+      recentChannels: parseList(
+        row['recent_channels'],
+        CloudChannelRef.fromJson,
+        transform: (m) => _revealStreamJson(m, userId),
+      ),
+      favoriteVods: parseList(
+        row['favorite_vods'],
+        CloudVodRef.fromJson,
+        transform: (m) => _revealStreamJson(m, userId),
+      ),
       vodProgress: parsedProgress,
       seriesAudioPrefs: audioPrefByKey.values.toList(),
       syncEpoch: (row['sync_epoch'] as String?) ?? '',

@@ -147,7 +147,7 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
         if (imdbRating != null && imdbRating! > 0)
           _InlineSourceScore(
             label: 'IMDb',
-            labelColor: const Color(0xFFD9B23B),
+            labelColor: AppColors.imdbGold,
             value: imdbRating!.toStringAsFixed(1),
             compact: compact,
           ),
@@ -269,7 +269,7 @@ class _LetterboxdDots extends StatelessWidget {
           width: 5.5,
           height: 5.5,
           decoration: const BoxDecoration(
-            color: Color(0xFFFF8000),
+            color: AppColors.letterboxdOrange,
             shape: BoxShape.circle,
           ),
         ),
@@ -278,7 +278,7 @@ class _LetterboxdDots extends StatelessWidget {
           width: 5.5,
           height: 5.5,
           decoration: const BoxDecoration(
-            color: Color(0xFF00E054),
+            color: AppColors.letterboxdGreen,
             shape: BoxShape.circle,
           ),
         ),
@@ -287,7 +287,7 @@ class _LetterboxdDots extends StatelessWidget {
           width: 5.5,
           height: 5.5,
           decoration: const BoxDecoration(
-            color: Color(0xFF40BCF4),
+            color: AppColors.letterboxdBlue,
             shape: BoxShape.circle,
           ),
         ),

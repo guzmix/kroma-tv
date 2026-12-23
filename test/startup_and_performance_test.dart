@@ -763,7 +763,7 @@ void main() {
 
   group('Phase 3: SQL single-scan summaries, safe indexes & UI ref.select isolation', () {
     test(
-      'AppDatabase keeps version 8, installs safe composite indexes, and single-scan getGroupSummaries matches exact counts',
+      'AppDatabase keeps version 9, installs safe composite indexes, and single-scan getGroupSummaries matches exact counts',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
         addTearDown(db.closeForTesting);
@@ -773,7 +773,7 @@ void main() {
         final raw = await db.database;
         final version = (await raw.rawQuery('PRAGMA user_version'))
             .first['user_version'];
-        expect(version, 8);
+        expect(version, 9);
 
         final indexRows = await raw.rawQuery(
           "SELECT name FROM sqlite_master WHERE type = 'index'",

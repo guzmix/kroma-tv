@@ -28,5 +28,8 @@ jobs:
       - name: Static analysis
         run: flutter analyze
 
+      - name: UI audit
+        run: python3 tool/ui_audit.py
+
       - name: Run unit & widget tests
         run: flutter test -r expanded

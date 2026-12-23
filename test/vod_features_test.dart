@@ -1127,14 +1127,14 @@ void main() {
     );
 
     test(
-      'AppDatabase keeps schema version 8 and settings table to avoid v1.4.1 downgrade crash',
+      'AppDatabase keeps schema version 9 and settings table to avoid v1.4.1 downgrade crash',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
         addTearDown(() => db.closeForTesting());
 
         final rawDb = await db.database;
         final versionRows = await rawDb.rawQuery('PRAGMA user_version');
-        expect(versionRows.first['user_version'], 8);
+        expect(versionRows.first['user_version'], 9);
 
         final settingsTable = await rawDb.rawQuery(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings'",

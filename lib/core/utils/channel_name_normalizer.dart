@@ -20,6 +20,20 @@ class ChannelNameNormalizer {
     'ñ': 'n', 'ç': 'c',
   };
 
+  /// Lowercases and strips accents while keeping spaces, for SQLite-safe search.
+  /// SQLite `LOWER()` is ASCII-only, so `FÚTBOL` / `FÓRMULA 1` never match
+  /// `'%fútbol%'` / `'%fórmula 1%'` unless both sides are folded first.
+  static String foldForSearch(String raw) {
+    if (raw.isEmpty) return '';
+    final lower = raw.toLowerCase();
+    final sb = StringBuffer();
+    for (var i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      sb.write(_accentMap[ch] ?? ch);
+    }
+    return sb.toString();
+  }
+
   /// Produces a compact canonical key for fuzzy channel <-> XMLTV matching.
   static String normalize(String raw) {
     if (raw.isEmpty) return '';

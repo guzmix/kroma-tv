@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/stremio_addon.dart';
 import '../../data/services/stremio_addon_service.dart';
+import '../../core/utils/app_log.dart';
 
 /// Lists direct https streams from installed Stremio addons for one movie.
 class StremioStreamsDialog extends StatefulWidget {
@@ -97,7 +98,8 @@ class _StremioStreamsDialogState extends State<StremioStreamsDialog> {
     try {
       await widget.onPlay(source);
       if (mounted) Navigator.of(context).pop();
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/addons/stremio_streams_dialog.dart: swallowed error', e, st);
       if (!mounted) return;
       setState(() {
         _playing = false;

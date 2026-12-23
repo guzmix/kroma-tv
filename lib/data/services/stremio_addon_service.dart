@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../models/stremio_addon.dart';
+import '../../core/utils/app_log.dart';
 
 class StremioAddonService {
   StremioAddonService._();
@@ -35,7 +36,8 @@ class StremioAddonService {
         }
       }
       return addons;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       return <StremioAddon>[];
     }
   }
@@ -93,7 +95,8 @@ class StremioAddonService {
       throw const StremioAddonException(
         'Se perdió la conexión al validar el addon.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'No se pudo validar el manifest del addon.',
       );
@@ -116,7 +119,8 @@ class StremioAddonService {
         throw const FormatException();
       }
       manifest = Map<String, dynamic>.from(decoded);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'El addon no devolvió un manifest JSON válido.',
       );
@@ -188,7 +192,8 @@ class StremioAddonService {
       throw const StremioAddonException(
         'Se perdió la conexión al consultar el addon.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'No se pudieron cargar los enlaces del addon.',
       );
@@ -209,7 +214,8 @@ class StremioAddonService {
       );
       if (decoded is! Map) throw const FormatException();
       root = Map<String, dynamic>.from(decoded);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'El addon devolvió una respuesta de streams inválida.',
       );
@@ -244,7 +250,8 @@ class StremioAddonService {
             timeout: timeout,
           );
           return (addonName: addon.name, sources: sources, failed: false);
-        } catch (_) {
+        } catch (e, st) {
+          AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
           return (
             addonName: addon.name,
             sources: const <StremioStreamSource>[],
@@ -295,7 +302,8 @@ class StremioAddonService {
       throw const StremioAddonException(
         'Se perdió la conexión al consultar subtítulos del addon.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'No se pudieron cargar los subtítulos del addon.',
       );
@@ -316,7 +324,8 @@ class StremioAddonService {
       );
       if (decoded is! Map) throw const FormatException();
       root = Map<String, dynamic>.from(decoded);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'El addon devolvió una respuesta de subtítulos inválida.',
       );
@@ -351,7 +360,8 @@ class StremioAddonService {
             timeout: timeout,
           );
           return (addonName: addon.name, sources: sources, failed: false);
-        } catch (_) {
+        } catch (e, st) {
+          AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
           return (
             addonName: addon.name,
             sources: const <StremioSubtitleSource>[],
@@ -408,7 +418,8 @@ class StremioAddonService {
       throw const StremioAddonException(
         'Se perdió la conexión al descargar el subtítulo.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
       throw const StremioAddonException(
         'No se pudo descargar el subtítulo.',
       );

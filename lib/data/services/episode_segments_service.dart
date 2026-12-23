@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import '../../core/utils/app_log.dart';
 
 class SegmentInterval {
   final Duration start;
@@ -145,7 +146,9 @@ class EpisodeSegmentsService {
           _memCache[key] = diskHit;
           return diskHit;
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
+      }
     }
 
     try {
@@ -170,7 +173,9 @@ class EpisodeSegmentsService {
         if (writeCache != null) {
           try {
             await writeCache!(key, parsed);
-          } catch (_) {}
+          } catch (e, st) {
+            AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
+          }
         }
         return parsed;
       }
@@ -180,10 +185,13 @@ class EpisodeSegmentsService {
         if (writeCache != null) {
           try {
             await writeCache!(key, EpisodeSegments.empty);
-          } catch (_) {}
+          } catch (e, st) {
+            AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
+          }
         }
       }
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
       // Never block playback on metadata/network errors.
     }
 
@@ -207,7 +215,8 @@ class EpisodeSegmentsService {
         outro: outro,
         source: 'introdb',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
       return EpisodeSegments.empty;
     }
   }
@@ -295,7 +304,8 @@ class EpisodeSegmentsService {
 
       if (intro == null && outro == null) return EpisodeSegments.empty;
       return EpisodeSegments(intro: intro, outro: outro, source: 'chapters');
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/episode_segments_service.dart: swallowed error', e, st);
       return EpisodeSegments.empty;
     }
   }

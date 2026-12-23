@@ -185,7 +185,12 @@ def main() -> int:
         for item in p0:
             print(f"  FAIL: {item}")
         return 1
-    print("  OK: All P0 UI gates passed.")
+    if warns:
+        for item in warns:
+            print(f"  FAIL: {item}")
+        print("  FAIL: P1 UI warnings must be resolved.")
+        return 1
+    print("  OK: All P0 UI gates passed with zero P1 warnings.")
     return 0
 
 

@@ -1026,7 +1026,12 @@ class SportsBrandingCatalog {
     return switch (sport) {
       SportKind.basketball => basketballTeams[canonicalName],
       SportKind.football => footballTeams[canonicalName],
-      SportKind.motorsport || SportKind.other => null,
+      SportKind.americanFootball ||
+      SportKind.tennis ||
+      SportKind.padel ||
+      SportKind.motorsport ||
+      SportKind.other =>
+        null,
     };
   }
 

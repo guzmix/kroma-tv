@@ -10,6 +10,7 @@ import '../../data/models/channel.dart';
 import '../../data/models/vod_item.dart';
 import '../../player/iptv_player_controller.dart';
 import 'mobile_theme.dart';
+import '../../core/utils/app_log.dart';
 
 // ============================================================================
 // MOVIES TAB
@@ -331,7 +332,8 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
         _lastPlaylistId = plId;
         _loading = false;
       });
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/mobile/mobile_vod_tabs.dart: swallowed error', e, st);
       if (mounted) setState(() => _loading = false);
     }
   }

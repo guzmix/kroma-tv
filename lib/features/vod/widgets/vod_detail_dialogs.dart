@@ -9,6 +9,7 @@ import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import 'vod_poster_card.dart';
+import '../../../core/utils/app_log.dart';
 
 /// Clean Cinema Detail Modal for Movies (zero chip boxes, unboxed ratings).
 class MovieDetailDialog extends ConsumerStatefulWidget {
@@ -468,7 +469,8 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
             .read(kromaControllerProvider.notifier)
             .enrichSeriesIfNeeded(_series, fetchCastIfMissing: true);
         if (mounted) setState(() => _series = enriched);
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/features/vod/widgets/vod_detail_dialogs.dart: swallowed error', e, st);
         // Metadata enrichment is best-effort and must not block episodes.
       }
     }
