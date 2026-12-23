@@ -1076,6 +1076,12 @@ class AppDatabase {
           "LOWER(COALESCE(category, '')) LIKE '%fútbol%' OR "
           "LOWER(COALESCE(category, '')) LIKE '%baloncesto%' OR "
           "LOWER(COALESCE(category, '')) LIKE '%motor%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%padel%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%pádel%' OR "
+          "LOWER(title) LIKE '%premier padel%' OR "
+          "LOWER(title) LIKE '%pádel%' OR "
+          "LOWER(title) LIKE '%padel%' OR "
+          "LOWER(title) LIKE '%hexagon cup%' OR "
           "UPPER(title) LIKE '%DIRECTO%'"
           ')',
       whereArgs: [fromMs, toMs],

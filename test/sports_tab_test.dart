@@ -248,7 +248,7 @@ void main() {
         );
 
         expect(snap.apiAvailable, isTrue);
-        expect(apiCalls, SportsEventsService.competitions.length);
+        expect(apiCalls, SportsEventsService.totalApiFeeds);
 
         // Must have El Clásico once (hybrid) + F1 GP once (with suggested DAZN F1)
         expect(snap.events, hasLength(2));
@@ -394,8 +394,16 @@ void main() {
         expect(euroleague.isLive, isTrue);
         expect(euroleague.sport, SportKind.basketball);
         expect(euroleague.competition, 'Euroliga');
+        expect(euroleague.competitionLogoUrl, isNotNull);
         expect(euroleague.homeTeam, 'Virtus');
         expect(euroleague.awayTeam, 'Real Madrid');
+        // Both Virtus Bologna and Real Madrid get OFFICIAL basketball crests
+        // (EuroLeague CDN), never football crests!
+        expect(euroleague.homeLogoUrl, contains('cortextech.io'));
+        expect(euroleague.awayLogoUrl, contains('incrowdsports.com'));
+        expect(euroleague.awayLogoUrl, isNot(contains('teamlogos/soccer')));
+        expect(euroleague.homeAbbr, 'VIR');
+        expect(euroleague.awayAbbr, 'RMB');
         expect(euroleague.matchedChannels, hasLength(1));
         expect(euroleague.matchedChannels.first.versionCount, 2);
         expect(
@@ -411,6 +419,315 @@ void main() {
         expect(tennis.homeTeam, 'Alcaraz');
         expect(tennis.awayTeam, 'Sinner');
         expect(tennis.matchedChannels.first.primaryChannel.name, 'Eurosport 1 FHD');
+      },
+    );
+
+    test(
+      'filters out unrecognized/minor EPG leagues & noise sports while capturing Premier Padel pair matchups even without DIRECTO prefix',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 16, 0);
+        final failingHttp = MockClient((_) async => throw Exception('offline'));
+        final service = SportsEventsService(
+          httpClient: failingHttp,
+          clock: () => nowUtc,
+        );
+
+        final channels = [
+          _makeChannel(id: 70, name: 'M+ Deportes FHD', tvgId: 'mdep.es'),
+          _makeChannel(id: 71, name: 'Eurosport 2 HD', tvgId: 'euro2.es'),
+        ];
+
+        final epgMap = {
+          'mdep.es': [
+            // Premier Padel match WITHOUT literal "DIRECTO" prefix -> MUST be kept!
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'Premier Padel Barcelona Finals: Coello/Tapia - Galán/Chingotto',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 4))
+                  .millisecondsSinceEpoch,
+            ),
+            // Unrecognized competition -> MUST be filtered out!
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Torneo amistoso: Equipo A - Equipo B',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 3))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+          'euro2.es': [
+            // Minor noise sport (Snooker / Darts) -> MUST be filtered out!
+            EpgProgram(
+              epgChannelId: 'euro2.es',
+              normalizedChannelKey: 'eurosport2',
+              title: 'DIRECTO Snooker: UK Championship',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 3))
+                  .millisecondsSinceEpoch,
+            ),
+            // Unknown league generic match -> MUST be filtered out!
+            EpgProgram(
+              epgChannelId: 'euro2.es',
+              normalizedChannelKey: 'eurosport2',
+              title: 'DIRECTO Club Local - Visitante FC',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 4))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: epgMap,
+        );
+
+        expect(snap.events, hasLength(1));
+        final padel = snap.events.first;
+        expect(padel.sport, SportKind.padel);
+        expect(padel.competition, 'Premier Padel');
+        expect(padel.homeTeam, 'Coello / Tapia');
+        expect(padel.awayTeam, 'Galán / Chingotto');
+        expect(padel.homeAbbr, 'C/T');
+        expect(padel.awayAbbr, 'G/C');
+        expect(padel.matchesFilter(SportsFilter.padel), isTrue);
+      },
+    );
+
+    test(
+      'discovers upcoming matchdays via ESPN league calendar and attaches dark league logo + team metadata',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 12, 0);
+        final boxingDayMatch = DateTime.utc(2026, 12, 26, 15, 0);
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.path.contains('soccer/eng.1')) {
+            if (req.url.queryParameters['dates'] == '20261226') {
+              return http.Response(
+                jsonEncode({
+                  'leagues': [
+                    {
+                      'logos': [
+                        {
+                          'href': 'https://a.espncdn.com/i/leaguelogos/soccer/500/23.png',
+                          'rel': ['full', 'default'],
+                        },
+                        {
+                          'href': 'https://a.espncdn.com/i/leaguelogos/soccer/500-dark/23.png',
+                          'rel': ['full', 'dark'],
+                        },
+                      ],
+                    },
+                  ],
+                  'events': [
+                    {
+                      'id': 'pl-boxing-1',
+                      'date': boxingDayMatch.toIso8601String(),
+                      'competitions': [
+                        {
+                          'date': boxingDayMatch.toIso8601String(),
+                          'venue': {'fullName': 'Anfield'},
+                          'status': {
+                            'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                          },
+                          'competitors': [
+                            {
+                              'homeAway': 'home',
+                              'team': {
+                                'displayName': 'Liverpool',
+                                'shortDisplayName': 'Liverpool',
+                                'abbreviation': 'LIV',
+                                'color': 'd11317',
+                                'logo': 'https://a.espncdn.com/i/teamlogos/soccer/500/364.png',
+                              },
+                            },
+                            {
+                              'homeAway': 'away',
+                              'team': {
+                                'displayName': 'Arsenal',
+                                'shortDisplayName': 'Arsenal',
+                                'abbreviation': 'ARS',
+                                'color': 'e20520',
+                                'logo': 'https://a.espncdn.com/i/teamlogos/soccer/500/359.png',
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'leagues': [
+                  {
+                    'calendar': ['2026-12-26T07:00Z'],
+                  },
+                ],
+                'events': const [],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+        final snap = await service.loadEvents(
+          channels: const [],
+          sportsEpgWindowMap: const {},
+        );
+
+        expect(snap.events, hasLength(1));
+        final ev = snap.events.first;
+        expect(ev.competition, 'Premier League');
+        expect(
+          ev.competitionLogoUrl,
+          'https://a.espncdn.com/i/leaguelogos/soccer/500-dark/23.png',
+        );
+        expect(ev.venue, 'Anfield');
+        expect(ev.homeAbbr, 'LIV');
+        expect(ev.awayAbbr, 'ARS');
+        expect(ev.homeColorHex, 'D11317');
+      },
+    );
+
+    test(
+      'parses official EuroLeague v2 live games and enforces sport-filtered TheSportsDB fallback for unknown basketball clubs',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 19, 30);
+        final elStart = DateTime.utc(2026, 12, 23, 19, 0);
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.host.contains('euroleague.net')) {
+            return http.Response(
+              jsonEncode({
+                'data': [
+                  {
+                    'identifier': 'E2026_190',
+                    'utcDate': elStart.toIso8601String(),
+                    'played': false,
+                    'gameStatus': 'Live',
+                    'venue': {'name': 'PALAU BLAUGRANA'},
+                    'local': {
+                      'score': 48,
+                      'club': {
+                        'name': 'FC Barcelona',
+                        'abbreviatedName': 'FC Barcelona',
+                        'tvCode': 'BAR',
+                        'images': {
+                          'crest': 'https://media-cdn.incrowdsports.com/barca-basket.png',
+                        },
+                      },
+                    },
+                    'road': {
+                      'score': 44,
+                      'club': {
+                        'name': 'Kosner Baskonia Vitoria-Gasteiz',
+                        'abbreviatedName': 'Baskonia',
+                        'tvCode': 'KBA',
+                        'images': {
+                          'crest': 'https://media-cdn.cortextech.io/baskonia.png',
+                        },
+                      },
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (req.url.host.contains('thesportsdb.com')) {
+            return http.Response(
+              jsonEncode({
+                'teams': [
+                  {
+                    'strTeam': 'UCAM Murcia FC',
+                    'strSport': 'Soccer',
+                    'strBadge': 'https://r2.thesportsdb.com/wrong-soccer.png',
+                  },
+                  {
+                    'strTeam': 'UCAM Murcia CB',
+                    'strSport': 'Basketball',
+                    'strBadge': 'https://r2.thesportsdb.com/correct-basket.png',
+                    'strColour1': '#C8102E',
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+          enableDynamicLogoLookup: true,
+        );
+
+        final channels = [
+          _makeChannel(id: 50, name: 'M+ Deportes FHD', tvgId: 'mdep.es'),
+        ];
+        final epgMap = {
+          'mdep.es': [
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Liga Endesa ACB: UCAM Murcia - Unicaja',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 4))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: epgMap,
+        );
+
+        final elGame = snap.events.firstWhere((e) => e.competition == 'Euroliga');
+        expect(elGame.isLive, isTrue);
+        expect(elGame.homeScore, '48');
+        expect(elGame.awayScore, '44');
+        expect(elGame.venue, 'Palau Blaugrana');
+        expect(elGame.homeLogoUrl, 'https://media-cdn.incrowdsports.com/barca-basket.png');
+        expect(elGame.awayLogoUrl, 'https://media-cdn.cortextech.io/baskonia.png');
+
+        final acbGame = snap.events.firstWhere((e) => e.competition == 'Liga Endesa ACB');
+        // Dynamic lookup filtered out the Soccer entry and resolved Basketball badge!
+        expect(acbGame.homeLogoUrl, 'https://r2.thesportsdb.com/correct-basket.png');
+        expect(acbGame.awayLogoUrl, isNotNull);
       },
     );
 
@@ -583,6 +900,151 @@ void main() {
         await tester.tap(find.text('Buscar canal'));
         await tester.pump();
         expect(searchedQuery, 'Lakers');
+      },
+    );
+
+    testWidgets(
+      'groups upcoming events by day and filters schedule via the Day Calendar Rail',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final nowLocal = DateTime.now();
+        final todayLate = DateTime(nowLocal.year, nowLocal.month, nowLocal.day, 23, 30)
+            .toUtc();
+        final tomorrowEvening = DateTime(
+          nowLocal.year,
+          nowLocal.month,
+          nowLocal.day + 1,
+          20,
+          0,
+        ).toUtc();
+
+        final todayEvent = SportEvent(
+          id: 'day-today',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'LaLiga',
+          title: 'Sevilla - Real Betis',
+          homeTeam: 'Sevilla',
+          awayTeam: 'Real Betis',
+          startTimeUtc: todayLate,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Sevilla',
+        );
+        final tomorrowEvent = SportEvent(
+          id: 'day-tomorrow',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'Premier League',
+          title: 'Liverpool - Arsenal',
+          homeTeam: 'Liverpool',
+          awayTeam: 'Arsenal',
+          startTimeUtc: tomorrowEvening,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Liverpool',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [todayEvent, tomorrowEvent],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Both days appear in the Day Calendar Rail and both matches render
+        expect(find.text('Hoy'), findsWidgets);
+        expect(find.text('Mañana'), findsWidgets);
+        expect(find.text('Sevilla'), findsOneWidget);
+        expect(find.text('Liverpool'), findsOneWidget);
+
+        // Selecting "Mañana" in the Day Calendar Rail filters out today's match
+        await tester.tap(find.text('Mañana').first);
+        await tester.pump();
+        expect(find.text('Sevilla'), findsNothing);
+        expect(find.text('Liverpool'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'renders non-team events with distinct Broadcast Event Pass layout and Spanish session badge',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final f1Event = SportEvent(
+          id: 'f1-live',
+          sport: SportKind.motorsport,
+          source: SportEventSource.espn,
+          competition: 'Fórmula 1',
+          title: 'Spanish GP · Race',
+          venue: 'Circuit de Barcelona-Catalunya',
+          startTimeUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 20)),
+          status: SportEventStatus.live,
+          statusDetail: 'En directo',
+          searchQuery: 'F1',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [f1Event],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Fórmula 1'), findsOneWidget);
+        expect(find.text('Spanish GP'), findsOneWidget);
+        expect(find.text('Carrera'), findsOneWidget);
+        expect(find.text('Circuit de Barcelona-Catalunya'), findsOneWidget);
+        expect(find.text('VS'), findsNothing);
       },
     );
 

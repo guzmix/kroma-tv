@@ -5,6 +5,7 @@ import 'epg_program.dart';
 enum SportKind {
   football,
   basketball,
+  padel,
   motorsport,
   other,
 }
@@ -15,6 +16,7 @@ enum SportsFilter {
   live,
   football,
   basketball,
+  padel,
   motorsport,
   other,
 }
@@ -62,14 +64,20 @@ class SportEvent {
   final SportKind sport;
   final SportEventSource source;
   final String competition;
+  final String? competitionLogoUrl;
   final String title;
   final String? homeTeam;
   final String? awayTeam;
+  final String? homeAbbr;
+  final String? awayAbbr;
   final String? homeLogoUrl;
   final String? awayLogoUrl;
+  final String? homeColorHex;
+  final String? awayColorHex;
   final String? homeScore;
   final String? awayScore;
   final String? statusDetail;
+  final String? venue;
   final DateTime startTimeUtc;
   final DateTime? endTimeUtc;
   final SportEventStatus status;
@@ -81,14 +89,20 @@ class SportEvent {
     required this.sport,
     required this.source,
     required this.competition,
+    this.competitionLogoUrl,
     required this.title,
     this.homeTeam,
     this.awayTeam,
+    this.homeAbbr,
+    this.awayAbbr,
     this.homeLogoUrl,
     this.awayLogoUrl,
+    this.homeColorHex,
+    this.awayColorHex,
     this.homeScore,
     this.awayScore,
     this.statusDetail,
+    this.venue,
     required this.startTimeUtc,
     this.endTimeUtc,
     required this.status,
@@ -127,12 +141,19 @@ class SportEvent {
 
   DateTime get startTimeLocal => startTimeUtc.toLocal();
 
+  /// Local calendar day (midnight) for day-by-day grouping and day-rail filters.
+  DateTime get localDate {
+    final l = startTimeLocal;
+    return DateTime(l.year, l.month, l.day);
+  }
+
   bool matchesFilter(SportsFilter filter) {
     return switch (filter) {
       SportsFilter.all => true,
       SportsFilter.live => isLive,
       SportsFilter.football => sport == SportKind.football,
       SportsFilter.basketball => sport == SportKind.basketball,
+      SportsFilter.padel => sport == SportKind.padel,
       SportsFilter.motorsport => sport == SportKind.motorsport,
       SportsFilter.other => sport == SportKind.other,
     };
@@ -140,6 +161,14 @@ class SportEvent {
 
   SportEvent copyWith({
     SportEventSource? source,
+    String? competitionLogoUrl,
+    String? homeAbbr,
+    String? awayAbbr,
+    String? homeLogoUrl,
+    String? awayLogoUrl,
+    String? homeColorHex,
+    String? awayColorHex,
+    String? venue,
     List<SportChannelGroup>? matchedChannels,
     String? searchQuery,
   }) {
@@ -148,14 +177,20 @@ class SportEvent {
       sport: sport,
       source: source ?? this.source,
       competition: competition,
+      competitionLogoUrl: competitionLogoUrl ?? this.competitionLogoUrl,
       title: title,
       homeTeam: homeTeam,
       awayTeam: awayTeam,
-      homeLogoUrl: homeLogoUrl,
-      awayLogoUrl: awayLogoUrl,
+      homeAbbr: homeAbbr ?? this.homeAbbr,
+      awayAbbr: awayAbbr ?? this.awayAbbr,
+      homeLogoUrl: homeLogoUrl ?? this.homeLogoUrl,
+      awayLogoUrl: awayLogoUrl ?? this.awayLogoUrl,
+      homeColorHex: homeColorHex ?? this.homeColorHex,
+      awayColorHex: awayColorHex ?? this.awayColorHex,
       homeScore: homeScore,
       awayScore: awayScore,
       statusDetail: statusDetail,
+      venue: venue ?? this.venue,
       startTimeUtc: startTimeUtc,
       endTimeUtc: endTimeUtc,
       status: status,

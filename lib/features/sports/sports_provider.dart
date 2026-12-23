@@ -14,6 +14,7 @@ final sportsEventsServiceProvider = Provider<SportsEventsService>((ref) {
 class SportsScheduleState {
   final bool isLoading;
   final SportsFilter activeFilter;
+  final DateTime? selectedDay;
   final List<SportEvent> events;
   final DateTime? lastUpdatedUtc;
   final bool apiAvailable;
@@ -22,23 +23,91 @@ class SportsScheduleState {
   const SportsScheduleState({
     this.isLoading = false,
     this.activeFilter = SportsFilter.all,
+    this.selectedDay,
     this.events = const [],
     this.lastUpdatedUtc,
     this.apiAvailable = true,
     this.errorMessage,
   });
 
+  bool _matchesSelectedDay(SportEvent e) {
+    final day = selectedDay;
+    if (day == null) return true;
+    final d = e.localDate;
+    return d.year == day.year && d.month == day.month && d.day == day.day;
+  }
+
+  /// Events matching the active sport filter across all days.
+  List<SportEvent> get sportFilteredEvents => events
+      .where((e) => e.matchesFilter(activeFilter))
+      .toList(growable: false);
+
+  /// Distinct local calendar days present in [sportFilteredEvents], sorted
+  /// chronologically so the day rail stays accurate for any selected sport.
+  List<DateTime> get availableDays {
+    final seen = <DateTime>{};
+    for (final e in sportFilteredEvents) {
+      seen.add(e.localDate);
+    }
+    final list = seen.toList()..sort();
+    return list;
+  }
+
+  int countForDay(DateTime day) => sportFilteredEvents
+      .where(
+        (e) =>
+            e.localDate.year == day.year &&
+            e.localDate.month == day.month &&
+            e.localDate.day == day.day,
+      )
+      .length;
+
+  int liveCountForDay(DateTime day) => sportFilteredEvents
+      .where(
+        (e) =>
+            e.isLive &&
+            e.localDate.year == day.year &&
+            e.localDate.month == day.month &&
+            e.localDate.day == day.day,
+      )
+      .length;
+
   List<SportEvent> get liveEvents => events
-      .where((e) => e.isLive && e.matchesFilter(activeFilter))
+      .where(
+        (e) =>
+            e.isLive && e.matchesFilter(activeFilter) && _matchesSelectedDay(e),
+      )
       .toList(growable: false);
 
   List<SportEvent> get upcomingEvents => events
-      .where((e) => e.isUpcoming && e.matchesFilter(activeFilter))
+      .where(
+        (e) =>
+            e.isUpcoming &&
+            e.matchesFilter(activeFilter) &&
+            _matchesSelectedDay(e),
+      )
       .toList(growable: false);
 
   List<SportEvent> get finishedEvents => events
-      .where((e) => e.isFinished && e.matchesFilter(activeFilter))
+      .where(
+        (e) =>
+            e.isFinished &&
+            e.matchesFilter(activeFilter) &&
+            _matchesSelectedDay(e),
+      )
       .toList(growable: false);
+
+  /// Upcoming events grouped chronologically by local calendar day.
+  List<({DateTime day, List<SportEvent> events})> get upcomingByDay {
+    final map = <DateTime, List<SportEvent>>{};
+    for (final e in upcomingEvents) {
+      map.putIfAbsent(e.localDate, () => <SportEvent>[]).add(e);
+    }
+    final days = map.keys.toList()..sort();
+    return [
+      for (final d in days) (day: d, events: map[d]!),
+    ];
+  }
 
   int get totalLiveCount => events.where((e) => e.isLive).length;
   int get totalUpcomingCount => events.where((e) => e.isUpcoming).length;
@@ -49,6 +118,8 @@ class SportsScheduleState {
   SportsScheduleState copyWith({
     bool? isLoading,
     SportsFilter? activeFilter,
+    DateTime? selectedDay,
+    bool clearSelectedDay = false,
     List<SportEvent>? events,
     DateTime? lastUpdatedUtc,
     bool? apiAvailable,
@@ -58,6 +129,7 @@ class SportsScheduleState {
     return SportsScheduleState(
       isLoading: isLoading ?? this.isLoading,
       activeFilter: activeFilter ?? this.activeFilter,
+      selectedDay: clearSelectedDay ? null : (selectedDay ?? this.selectedDay),
       events: events ?? this.events,
       lastUpdatedUtc: lastUpdatedUtc ?? this.lastUpdatedUtc,
       apiAvailable: apiAvailable ?? this.apiAvailable,
@@ -86,7 +158,23 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
 
   void setFilter(SportsFilter filter) {
     if (state.activeFilter == filter) return;
-    state = state.copyWith(activeFilter: filter);
+    final next = state.copyWith(activeFilter: filter);
+    final sel = next.selectedDay;
+    if (sel != null && next.countForDay(sel) == 0) {
+      state = next.copyWith(clearSelectedDay: true);
+    } else {
+      state = next;
+    }
+  }
+
+  void setSelectedDay(DateTime? day) {
+    final normalized =
+        day == null ? null : DateTime(day.year, day.month, day.day);
+    final current = state.selectedDay;
+    if (current == normalized) return;
+    state = normalized == null
+        ? state.copyWith(clearSelectedDay: true)
+        : state.copyWith(selectedDay: normalized);
   }
 
   Future<void> ensureLoaded() async {
@@ -116,7 +204,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         repo.getChannelsForGroup(AppConstants.groupAll, playlistId: activePlId),
         repo.getSportsEpgWindowMap(
           nowUtc.subtract(const Duration(hours: 2)),
-          nowUtc.add(const Duration(hours: 48)),
+          nowUtc.add(const Duration(days: 5)),
         ),
       ]);
       if (token != _loadToken) return;

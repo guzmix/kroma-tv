@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,12 +9,14 @@ import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/channel.dart';
 import '../../data/models/sport_event.dart';
+import '../../data/services/sports_events_service.dart';
 import '../mobile/mobile_theme.dart';
 import 'sports_provider.dart';
+import 'widgets/sports_visual_widgets.dart';
 
-/// Visual hybrid Sports schedule tab for Desktop / Android TV / Fire TV and
-/// Mobile OLED. Links live & upcoming matches (ESPN API + local EPG) directly
-/// to the user's deduplicated IPTV channels.
+/// Visual broadcast matchday hub for Desktop / Android TV / Fire TV and Mobile
+/// OLED. Organizes live action and upcoming schedules day-by-day with large
+/// team crests, dark-theme competition emblems, and real IPTV channel logos.
 class SportsTabView extends ConsumerStatefulWidget {
   final bool isMobile;
   final bool autoLoad;
@@ -62,6 +63,8 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
       widget.isMobile ? MobileColors.surface : AppColors.surface;
   Color get _surfaceElevated =>
       widget.isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
+  Color get _hairline =>
+      widget.isMobile ? MobileColors.hairline : AppColors.hairline;
   Color get _hairlineStrong =>
       widget.isMobile ? MobileColors.hairlineStrong : AppColors.hairlineStrong;
   Color get _ink => widget.isMobile ? MobileColors.ink : AppColors.ink;
@@ -128,15 +131,34 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   Widget build(BuildContext context) {
     final schedule = ref.watch(sportsScheduleProvider);
     final notifier = ref.read(sportsScheduleProvider.notifier);
+    final nowLocal = DateTime.now();
 
     final liveEvents = schedule.liveEvents;
     final upcomingEvents = schedule.upcomingEvents;
+    final upcomingByDay = schedule.upcomingByDay;
     final finishedEvents = schedule.finishedEvents;
+    final availableDays = schedule.availableDays;
+
     final hasAnyVisible = liveEvents.isNotEmpty ||
         upcomingEvents.isNotEmpty ||
         finishedEvents.isNotEmpty;
 
-    final horizontalPad = widget.isMobile ? 16.0 : 24.0;
+    final horizontalPad = widget.isMobile ? 16.0 : 28.0;
+
+    // On desktop/TV, showcase the #1 marquee event full-width (first live
+    // match if live exists; otherwise first upcoming match on the first day
+    // when there are 2+ upcoming events).
+    final bool featureLiveSpotlight = !widget.isMobile && liveEvents.isNotEmpty;
+    final SportEvent? liveSpotlight =
+        featureLiveSpotlight ? liveEvents.first : null;
+    final List<SportEvent> otherLiveEvents =
+        featureLiveSpotlight ? liveEvents.skip(1).toList() : liveEvents;
+
+    final bool featureUpcomingSpotlight = !widget.isMobile &&
+        liveEvents.isEmpty &&
+        upcomingEvents.length >= 2;
+    final SportEvent? upcomingSpotlight =
+        featureUpcomingSpotlight ? upcomingEvents.first : null;
 
     final body = CustomScrollView(
       controller: _scrollCtrl,
@@ -144,13 +166,14 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
           ? const AlwaysScrollableScrollPhysics()
           : const BouncingScrollPhysics(),
       slivers: [
+        // ── Top Masthead + Discipline Filters + Day Calendar Rail ────────────
         SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               horizontalPad,
               widget.isMobile ? 12 : 20,
               horizontalPad,
-              14,
+              12,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -158,10 +181,20 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                 _buildHeaderRow(schedule, notifier),
                 const SizedBox(height: 14),
                 _buildFilterStrip(schedule, notifier),
+                if (availableDays.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  _buildDayCalendarRail(
+                    schedule,
+                    notifier,
+                    availableDays,
+                    nowLocal,
+                  ),
+                ],
               ],
             ),
           ),
         ),
+
         if (schedule.isLoading && schedule.events.isEmpty)
           const SliverFillRemaining(
             hasScrollBody: false,
@@ -178,27 +211,55 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             child: _buildEmptyState(schedule, notifier),
           )
         else ...[
+          // ── Live Now Section ───────────────────────────────────────────────
           if (liveEvents.isNotEmpty) ...[
             SliverToBoxAdapter(
-              child: _SectionHeading(
-                title: 'En directo ahora',
-                count: liveEvents.length,
-                isLive: true,
-                horizontalPad: horizontalPad,
-                ink: _ink,
-                inkSecondary: _inkSecondary,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: _SectionHeading(
+                  title: 'En directo ahora',
+                  count: liveEvents.length,
+                  isLive: true,
+                  horizontalPad: horizontalPad,
+                  ink: _ink,
+                  inkSecondary: _inkSecondary,
+                  hairline: _hairline,
+                ),
               ),
             ),
-            _buildEventsGridSliver(
-              liveEvents,
-              horizontalPad: horizontalPad,
-              emphasizeLive: true,
-            ),
+            if (liveSpotlight != null)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  12,
+                  horizontalPad,
+                  0,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: _SpotlightHeroCard(
+                    event: liveSpotlight,
+                    nowLocal: nowLocal,
+                    onPrimaryAction: () =>
+                        _handleEventPrimaryAction(liveSpotlight),
+                    onSearchChannel: () =>
+                        widget.onSearchChannel(liveSpotlight.searchQuery),
+                  ),
+                ),
+              ),
+            if (otherLiveEvents.isNotEmpty)
+              _buildEventsGridSliver(
+                otherLiveEvents,
+                nowLocal: nowLocal,
+                horizontalPad: horizontalPad,
+                emphasizeLive: true,
+              ),
           ],
+
+          // ── Upcoming Schedule Organized Day-by-Day ─────────────────────────
           if (upcomingEvents.isNotEmpty) ...[
             SliverToBoxAdapter(
               child: Padding(
-                padding: EdgeInsets.only(top: liveEvents.isNotEmpty ? 22 : 4),
+                padding: EdgeInsets.only(top: liveEvents.isNotEmpty ? 26 : 6),
                 child: _SectionHeading(
                   title: 'Próximos eventos',
                   count: upcomingEvents.length,
@@ -206,19 +267,68 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   horizontalPad: horizontalPad,
                   ink: _ink,
                   inkSecondary: _inkSecondary,
+                  hairline: _hairline,
                 ),
               ),
             ),
-            _buildEventsGridSliver(
-              upcomingEvents,
-              horizontalPad: horizontalPad,
-              emphasizeLive: false,
-            ),
+            for (var dIdx = 0; dIdx < upcomingByDay.length; dIdx++) ...[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPad,
+                    dIdx == 0 ? 14 : 24,
+                    horizontalPad,
+                    0,
+                  ),
+                  child: _DaySectionBanner(
+                    day: upcomingByDay[dIdx].day,
+                    eventCount: upcomingByDay[dIdx].events.length,
+                    nowLocal: nowLocal,
+                    isMobile: widget.isMobile,
+                  ),
+                ),
+              ),
+              if (dIdx == 0 && upcomingSpotlight != null) ...[
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPad,
+                    12,
+                    horizontalPad,
+                    0,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: _SpotlightHeroCard(
+                      event: upcomingSpotlight,
+                      nowLocal: nowLocal,
+                      onPrimaryAction: () =>
+                          _handleEventPrimaryAction(upcomingSpotlight),
+                      onSearchChannel: () =>
+                          widget.onSearchChannel(upcomingSpotlight.searchQuery),
+                    ),
+                  ),
+                ),
+                if (upcomingByDay[dIdx].events.length > 1)
+                  _buildEventsGridSliver(
+                    upcomingByDay[dIdx].events.skip(1).toList(),
+                    nowLocal: nowLocal,
+                    horizontalPad: horizontalPad,
+                    emphasizeLive: false,
+                  ),
+              ] else
+                _buildEventsGridSliver(
+                  upcomingByDay[dIdx].events,
+                  nowLocal: nowLocal,
+                  horizontalPad: horizontalPad,
+                  emphasizeLive: false,
+                ),
+            ],
           ],
+
+          // ── Recently Finished ──────────────────────────────────────────────
           if (finishedEvents.isNotEmpty) ...[
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.only(top: 22),
+                padding: const EdgeInsets.only(top: 26),
                 child: _SectionHeading(
                   title: 'Recién finalizados',
                   count: finishedEvents.length,
@@ -226,21 +336,24 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   horizontalPad: horizontalPad,
                   ink: _ink,
                   inkSecondary: _inkSecondary,
+                  hairline: _hairline,
                 ),
               ),
             ),
             _buildEventsGridSliver(
               finishedEvents,
+              nowLocal: nowLocal,
               horizontalPad: horizontalPad,
               emphasizeLive: false,
             ),
           ],
-          const SliverToBoxAdapter(child: SizedBox(height: 28)),
+
+          const SliverToBoxAdapter(child: SizedBox(height: 32)),
         ],
       ],
     );
 
-    final content = Container(
+    return Container(
       color: _canvas,
       child: widget.isMobile
           ? SafeArea(
@@ -254,21 +367,18 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             )
           : body,
     );
-
-    return content;
   }
 
   Widget _buildHeaderRow(
     SportsScheduleState schedule,
     SportsScheduleNotifier notifier,
   ) {
-    final summaryParts = <String>[
-      '${schedule.totalLiveCount} en directo',
-      '${schedule.totalUpcomingCount} próximos',
-    ];
-    if (!schedule.apiAvailable && schedule.lastUpdatedUtc != null) {
-      summaryParts.add('Solo EPG local');
-    }
+    final dayCount = schedule.availableDays.length;
+    final subtitle = (!schedule.apiAvailable && schedule.lastUpdatedUtc != null)
+        ? '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos (solo EPG local)'
+        : dayCount > 1
+            ? '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos en $dayCount días'
+            : '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos';
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -286,9 +396,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                     'Deportes',
                     style: TextStyle(
                       fontFamily: AppFonts.display,
-                      fontSize: widget.isMobile ? 26 : 28,
+                      fontSize: widget.isMobile ? 27 : 30,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
+                      letterSpacing: 0.5,
                       color: _ink,
                       height: 1.0,
                     ),
@@ -296,7 +406,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   if (schedule.totalLiveCount > 0)
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
+                        horizontal: 10,
                         vertical: 4,
                       ),
                       decoration: BoxDecoration(
@@ -317,12 +427,12 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                               shape: BoxShape.circle,
                             ),
                           ),
-                          const SizedBox(width: 5),
+                          const SizedBox(width: 6),
                           Text(
-                            '${schedule.totalLiveCount} EN DIRECTO',
+                            '${schedule.totalLiveCount} en directo',
                             style: TextStyle(
                               fontFamily: AppFonts.sans,
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w600,
                               fontFeatures: const [
                                 FontFeature.tabularFigures(),
@@ -337,7 +447,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
               ),
               const SizedBox(height: 4),
               Text(
-                summaryParts.join(' · '),
+                subtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -386,7 +496,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   const Duration(milliseconds: 110),
                 ),
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
+                  horizontal: 14,
                   vertical: 8,
                 ),
                 decoration: BoxDecoration(
@@ -445,6 +555,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
       (SportsFilter.live, 'En directo', Icons.sensors_rounded),
       (SportsFilter.football, 'Fútbol', Icons.sports_soccer_rounded),
       (SportsFilter.basketball, 'Baloncesto', Icons.sports_basketball_rounded),
+      (SportsFilter.padel, 'Pádel', Icons.sports_tennis_rounded),
       (SportsFilter.motorsport, 'Motor', Icons.sports_motorsports_rounded),
       (SportsFilter.other, 'Otros', Icons.emoji_events_outlined),
     ];
@@ -473,27 +584,76 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     );
   }
 
+  Widget _buildDayCalendarRail(
+    SportsScheduleState schedule,
+    SportsScheduleNotifier notifier,
+    List<DateTime> days,
+    DateTime nowLocal,
+  ) {
+    final selectedDay = schedule.selectedDay;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _DayCalendarPill(
+            topLabel: 'Agenda',
+            mainValue: 'Todos',
+            count: schedule.sportFilteredEvents.length,
+            hasLive: schedule.sportFilteredEvents.any((e) => e.isLive),
+            selected: selectedDay == null,
+            isMobile: widget.isMobile,
+            onTap: () => notifier.setSelectedDay(null),
+          ),
+          for (final day in days) ...[
+            const SizedBox(width: 8),
+            _DayCalendarPill(
+              topLabel: formatDayPillWeekday(day, nowLocal),
+              mainValue: '${day.day}',
+              count: schedule.countForDay(day),
+              hasLive: schedule.liveCountForDay(day) > 0,
+              selected: selectedDay != null &&
+                  selectedDay.year == day.year &&
+                  selectedDay.month == day.month &&
+                  selectedDay.day == day.day,
+              isMobile: widget.isMobile,
+              onTap: () {
+                final isSame = selectedDay != null &&
+                    selectedDay.year == day.year &&
+                    selectedDay.month == day.month &&
+                    selectedDay.day == day.day;
+                notifier.setSelectedDay(isSame ? null : day);
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Renders events in a spacious max-2-column matchday canvas on desktop/TV
+  /// (so every upcoming event card is large and crest-forward) and full-width
+  /// on narrow viewports / mobile.
   Widget _buildEventsGridSliver(
     List<SportEvent> events, {
+    required DateTime nowLocal,
     required double horizontalPad,
     required bool emphasizeLive,
   }) {
     return SliverPadding(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 10, horizontalPad, 0),
+      padding: EdgeInsets.fromLTRB(horizontalPad, 12, horizontalPad, 0),
       sliver: SliverLayoutBuilder(
         builder: (context, constraints) {
           final width = constraints.crossAxisExtent;
-          final columns = widget.isMobile || width < 700
-              ? 1
-              : (width < 1160 ? 2 : 3);
-          const spacing = 12.0;
+          final columns = widget.isMobile || width < 820 ? 1 : 2;
+          const spacing = 14.0;
 
           if (columns == 1) {
             return SliverList.separated(
               itemCount: events.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (_, idx) => _SportEventCard(
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (_, idx) => _MatchdayEventCard(
                 event: events[idx],
+                nowLocal: nowLocal,
                 isMobile: widget.isMobile,
                 emphasizeLive: emphasizeLive,
                 expandHeight: false,
@@ -524,8 +684,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                       if (c > 0) const SizedBox(width: spacing),
                       Expanded(
                         child: c < rowItems.length
-                            ? _SportEventCard(
+                            ? _MatchdayEventCard(
                                 event: rowItems[c],
+                                nowLocal: nowLocal,
                                 isMobile: widget.isMobile,
                                 emphasizeLive: emphasizeLive,
                                 expandHeight: true,
@@ -551,12 +712,13 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     SportsScheduleState schedule,
     SportsScheduleNotifier notifier,
   ) {
-    final isFiltered = schedule.activeFilter != SportsFilter.all;
+    final isFiltered = schedule.activeFilter != SportsFilter.all ||
+        schedule.selectedDay != null;
     final title = isFiltered
         ? 'Sin eventos para este filtro'
         : 'Sin eventos deportivos programados ahora';
     final subtitle = isFiltered
-        ? 'Prueba con «Todos» para ver el resto de competiciones y directos del EPG.'
+        ? 'Vuelve a «Todos» para ver la agenda completa de competiciones y directos del EPG.'
         : (schedule.errorMessage ??
             'Actualiza la guía EPG o pulsa Actualizar para consultar la jornada deportiva.');
 
@@ -599,7 +761,10 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: isFiltered
-                  ? () => notifier.setFilter(SportsFilter.all)
+                  ? () {
+                      notifier.setSelectedDay(null);
+                      notifier.setFilter(SportsFilter.all);
+                    }
                   : () => notifier.refresh(forceApi: true),
               icon: Icon(
                 isFiltered ? Icons.filter_alt_off_rounded : Icons.refresh_rounded,
@@ -613,6 +778,10 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     );
   }
 }
+
+// ============================================================================
+// NAVIGATION & SECTION CHROME
+// ============================================================================
 
 class _FocusUpGuard extends StatelessWidget {
   final VoidCallback? onMoveUp;
@@ -646,6 +815,7 @@ class _SectionHeading extends StatelessWidget {
   final double horizontalPad;
   final Color ink;
   final Color inkSecondary;
+  final Color hairline;
 
   const _SectionHeading({
     required this.title,
@@ -654,6 +824,7 @@ class _SectionHeading extends StatelessWidget {
     required this.horizontalPad,
     required this.ink,
     required this.inkSecondary,
+    required this.hairline,
   });
 
   @override
@@ -673,12 +844,13 @@ class _SectionHeading extends StatelessWidget {
               ),
             )
           else
-            const Padding(
-              padding: EdgeInsets.only(right: 8),
-              child: Icon(
-                Icons.schedule_rounded,
-                size: 16,
+            Container(
+              width: 3,
+              height: 16,
+              margin: const EdgeInsets.only(right: 10),
+              decoration: BoxDecoration(
                 color: AppColors.signalAmber,
+                borderRadius: BorderRadius.circular(AppRadii.pill),
               ),
             ),
           Text(
@@ -691,18 +863,116 @@ class _SectionHeading extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
-          Text(
-            '$count',
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: inkSecondary,
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: AppColors.ink.withValues(alpha: 0.06),
+              borderRadius: BorderRadius.circular(AppRadii.pill),
+            ),
+            child: Text(
+              '$count',
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: inkSecondary,
+              ),
             ),
           ),
+          const SizedBox(width: 14),
+          Expanded(child: Container(height: 1, color: hairline)),
         ],
       ),
+    );
+  }
+}
+
+/// Editorial day divider banner separating each calendar day inside Upcoming
+/// events with a large tabular calendar numeral and Spanish date heading.
+class _DaySectionBanner extends StatelessWidget {
+  final DateTime day;
+  final int eventCount;
+  final DateTime nowLocal;
+  final bool isMobile;
+
+  const _DaySectionBanner({
+    required this.day,
+    required this.eventCount,
+    required this.nowLocal,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
+    final isToday = day.year == today.year &&
+        day.month == today.month &&
+        day.day == today.day;
+    final surface = isMobile ? MobileColors.surface : AppColors.surface;
+    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+
+    final label = formatEditorialDayTitle(day, nowLocal);
+    final countLabel = eventCount == 1 ? '1 evento' : '$eventCount eventos';
+
+    return Row(
+      children: [
+        Container(
+          width: 40,
+          height: 36,
+          decoration: BoxDecoration(
+            color: isToday
+                ? AppColors.signalAmber.withValues(alpha: 0.16)
+                : surface,
+            borderRadius: BorderRadius.circular(AppRadii.md),
+            border: Border.all(
+              color: isToday
+                  ? AppColors.signalAmber.withValues(alpha: 0.50)
+                  : hairline,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '${day.day}',
+            style: TextStyle(
+              fontFamily: AppFonts.display,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: isToday ? AppColors.signalAmber : ink,
+              height: 1.0,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: isMobile ? 14 : 15,
+              fontWeight: FontWeight.w600,
+              color: ink,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          countLabel,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkSecondary,
+          ),
+        ),
+      ],
     );
   }
 }
@@ -741,7 +1011,9 @@ class _SportsFilterChip extends StatelessWidget {
       builder: (context, highlighted, focused) {
         final bgColor = selected
             ? AppColors.signalAmber.withValues(alpha: 0.16)
-            : (focused ? AppColors.surfaceLift : (highlighted ? elevated : surface));
+            : (focused
+                ? AppColors.surfaceLift
+                : (highlighted ? elevated : surface));
         final borderColor = focused
             ? AppColors.focusRing
             : (selected
@@ -805,16 +1077,585 @@ class _SportsFilterChip extends StatelessWidget {
   }
 }
 
-class _SportEventCard extends StatelessWidget {
+/// Interactive calendar day tile in the Day Rail (shows weekday, large tabular
+/// day numeral, event count, and live pulse indicator).
+class _DayCalendarPill extends StatelessWidget {
+  final String topLabel;
+  final String mainValue;
+  final int count;
+  final bool hasLive;
+  final bool selected;
+  final bool isMobile;
+  final VoidCallback onTap;
+
+  const _DayCalendarPill({
+    required this.topLabel,
+    required this.mainValue,
+    required this.count,
+    required this.hasLive,
+    required this.selected,
+    required this.isMobile,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = isMobile ? MobileColors.surface : AppColors.surface;
+    final elevated =
+        isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
+    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) {
+        final bg = selected
+            ? AppColors.ink
+            : (focused
+                ? AppColors.surfaceLift
+                : (highlighted ? elevated : surface));
+        final fgPrimary = selected ? AppColors.canvas : ink;
+        final fgSecondary = selected
+            ? AppColors.canvas.withValues(alpha: 0.72)
+            : inkSecondary;
+        final borderColor = focused
+            ? AppColors.signalAmber
+            : (selected ? AppColors.ink : hairline);
+
+        return AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
+          constraints: const BoxConstraints(minWidth: 74),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(
+              color: borderColor,
+              width: focused ? 1.8 : 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        topLabel,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: fgSecondary,
+                        ),
+                      ),
+                      if (hasLive) ...[
+                        const SizedBox(width: 5),
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(
+                            color: AppColors.onAirRed,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Text(
+                        mainValue,
+                        style: TextStyle(
+                          fontFamily: AppFonts.display,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: fgPrimary,
+                          height: 1.0,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        '$count',
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: selected
+                              ? AppColors.canvas.withValues(alpha: 0.72)
+                              : AppColors.signalAmber,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ============================================================================
+// SPOTLIGHT HERO CARD (FULL-WIDTH MARQUEE MATCHDAY ARENA ON DESKTOP / TV)
+// ============================================================================
+
+class _SpotlightHeroCard extends StatelessWidget {
   final SportEvent event;
+  final DateTime nowLocal;
+  final VoidCallback onPrimaryAction;
+  final VoidCallback onSearchChannel;
+
+  const _SpotlightHeroCard({
+    required this.event,
+    required this.nowLocal,
+    required this.onPrimaryAction,
+    required this.onSearchChannel,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final tournamentAccent =
+        resolveCompetitionAccentColor(event.competition, event.sport);
+    final homeTint = event.hasMatchup
+        ? resolveClubAccentColor(event.homeColorHex, event.homeTeam!)
+        : tournamentAccent;
+    final awayTint = event.hasMatchup
+        ? resolveClubAccentColor(event.awayColorHex, event.awayTeam!)
+        : tournamentAccent;
+    final primaryGroup =
+        event.hasChannels ? event.matchedChannels.first : null;
+    final showSecondarySearch =
+        event.hasChannels && !event.hasDirectEpgChannel;
+    final compNorm = SportsEventsService.normalizeSearchText(event.competition);
+
+    return TvFocusable(
+      onTap: onPrimaryAction,
+      builder: (context, highlighted, focused) {
+        final borderColor = focused
+            ? AppColors.signalAmber
+            : (event.isLive
+                ? AppColors.onAirRed.withValues(alpha: 0.42)
+                : (highlighted ? AppColors.hairlineStrong : AppColors.hairline));
+
+        return AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 120),
+          ),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: focused ? AppColors.surfaceLift : AppColors.surface,
+            borderRadius: BorderRadius.circular(AppRadii.xl),
+            border: Border.all(
+              color: borderColor,
+              width: focused ? 2.0 : 1,
+            ),
+          ),
+          child: Stack(
+            children: [
+              // Ambient lighting (club dual-glow for matchups; discipline sweep for Event Pass)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: event.hasMatchup
+                            ? [
+                                homeTint.withValues(
+                                  alpha: highlighted ? 0.16 : 0.12,
+                                ),
+                                Colors.transparent,
+                                Colors.transparent,
+                                awayTint.withValues(
+                                  alpha: highlighted ? 0.16 : 0.12,
+                                ),
+                              ]
+                            : [
+                                tournamentAccent.withValues(
+                                  alpha: highlighted ? 0.16 : 0.11,
+                                ),
+                                Colors.transparent,
+                                Colors.transparent,
+                                tournamentAccent.withValues(alpha: 0.05),
+                              ],
+                        stops: const [0.0, 0.38, 0.68, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              if (!event.hasMatchup)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: EventDisciplineBackdropPainter(
+                        sport: event.sport,
+                        competitionNormalized: compNorm,
+                        accent: tournamentAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              // Subtle ghosted tournament emblem watermark
+              Positioned.fill(
+                child: Align(
+                  alignment: event.hasMatchup
+                      ? Alignment.center
+                      : Alignment.centerRight,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: event.hasMatchup ? 0 : 172,
+                      bottom: 24,
+                    ),
+                    child: TournamentWatermarkCrest(
+                      event: event,
+                      size: 132,
+                      opacity: 0.065,
+                    ),
+                  ),
+                ),
+              ),
+              // Top 2px tournament signature accent hairline
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: Container(
+                  height: 2,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        tournamentAccent.withValues(alpha: 0.80),
+                        tournamentAccent.withValues(alpha: 0.22),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.45, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Top competition emblem + venue + live/day status strip
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TournamentIdentityHeader(
+                            event: event,
+                            large: true,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        _StatusBadge(
+                          event: event,
+                          nowLocal: nowLocal,
+                          isMobile: false,
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Center hero stage: Matchup Face-Off OR Asymmetric Event Pass
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 18, 24, 20),
+                    child: event.hasMatchup
+                        ? _buildHeroMatchupStage()
+                        : _buildHeroEventPassStage(tournamentAccent),
+                  ),
+
+                  // Broadcast dock bar with real channel logo + CTA
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.canvas.withValues(alpha: 0.48),
+                      border: const Border(
+                        top: BorderSide(color: AppColors.hairline),
+                      ),
+                    ),
+                    child: _BroadcastFooterRow(
+                      event: event,
+                      primaryGroup: primaryGroup,
+                      showSecondarySearch: showSecondarySearch,
+                      focused: focused,
+                      isMobile: false,
+                      large: true,
+                      onSearchChannel: onSearchChannel,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHeroMatchupStage() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      event.homeTeam!,
+                      textAlign: TextAlign.right,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
+                        height: 1.2,
+                      ),
+                    ),
+                    if (event.homeAbbr != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        event.homeAbbr!,
+                        style: const TextStyle(
+                          fontFamily: AppFonts.display,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 1.0,
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(width: 16),
+              SportTeamCrest(
+                teamName: event.homeTeam!,
+                logoUrl: event.homeLogoUrl,
+                abbr: event.homeAbbr,
+                colorHex: event.homeColorHex,
+                sport: event.sport,
+                size: 72,
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          width: 170,
+          child: _CenterScoreOrKickoff(
+            event: event,
+            nowLocal: nowLocal,
+            hero: true,
+            isMobile: false,
+          ),
+        ),
+        Expanded(
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.start,
+            children: [
+              SportTeamCrest(
+                teamName: event.awayTeam!,
+                logoUrl: event.awayLogoUrl,
+                abbr: event.awayAbbr,
+                colorHex: event.awayColorHex,
+                sport: event.sport,
+                size: 72,
+              ),
+              const SizedBox(width: 16),
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      event.awayTeam!,
+                      textAlign: TextAlign.left,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
+                        height: 1.2,
+                      ),
+                    ),
+                    if (event.awayAbbr != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        event.awayAbbr!,
+                        style: const TextStyle(
+                          fontFamily: AppFonts.display,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 1.0,
+                          color: AppColors.inkMuted,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHeroEventPassStage(Color tournamentAccent) {
+    final parsed = parseEventPassTitle(event.title);
+    final dayLabel =
+        '${formatDayPillWeekday(event.localDate, nowLocal)} ${event.localDate.day}';
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (parsed.sessionTag != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tournamentAccent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadii.sm),
+                      border: Border.all(
+                        color: tournamentAccent.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      parsed.sessionTag!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Text(
+                  parsed.headline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: AppFonts.display,
+                    fontSize: 32,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.3,
+                    color: AppColors.ink,
+                    height: 1.06,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            width: 1,
+            margin: const EdgeInsets.symmetric(horizontal: 22),
+            color: AppColors.hairlineStrong,
+          ),
+          SizedBox(
+            width: 152,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _CenterScoreOrKickoff(
+                  event: event,
+                  nowLocal: nowLocal,
+                  hero: true,
+                  isMobile: false,
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.canvas.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(AppRadii.pill),
+                    border: Border.all(color: AppColors.hairline),
+                  ),
+                  child: Text(
+                    dayLabel,
+                    style: const TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      color: AppColors.inkSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// MATCHDAY FACE-OFF CARD & DISTINCT EDITORIAL EVENT PASS CARD
+// ============================================================================
+
+class _MatchdayEventCard extends StatelessWidget {
+  final SportEvent event;
+  final DateTime nowLocal;
   final bool isMobile;
   final bool emphasizeLive;
   final bool expandHeight;
   final VoidCallback onPrimaryAction;
   final VoidCallback onSearchChannel;
 
-  const _SportEventCard({
+  const _MatchdayEventCard({
     required this.event,
+    required this.nowLocal,
     required this.isMobile,
     required this.emphasizeLive,
     required this.expandHeight,
@@ -833,13 +1674,21 @@ class _SportEventCard extends StatelessWidget {
     final ink = isMobile ? MobileColors.ink : AppColors.ink;
     final inkSecondary =
         isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
 
     final primaryGroup =
         event.hasChannels ? event.matchedChannels.first : null;
-    final totalVersions = event.totalChannelVariants;
     final showSecondarySearch =
         event.hasChannels && !event.hasDirectEpgChannel;
+
+    final tournamentAccent =
+        resolveCompetitionAccentColor(event.competition, event.sport);
+    final homeTint = event.hasMatchup
+        ? resolveClubAccentColor(event.homeColorHex, event.homeTeam!)
+        : tournamentAccent;
+    final awayTint = event.hasMatchup
+        ? resolveClubAccentColor(event.awayColorHex, event.awayTeam!)
+        : tournamentAccent;
+    final compNorm = SportsEventsService.normalizeSearchText(event.competition);
 
     return TvFocusable(
       onTap: onPrimaryAction,
@@ -847,7 +1696,7 @@ class _SportEventCard extends StatelessWidget {
         final borderColor = focused
             ? AppColors.signalAmber
             : (emphasizeLive
-                ? AppColors.onAirRed.withValues(alpha: 0.35)
+                ? AppColors.onAirRed.withValues(alpha: 0.42)
                 : (highlighted ? hairlineStrong : hairline));
 
         return AnimatedContainer(
@@ -855,121 +1704,166 @@ class _SportEventCard extends StatelessWidget {
             context,
             const Duration(milliseconds: 110),
           ),
-          padding: const EdgeInsets.all(14),
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: focused
                 ? AppColors.surfaceLift
                 : (highlighted ? elevated : surface),
-            borderRadius: BorderRadius.circular(AppRadii.lg),
+            borderRadius: BorderRadius.circular(AppRadii.xl),
             border: Border.all(
               color: borderColor,
               width: focused ? 1.8 : 1,
             ),
           ),
-          child: Column(
-            mainAxisSize: expandHeight ? MainAxisSize.max : MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Stack(
             children: [
-              // Top meta row: competition + live badge / local time
-              Row(
-                children: [
-                  Icon(
-                    _sportIcon(event.sport),
-                    size: 14,
-                    color: AppColors.signalAmber,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      event.competition,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: inkSecondary,
+              // Ambient glow (dual club tones on matchups; tournament wash on Event Pass)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: event.hasMatchup
+                            ? [
+                                homeTint.withValues(alpha: 0.10),
+                                Colors.transparent,
+                                awayTint.withValues(alpha: 0.09),
+                              ]
+                            : [
+                                tournamentAccent.withValues(alpha: 0.13),
+                                Colors.transparent,
+                                tournamentAccent.withValues(alpha: 0.04),
+                              ],
+                        stops: const [0.0, 0.50, 1.0],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _buildStatusPill(ink, inkSecondary),
-                ],
+                ),
               ),
-
-              const SizedBox(height: 12),
-
-              // Main matchup or single-title event block
-              if (event.hasMatchup)
-                _buildMatchupBody(ink, inkSecondary, elevated, hairline)
-              else
-                _buildSingleEventBody(ink, inkSecondary, elevated, hairline),
-
-              if (expandHeight) const Spacer(),
-              const SizedBox(height: 12),
-
-              // Hairline separator
-              Container(height: 1, color: hairline),
-              const SizedBox(height: 10),
-
-              // Bottom row: matched IPTV channel(s) + primary CTA
-              Row(
+              if (!event.hasMatchup)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: CustomPaint(
+                      painter: EventDisciplineBackdropPainter(
+                        sport: event.sport,
+                        competitionNormalized: compNorm,
+                        accent: tournamentAccent,
+                      ),
+                    ),
+                  ),
+                ),
+              // Subtle ghosted tournament emblem watermark inside the arena
+              Positioned.fill(
+                child: Align(
+                  alignment: event.hasMatchup
+                      ? Alignment.center
+                      : Alignment.centerRight,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: event.hasMatchup ? 0 : (isMobile ? 94 : 114),
+                      bottom: 18,
+                    ),
+                    child: TournamentWatermarkCrest(
+                      event: event,
+                      size: isMobile ? 96 : 112,
+                      opacity: 0.06,
+                    ),
+                  ),
+                ),
+              ),
+              // Top 2px tournament signature hairline
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: Container(
+                  height: 2,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        tournamentAccent.withValues(alpha: 0.78),
+                        tournamentAccent.withValues(alpha: 0.18),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.48, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              Column(
+                mainAxisSize:
+                    expandHeight ? MainAxisSize.max : MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(
-                    child: primaryGroup != null
-                        ? _buildChannelMeta(
-                            primaryGroup,
-                            totalVersions,
+                  // Top strip: framed tournament emblem + competition name/venue + status
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      isMobile ? 14 : 16,
+                      14,
+                      isMobile ? 14 : 16,
+                      0,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TournamentIdentityHeader(
+                            event: event,
+                            large: false,
+                            isMobile: isMobile,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        _StatusBadge(
+                          event: event,
+                          nowLocal: nowLocal,
+                          isMobile: isMobile,
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Arena body: Symmetric Face-Off (teams) OR Asymmetric Broadcast Pass (non-team)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      isMobile ? 12 : 16,
+                      isMobile ? 14 : 16,
+                      isMobile ? 12 : 16,
+                      isMobile ? 14 : 16,
+                    ),
+                    child: event.hasMatchup
+                        ? _buildFaceOffArena(ink)
+                        : _buildEventPassArena(
                             ink,
                             inkSecondary,
-                            inkMuted,
-                          )
-                        : Row(
-                            children: [
-                              Icon(
-                                Icons.tv_off_outlined,
-                                size: 14,
-                                color: inkMuted,
-                              ),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  'Sin canal en el EPG',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: AppFonts.sans,
-                                    fontSize: 12,
-                                    color: inkMuted,
-                                  ),
-                                ),
-                              ),
-                            ],
+                            hairlineStrong,
+                            tournamentAccent,
                           ),
                   ),
-                  const SizedBox(width: 8),
-                  if (showSecondarySearch) ...[
-                    InkWell(
-                      onTap: onSearchChannel,
-                      borderRadius: BorderRadius.circular(AppRadii.sm),
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Icon(
-                          Icons.search_rounded,
-                          size: 16,
-                          color: inkSecondary,
-                        ),
-                      ),
+
+                  if (expandHeight) const Spacer(),
+
+                  // Integrated dark broadcast footer with real channel logo + CTA
+                  Container(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isMobile ? 14 : 16,
+                      vertical: 10,
                     ),
-                    const SizedBox(width: 6),
-                  ],
-                  _ActionPill(
-                    label: event.hasChannels ? 'Ver ahora' : 'Buscar canal',
-                    icon: event.hasChannels
-                        ? Icons.play_arrow_rounded
-                        : Icons.search_rounded,
-                    isPrimary: event.hasChannels,
-                    focused: focused,
+                    decoration: BoxDecoration(
+                      color: (isMobile ? MobileColors.canvas : AppColors.canvas)
+                          .withValues(alpha: 0.42),
+                      border: Border(top: BorderSide(color: hairline)),
+                    ),
+                    child: _BroadcastFooterRow(
+                      event: event,
+                      primaryGroup: primaryGroup,
+                      showSecondarySearch: showSecondarySearch,
+                      focused: focused,
+                      isMobile: isMobile,
+                      large: false,
+                      onSearchChannel: onSearchChannel,
+                    ),
                   ),
                 ],
               ),
@@ -980,21 +1874,396 @@ class _SportEventCard extends StatelessWidget {
     );
   }
 
-  Widget _buildStatusPill(Color ink, Color inkSecondary) {
+  Widget _buildFaceOffArena(Color ink) {
+    final crestSize = isMobile ? 50.0 : 58.0;
+    final centerWidth = isMobile ? 88.0 : 108.0;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SportTeamCrest(
+                teamName: event.homeTeam!,
+                logoUrl: event.homeLogoUrl,
+                abbr: event.homeAbbr,
+                colorHex: event.homeColorHex,
+                sport: event.sport,
+                size: crestSize,
+                isMobile: isMobile,
+              ),
+              const SizedBox(height: 9),
+              Text(
+                event.homeTeam!,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: isMobile ? 13 : 14,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                  height: 1.2,
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          width: centerWidth,
+          child: _CenterScoreOrKickoff(
+            event: event,
+            nowLocal: nowLocal,
+            hero: false,
+            isMobile: isMobile,
+          ),
+        ),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SportTeamCrest(
+                teamName: event.awayTeam!,
+                logoUrl: event.awayLogoUrl,
+                abbr: event.awayAbbr,
+                colorHex: event.awayColorHex,
+                sport: event.sport,
+                size: crestSize,
+                isMobile: isMobile,
+              ),
+              const SizedBox(height: 9),
+              Text(
+                event.awayTeam!,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: isMobile ? 13 : 14,
+                  fontWeight: FontWeight.w600,
+                  color: ink,
+                  height: 1.2,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Asymmetric Broadcast Event Pass layout specifically crafted for non-team
+  /// spectacles (F1, MotoGP, Cycling, Golf, UFC cards, Tennis tournaments).
+  Widget _buildEventPassArena(
+    Color ink,
+    Color inkSecondary,
+    Color dividerColor,
+    Color tournamentAccent,
+  ) {
+    final parsed = parseEventPassTitle(event.title);
+    final ticketWidth = isMobile ? 88.0 : 108.0;
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Left editorial headline + session tag
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (parsed.sessionTag != null) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: tournamentAccent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadii.sm),
+                      border: Border.all(
+                        color: tournamentAccent.withValues(alpha: 0.42),
+                      ),
+                    ),
+                    child: Text(
+                      parsed.sessionTag!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: ink,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Text(
+                  parsed.headline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AppFonts.display,
+                    fontSize: isMobile ? 22 : 25,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.2,
+                    color: ink,
+                    height: 1.08,
+                  ),
+                ),
+                if (parsed.sessionTag == null &&
+                    event.statusDetail != null &&
+                    event.statusDetail!.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    event.statusDetail!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: inkSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // Vertical ticket perforation hairline
+          Container(
+            width: 1,
+            margin: EdgeInsets.symmetric(horizontal: isMobile ? 12 : 16),
+            color: dividerColor,
+          ),
+
+          // Right timing ticket column
+          SizedBox(
+            width: ticketWidth,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _CenterScoreOrKickoff(
+                  event: event,
+                  nowLocal: nowLocal,
+                  hero: false,
+                  isMobile: isMobile,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Center column of a matchday face-off: bold tabular live/final score OR big
+/// kickoff clock with subtle countdown.
+class _CenterScoreOrKickoff extends StatelessWidget {
+  final SportEvent event;
+  final DateTime nowLocal;
+  final bool hero;
+  final bool isMobile;
+
+  const _CenterScoreOrKickoff({
+    required this.event,
+    required this.nowLocal,
+    required this.hero,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
+
+    if (event.hasScore) {
+      final scoreSize = hero ? 44.0 : (isMobile ? 28.0 : 32.0);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Text(
+                  event.homeScore!,
+                  style: TextStyle(
+                    fontFamily: AppFonts.display,
+                    fontSize: scoreSize,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: ink,
+                    height: 1.0,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    '-',
+                    style: TextStyle(
+                      fontFamily: AppFonts.display,
+                      fontSize: scoreSize * 0.72,
+                      fontWeight: FontWeight.w600,
+                      color: inkMuted,
+                      height: 1.0,
+                    ),
+                  ),
+                ),
+                Text(
+                  event.awayScore!,
+                  style: TextStyle(
+                    fontFamily: AppFonts.display,
+                    fontSize: scoreSize,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: ink,
+                    height: 1.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          if (event.isLive)
+            Container(
+              width: hero ? 42 : 28,
+              height: 2,
+              decoration: BoxDecoration(
+                color: AppColors.onAirRed,
+                borderRadius: BorderRadius.circular(AppRadii.pill),
+              ),
+            )
+          else
+            Text(
+              'Final',
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: inkSecondary,
+              ),
+            ),
+        ],
+      );
+    }
+
+    if (event.isLive) {
+      final liveLabel = event.hasMatchup
+          ? 'VS'
+          : ((event.statusDetail != null &&
+                  event.statusDetail!.isNotEmpty &&
+                  event.statusDetail!.toLowerCase() != 'en directo')
+              ? event.statusDetail!
+              : 'DIRECTO');
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              liveLabel,
+              style: TextStyle(
+                fontFamily: AppFonts.display,
+                fontSize: hero ? 30 : 22,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.2,
+                color: event.hasMatchup ? ink : AppColors.onAirRed,
+                height: 1.0,
+              ),
+            ),
+          ),
+          const SizedBox(height: 5),
+          Container(
+            width: 28,
+            height: 2,
+            decoration: BoxDecoration(
+              color: AppColors.onAirRed,
+              borderRadius: BorderRadius.circular(AppRadii.pill),
+            ),
+          ),
+        ],
+      );
+    }
+
+    // Upcoming event: prominent kickoff time + subtle countdown
+    final clockText = formatClockHm(event.startTimeLocal);
+    final countdown = formatRelativeCountdown(event.startTimeLocal, nowLocal);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          clockText,
+          style: TextStyle(
+            fontFamily: AppFonts.display,
+            fontSize: hero ? 38 : (isMobile ? 26 : 30),
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: AppColors.signalAmber,
+            height: 1.0,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Text(
+          countdown,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  final SportEvent event;
+  final DateTime nowLocal;
+  final bool isMobile;
+
+  const _StatusBadge({
+    required this.event,
+    required this.nowLocal,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+
     if (event.isLive) {
       final detail = event.statusDetail;
       final label = (detail != null &&
               detail.isNotEmpty &&
               detail.toLowerCase() != 'en directo')
-          ? 'EN DIRECTO · $detail'
-          : 'EN DIRECTO';
+          ? 'En directo  $detail'
+          : 'En directo';
       return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
           color: AppColors.onAirRed.withValues(alpha: 0.16),
-          borderRadius: BorderRadius.circular(AppRadii.xs),
+          borderRadius: BorderRadius.circular(AppRadii.pill),
           border: Border.all(
-            color: AppColors.onAirRed.withValues(alpha: 0.45),
+            color: AppColors.onAirRed.withValues(alpha: 0.48),
           ),
         ),
         child: Row(
@@ -1028,287 +2297,191 @@ class _SportEventCard extends StatelessWidget {
 
     if (event.isFinished) {
       return Text(
-        'Final',
+        'Finalizado',
         style: TextStyle(
           fontFamily: AppFonts.sans,
-          fontSize: 12,
+          fontSize: 11,
           fontWeight: FontWeight.w600,
           color: inkSecondary,
         ),
       );
     }
 
+    final dayTag = formatDayPillWeekday(event.localDate, nowLocal);
     return Text(
-      _formatLocalStartTime(event.startTimeLocal),
-      style: const TextStyle(
+      '$dayTag ${event.localDate.day}',
+      style: TextStyle(
         fontFamily: AppFonts.sans,
-        fontSize: 12,
+        fontSize: 11,
         fontWeight: FontWeight.w600,
-        fontFeatures: [FontFeature.tabularFigures()],
-        color: AppColors.signalAmber,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: inkSecondary,
       ),
     );
   }
+}
 
-  Widget _buildMatchupBody(
-    Color ink,
-    Color inkSecondary,
-    Color badgeBg,
-    Color hairline,
-  ) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _TeamScoreRow(
-          teamName: event.homeTeam!,
-          logoUrl: event.homeLogoUrl,
-          score: event.hasScore ? event.homeScore : null,
-          sport: event.sport,
-          ink: ink,
-          inkSecondary: inkSecondary,
-          badgeBg: badgeBg,
-          hairline: hairline,
-        ),
-        const SizedBox(height: 8),
-        _TeamScoreRow(
-          teamName: event.awayTeam!,
-          logoUrl: event.awayLogoUrl,
-          score: event.hasScore ? event.awayScore : null,
-          sport: event.sport,
-          ink: ink,
-          inkSecondary: inkSecondary,
-          badgeBg: badgeBg,
-          hairline: hairline,
-        ),
-      ],
-    );
-  }
+class _BroadcastFooterRow extends StatelessWidget {
+  final SportEvent event;
+  final SportChannelGroup? primaryGroup;
+  final bool showSecondarySearch;
+  final bool focused;
+  final bool isMobile;
+  final bool large;
+  final VoidCallback onSearchChannel;
 
-  Widget _buildSingleEventBody(
-    Color ink,
-    Color inkSecondary,
-    Color badgeBg,
-    Color hairline,
-  ) {
-    return Row(
-      children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: badgeBg,
-            borderRadius: BorderRadius.circular(AppRadii.md),
-            border: Border.all(color: hairline),
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            _sportIcon(event.sport),
-            size: 18,
-            color: AppColors.signalAmber,
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            event.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: ink,
-              height: 1.25,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
+  const _BroadcastFooterRow({
+    required this.event,
+    required this.primaryGroup,
+    required this.showSecondarySearch,
+    required this.focused,
+    required this.isMobile,
+    required this.large,
+    required this.onSearchChannel,
+  });
 
-  Widget _buildChannelMeta(
-    SportChannelGroup primaryGroup,
-    int totalVersions,
-    Color ink,
-    Color inkSecondary,
-    Color inkMuted,
-  ) {
+  @override
+  Widget build(BuildContext context) {
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
+
+    final totalVersions = event.totalChannelVariants;
     final extraChannels = event.matchedChannels.length - 1;
-    final subParts = <String>[];
-    if (totalVersions > 1) {
-      subParts.add('$totalVersions versiones');
-    } else if (extraChannels > 0) {
-      subParts.add('+$extraChannels canales');
+
+    String? subMeta;
+    if (primaryGroup != null) {
+      final parts = <String>[];
+      if (totalVersions > 1) {
+        parts.add('$totalVersions versiones');
+      } else if (extraChannels > 0) {
+        parts.add('+$extraChannels canales');
+      }
+      if (!primaryGroup!.isDirectEpgMatch) {
+        parts.add('Canal sugerido');
+      }
+      if (parts.isNotEmpty) subMeta = parts.join('  ');
     }
-    if (!primaryGroup.isDirectEpgMatch) {
-      subParts.add('Canal sugerido');
-    }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            Icon(
-              Icons.live_tv_rounded,
-              size: 13,
-              color: primaryGroup.isDirectEpgMatch
-                  ? AppColors.playingGreen
-                  : AppColors.signalAmber,
-            ),
-            const SizedBox(width: 5),
-            Expanded(
-              child: Text(
-                primaryGroup.displayName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                ),
-              ),
-            ),
-          ],
-        ),
-        if (subParts.isNotEmpty) ...[
-          const SizedBox(height: 2),
-          Text(
-            subParts.join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 11,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: inkMuted,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _TeamScoreRow extends StatelessWidget {
-  final String teamName;
-  final String? logoUrl;
-  final String? score;
-  final SportKind sport;
-  final Color ink;
-  final Color inkSecondary;
-  final Color badgeBg;
-  final Color hairline;
-
-  const _TeamScoreRow({
-    required this.teamName,
-    required this.logoUrl,
-    required this.score,
-    required this.sport,
-    required this.ink,
-    required this.inkSecondary,
-    required this.badgeBg,
-    required this.hairline,
-  });
-
-  @override
-  Widget build(BuildContext context) {
     return Row(
       children: [
-        _TeamCrest(
-          logoUrl: logoUrl,
-          sport: sport,
-          badgeBg: badgeBg,
-          hairline: hairline,
-          inkSecondary: inkSecondary,
-        ),
-        const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            teamName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: ink,
-            ),
-          ),
+          child: primaryGroup != null
+              ? Row(
+                  children: [
+                    SportChannelLogoWell(
+                      logoUrl: primaryGroup!.primaryChannel.logoUrl,
+                      channelName: primaryGroup!.displayName,
+                      width: large ? 46 : 40,
+                      height: large ? 28 : 26,
+                      highlighted: primaryGroup!.isDirectEpgMatch,
+                      isMobile: isMobile,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: primaryGroup!.isDirectEpgMatch
+                                      ? AppColors.playingGreen
+                                      : AppColors.signalAmber,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  primaryGroup!.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontFamily: AppFonts.sans,
+                                    fontSize: large ? 13 : 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: ink,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (subMeta != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              subMeta,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: AppFonts.sans,
+                                fontSize: 11,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: inkMuted,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : Row(
+                  children: [
+                    Icon(
+                      Icons.tv_off_outlined,
+                      size: 15,
+                      color: inkMuted,
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        'Sin canal en el EPG',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 12,
+                          color: inkMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
         ),
-        if (score != null) ...[
-          const SizedBox(width: 10),
-          Text(
-            score!,
-            style: TextStyle(
-              fontFamily: AppFonts.display,
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              fontFeatures: const [FontFeature.tabularFigures()],
-              color: ink,
-              height: 1.0,
+        const SizedBox(width: 8),
+        if (showSecondarySearch) ...[
+          InkWell(
+            onTap: onSearchChannel,
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(
+                Icons.search_rounded,
+                size: 16,
+                color: inkSecondary,
+              ),
             ),
           ),
+          const SizedBox(width: 6),
         ],
+        _ActionPill(
+          label: event.hasChannels ? 'Ver ahora' : 'Buscar canal',
+          icon: event.hasChannels
+              ? Icons.play_arrow_rounded
+              : Icons.search_rounded,
+          isPrimary: event.hasChannels,
+          focused: focused,
+          large: large,
+        ),
       ],
-    );
-  }
-}
-
-class _TeamCrest extends StatelessWidget {
-  final String? logoUrl;
-  final SportKind sport;
-  final Color badgeBg;
-  final Color hairline;
-  final Color inkSecondary;
-
-  const _TeamCrest({
-    required this.logoUrl,
-    required this.sport,
-    required this.badgeBg,
-    required this.hairline,
-    required this.inkSecondary,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final url = logoUrl?.trim();
-    return Container(
-      width: 28,
-      height: 28,
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: badgeBg,
-        borderRadius: BorderRadius.circular(AppRadii.sm),
-        border: Border.all(color: hairline),
-      ),
-      child: (url != null && url.isNotEmpty)
-          ? CachedNetworkImage(
-              imageUrl: url,
-              fit: BoxFit.contain,
-              memCacheWidth: 72,
-              fadeInDuration: AppMotion.duration(
-                context,
-                const Duration(milliseconds: 120),
-              ),
-              placeholder: (_, _) => Icon(
-                _sportIcon(sport),
-                size: 15,
-                color: inkSecondary,
-              ),
-              errorWidget: (_, _, _) => Icon(
-                _sportIcon(sport),
-                size: 15,
-                color: inkSecondary,
-              ),
-            )
-          : Icon(
-              _sportIcon(sport),
-              size: 15,
-              color: inkSecondary,
-            ),
     );
   }
 }
@@ -1318,12 +2491,14 @@ class _ActionPill extends StatelessWidget {
   final IconData icon;
   final bool isPrimary;
   final bool focused;
+  final bool large;
 
   const _ActionPill({
     required this.label,
     required this.icon,
     required this.isPrimary,
     required this.focused,
+    this.large = false,
   });
 
   @override
@@ -1334,10 +2509,13 @@ class _ActionPill extends StatelessWidget {
     final fg = isPrimary ? AppColors.canvas : AppColors.ink;
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: EdgeInsets.symmetric(
+        horizontal: large ? 14 : 11,
+        vertical: large ? 8 : 6,
+      ),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(AppRadii.sm),
+        borderRadius: BorderRadius.circular(AppRadii.md),
         border: isPrimary
             ? null
             : Border.all(
@@ -1347,13 +2525,13 @@ class _ActionPill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 15, color: fg),
-          const SizedBox(width: 4),
+          Icon(icon, size: large ? 17 : 15, color: fg),
+          const SizedBox(width: 5),
           Text(
             label,
             style: TextStyle(
               fontFamily: AppFonts.sans,
-              fontSize: 12,
+              fontSize: large ? 13 : 12,
               fontWeight: FontWeight.w600,
               color: fg,
             ),
@@ -1388,7 +2566,7 @@ class _TvChannelPickerDialog extends StatelessWidget {
         side: const BorderSide(color: AppColors.hairlineStrong),
       ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 540),
+        constraints: const BoxConstraints(maxWidth: 540, maxHeight: 560),
         child: Padding(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -1397,13 +2575,23 @@ class _TvChannelPickerDialog extends StatelessWidget {
             children: [
               Row(
                 children: [
+                  CompetitionLogoBadge(
+                    logoUrl: resolveCompetitionLogoUrl(event),
+                    sport: event.sport,
+                    accentColor: resolveCompetitionAccentColor(
+                      event.competition,
+                      event.sport,
+                    ),
+                    size: 30,
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
+                        const Text(
                           'Elegir canal',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontFamily: AppFonts.sans,
                             fontSize: 16,
                             fontWeight: FontWeight.w600,
@@ -1519,12 +2707,14 @@ class _TvChannelVariantRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(
-              Icons.play_arrow_rounded,
-              size: 18,
-              color: AppColors.signalAmber,
+            SportChannelLogoWell(
+              logoUrl: channel.logoUrl,
+              channelName: channel.name,
+              width: 48,
+              height: 32,
+              highlighted: focused,
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1556,7 +2746,7 @@ class _TvChannelVariantRow extends StatelessWidget {
             if (badge != null) ...[
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
                   color: AppColors.surfaceElevated,
                   borderRadius: BorderRadius.circular(AppRadii.xs),
@@ -1573,6 +2763,12 @@ class _TvChannelVariantRow extends StatelessWidget {
                 ),
               ),
             ],
+            const SizedBox(width: 8),
+            Icon(
+              Icons.play_arrow_rounded,
+              size: 18,
+              color: focused ? AppColors.signalAmber : AppColors.inkSecondary,
+            ),
           ],
         ),
       ),
@@ -1615,25 +2811,47 @@ class _MobileChannelPickerSheet extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Elegir canal',
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: MobileColors.ink,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                event.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 13,
-                  color: MobileColors.inkSecondary,
-                ),
+              Row(
+                children: [
+                  CompetitionLogoBadge(
+                    logoUrl: resolveCompetitionLogoUrl(event),
+                    sport: event.sport,
+                    accentColor: resolveCompetitionAccentColor(
+                      event.competition,
+                      event.sport,
+                    ),
+                    size: 28,
+                    isMobile: true,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Elegir canal',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: MobileColors.ink,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          event.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            color: MobileColors.inkSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               Flexible(
@@ -1751,31 +2969,4 @@ class _ChannelGroupHeading extends StatelessWidget {
       ],
     );
   }
-}
-
-IconData _sportIcon(SportKind kind) {
-  return switch (kind) {
-    SportKind.football => Icons.sports_soccer_rounded,
-    SportKind.basketball => Icons.sports_basketball_rounded,
-    SportKind.motorsport => Icons.sports_motorsports_rounded,
-    SportKind.other => Icons.emoji_events_outlined,
-  };
-}
-
-String _formatLocalStartTime(DateTime local) {
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
-  final target = DateTime(local.year, local.month, local.day);
-  final diffDays = target.difference(today).inDays;
-
-  final hh = local.hour.toString().padLeft(2, '0');
-  final mm = local.minute.toString().padLeft(2, '0');
-  final hm = '$hh:$mm';
-
-  if (diffDays == 0) return 'Hoy $hm';
-  if (diffDays == 1) return 'Mañana $hm';
-
-  const weekdays = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
-  final wd = weekdays[(local.weekday - 1).clamp(0, 6)];
-  return '$wd ${local.day} · $hm';
 }
