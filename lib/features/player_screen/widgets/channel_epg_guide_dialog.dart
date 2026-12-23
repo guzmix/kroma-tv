@@ -9,6 +9,7 @@ import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
 import '../../../player/iptv_player_controller.dart';
+import '../../../core/utils/app_log.dart';
 
 /// Compact vertical EPG guide dialog for a single Live TV channel,
 /// opened when tapping/selecting the channel title in the playback OSD.
@@ -73,7 +74,8 @@ class _ChannelEpgGuideDialogState extends ConsumerState<ChannelEpgGuideDialog> {
           _scrollCtrl.jumpTo(target);
         }
       });
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/player_screen/widgets/channel_epg_guide_dialog.dart: swallowed error', e, st);
       if (!mounted) return;
       setState(() {
         _programs = const [];

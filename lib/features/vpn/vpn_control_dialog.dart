@@ -42,7 +42,7 @@ class _VpnControlDialogState extends ConsumerState<VpnControlDialog> {
   }
 
   Color _statusColor(WarpVpnState s) => switch (s) {
-        WarpVpnState.connected => const Color(0xFF22C55E),
+        WarpVpnState.connected => AppColors.playingGreen,
         WarpVpnState.connecting => AppColors.signalAmber,
         WarpVpnState.unavailable => AppColors.onAirRed,
         WarpVpnState.disconnected => AppColors.inkMuted,
@@ -466,7 +466,7 @@ class _VpnToggleRow extends StatelessWidget {
               Switch(
                 value: value,
                 onChanged: onChanged,
-                activeThumbColor: const Color(0xFF22C55E),
+                activeThumbColor: AppColors.playingGreen,
               ),
             ],
           ),

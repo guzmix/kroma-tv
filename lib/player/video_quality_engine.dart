@@ -4,6 +4,7 @@ import '../core/utils/platform_capabilities.dart';
 import '../data/models/stream_metrics.dart';
 import '../data/models/video_quality_profile.dart';
 import 'shader_manager.dart';
+import '../core/utils/app_log.dart';
 
 class AppliedPipelineReport {
   final List<String> activeShaderNames;
@@ -644,7 +645,8 @@ class VideoQualityEngine {
           activeEnhancementMode: plan.activeModeLabel,
           tvEnhancementActive: true,
         );
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/player/video_quality_engine.dart: swallowed error', e, st);
         final safe = _safeTvPlan('Original (seguro)');
         for (final entry in safe.properties.entries) {
           await _safeSet(platform, entry.key, entry.value);
@@ -888,15 +890,19 @@ class VideoQualityEngine {
   Future<void> _safeSet(NativePlayer p, String key, String value) async {
     try {
       await p.setProperty(key, value);
-    } catch (_) {
-      // Ignore individual property incompatibilities across libmpv builds
+    } catch (e) {
+      // Expected: individual libmpv properties vary across builds/devices.
+      AppLog.debug(
+        'lib/player/video_quality_engine.dart: ignored incompatible property ($e)',
+      );
     }
   }
 
   Future<String> _safeGet(NativePlayer p, String key) async {
     try {
       return await p.getProperty(key);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/player/video_quality_engine.dart: swallowed error', e, st);
       return '';
     }
   }

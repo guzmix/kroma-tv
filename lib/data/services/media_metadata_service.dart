@@ -7,6 +7,7 @@ import '../../core/utils/platform_capabilities.dart';
 import '../models/stremio_addon.dart';
 import '../models/vod_item.dart';
 import 'vod_taxonomy.dart';
+import '../../core/utils/app_log.dart';
 
 class MediaMetadataException implements Exception {
   final String message;
@@ -187,7 +188,8 @@ class MediaMetadataService {
         runtime: cinemeta?.runtime,
         imdbId: imdbId,
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/media_metadata_service.dart: swallowed error', e, st);
       return null;
     } finally {
       _activeRequests--;
@@ -219,7 +221,8 @@ class MediaMetadataService {
       throw const MediaMetadataException(
         'Tiempo de espera agotado al buscar en Cinemeta.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/media_metadata_service.dart: swallowed error', e, st);
       throw const MediaMetadataException(
         'No se pudo conectar con Cinemeta. Comprueba tu conexión.',
       );
@@ -243,7 +246,8 @@ class MediaMetadataService {
         throw const FormatException();
       }
       metas = rawMetas;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/media_metadata_service.dart: swallowed error', e, st);
       throw const MediaMetadataException(
         'Cinemeta devolvió una respuesta inválida.',
       );
@@ -302,7 +306,8 @@ class MediaMetadataService {
       final cnt = int.tryParse(match.group(2) ?? '') ?? 0;
       if (val5 == null || val5 <= 0 || val5 > 5.0) return null;
       return (double.parse(val5.toStringAsFixed(2)), cnt);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/media_metadata_service.dart: swallowed error', e, st);
       return null;
     }
   }

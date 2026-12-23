@@ -11,6 +11,7 @@ import '../models/channel.dart';
 import '../models/vod_item.dart';
 import '../services/vod_taxonomy.dart';
 import 'm3u_parser.dart';
+import '../../core/utils/app_log.dart';
 
 class XtreamSeriesEpisodesException implements Exception {
   final String message;
@@ -283,7 +284,9 @@ class XtreamClient {
         if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
           return utf8.decode(r.bodyBytes, allowMalformed: true);
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+      }
       return null;
     }
 
@@ -341,7 +344,9 @@ class XtreamClient {
             }
           }
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+      }
       return map;
     }
 
@@ -424,7 +429,9 @@ class XtreamClient {
             );
           }
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+      }
     }
 
     // 2. Series (`get_series`) — stored as rich catalog entries; episodes load on-demand via get_series_info
@@ -517,7 +524,9 @@ class XtreamClient {
             );
           }
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+      }
     }
 
     return result;
@@ -799,7 +808,8 @@ class XtreamClient {
         year: year,
         rating: _parseXtreamRating(info['rating'], info['rating_5based']),
       );
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
       return null;
     }
   }
@@ -820,7 +830,9 @@ class XtreamClient {
           }
         }
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+    }
     return map;
   }
 

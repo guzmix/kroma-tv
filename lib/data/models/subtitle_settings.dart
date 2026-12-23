@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/widgets.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import '../../core/utils/app_log.dart';
 
 /// Subtitle text size presets built on top of `media_kit_video`'s default
 /// `SubtitleViewConfiguration` (`fontSize: 32.0`, responsive `textScaler: null`).
@@ -139,7 +140,9 @@ class SubtitleSettings {
       if (decoded is Map) {
         return SubtitleSettings.fromJson(Map<String, dynamic>.from(decoded));
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/models/subtitle_settings.dart: swallowed error', e, st);
+    }
     return const SubtitleSettings();
   }
 

@@ -18,6 +18,7 @@ import '../../../player/iptv_player_controller.dart';
 import '../../addons/stremio_streams_dialog.dart';
 import '../../vod/widgets/vod_detail_dialogs.dart';
 import '../../vod/widgets/vod_poster_card.dart';
+import '../../../core/utils/app_log.dart';
 
 enum _SearchFilterTab { all, movies, series, live, people, addons }
 
@@ -149,7 +150,8 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
       bool hasAddons = false;
       try {
         hasAddons = (await service.loadAddons()).isNotEmpty;
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/features/player_screen/widgets/quick_search_overlay.dart: swallowed error', e, st);
         hasAddons = false;
       }
       _addonsLoaded = true;
@@ -361,7 +363,8 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
           if (mounted) _focusExternalList();
         });
       }
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/features/player_screen/widgets/quick_search_overlay.dart: swallowed error', e, st);
       if (!mounted ||
           token != _searchToken ||
           seq != _externalSearchSeq ||

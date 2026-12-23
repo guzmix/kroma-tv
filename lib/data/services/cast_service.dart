@@ -8,6 +8,7 @@ import '../../core/utils/platform_capabilities.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
 import '../models/vod_item.dart';
+import '../../core/utils/app_log.dart';
 
 class CastDevice {
   final String id;
@@ -215,7 +216,9 @@ class CastController extends Notifier<CastState> {
     try {
       final res = await _channel.invokeMethod<Map<Object?, Object?>>('getState');
       if (res != null) _applyNativeState(res);
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> startDiscovery() async {
@@ -223,14 +226,18 @@ class CastController extends Notifier<CastState> {
     try {
       await _channel.invokeMethod<bool>('startDiscovery');
       await refreshState();
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> stopDiscovery() async {
     if (!PlatformCapabilities.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('stopDiscovery');
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   void setUseLocalProxy(bool enabled) {
@@ -245,7 +252,9 @@ class CastController extends Notifier<CastState> {
     _pendingMedia = autoCastMedia;
     try {
       await _channel.invokeMethod<bool>('connect', {'id': deviceId});
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> disconnect() async {
@@ -253,7 +262,9 @@ class CastController extends Notifier<CastState> {
     if (!PlatformCapabilities.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('disconnect');
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<bool> loadMedia(CastMediaRequest req) async {
@@ -274,7 +285,8 @@ class CastController extends Notifier<CastState> {
         'useLocalProxy': state.useLocalProxy,
       });
       return ok ?? false;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
       return false;
     }
   }
@@ -283,14 +295,18 @@ class CastController extends Notifier<CastState> {
     if (!PlatformCapabilities.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('playOrPause');
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> seekTo(int positionSec) async {
     if (!PlatformCapabilities.isAndroid) return;
     try {
       await _channel.invokeMethod<bool>('seekTo', {'positionSec': positionSec});
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   Future<void> setVolume(double volume) async {
@@ -300,7 +316,9 @@ class CastController extends Notifier<CastState> {
       await _channel.invokeMethod<bool>('setVolume', {
         'volume': volume.clamp(0.0, 1.0),
       });
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/cast_service.dart: swallowed error', e, st);
+    }
   }
 
   static CastMediaRequest fromChannel(Channel channel, {EpgProgram? program}) {

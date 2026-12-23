@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'app_log.dart';
 
 enum HardwareGpuTier {
   /// Desktop GPUs (Windows/macOS/Linux): full FSRCNNX + CfL + SSimSuperRes + CAS + ColorGrade
@@ -41,7 +42,8 @@ class PlatformCapabilities {
       const channel = MethodChannel('com.kromatv.kroma_tv/remote');
       final res = await channel.invokeMethod<bool>('isTvDevice');
       isAndroidTv = res ?? false;
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/core/utils/platform_capabilities.dart: swallowed error', e, st);
       isAndroidTv = false;
     }
     return isAndroidTv;

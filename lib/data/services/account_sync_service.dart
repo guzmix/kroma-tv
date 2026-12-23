@@ -11,6 +11,7 @@ import '../db/app_database.dart';
 import '../models/cloud_sync_payload.dart';
 import '../models/playlist_source.dart';
 import '../repositories/iptv_repository.dart';
+import '../../core/utils/app_log.dart';
 
 class AccountSession {
   final String userId;
@@ -167,7 +168,9 @@ class SupabaseAccountClient {
           );
         }
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
+    }
     return '$fallback (HTTP ${resp.statusCode})';
   }
 
@@ -301,7 +304,9 @@ class SupabaseAccountClient {
         final id = (decoded['id'] as String?)?.trim() ?? '';
         if (id.isNotEmpty) return id;
       }
-    } catch (_) {}
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
+    }
     throw const AccountSessionExpiredException();
   }
 
@@ -315,7 +320,8 @@ class SupabaseAccountClient {
             headers: _headers(config, bearerToken: session.accessToken),
           )
           .timeout(const Duration(seconds: 8));
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
       // Always allow local sign-out even offline.
     }
   }
@@ -533,7 +539,9 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
         if (parsed.userId.isNotEmpty && parsed.refreshToken.isNotEmpty) {
           session = parsed;
         }
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
+      }
     }
     final lastSyncMs = prefs.getInt(_prefLastSyncKey);
     state = state.copyWith(
@@ -573,7 +581,8 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
           silent: !requiresFullReset,
         );
       }
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
       // Silent on startup (e.g. offline); user can manually sync in Account dialog.
     }
   }
@@ -730,7 +739,8 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
           },
         );
         importedCount++;
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
         // Keep syncing remaining playlists even if one remote URL fails.
       }
     }
@@ -1082,7 +1092,8 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       state = state.copyWith(lastSyncAt: now, clearError: true);
     } on AccountSessionExpiredException catch (e) {
       await _invalidateOrphanSession(e.message);
-    } catch (_) {
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
       // Non-blocking: local SQLite remains source of truth until next online sync.
     } finally {
       _syncInFlight = false;
@@ -1094,7 +1105,8 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
           autoSelectFirstGroup: false,
           silent: true,
         );
-      } catch (_) {
+      } catch (e, st) {
+        AppLog.swallowed('lib/data/services/account_sync_service.dart: swallowed error', e, st);
         // UI refresh is best-effort during background sync.
       }
     }

@@ -884,7 +884,7 @@ void main() {
     );
 
     test(
-      'AppDatabase.getSportsEpgWindowMap stays read-only on schema v8 and filters sports/DIRECTO rows',
+      'AppDatabase.getSportsEpgWindowMap stays read-only on schema v9 and filters sports/DIRECTO rows',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
         addTearDown(db.closeForTesting);
@@ -892,7 +892,7 @@ void main() {
         final raw = await db.database;
         final version = (await raw.rawQuery('PRAGMA user_version'))
             .first['user_version'];
-        expect(version, 8);
+        expect(version, 9);
 
         final nowUtc = DateTime.now().toUtc();
         await db.replaceEpgData(

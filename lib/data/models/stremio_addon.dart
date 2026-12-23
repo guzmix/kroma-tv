@@ -1,3 +1,4 @@
+import '../../core/utils/app_log.dart';
 /// Movie result returned by the public Stremio Cinemeta catalog.
 class CinemetaMovie {
   final String imdbId;
@@ -224,7 +225,8 @@ String maskStremioManifestUrl(String raw) {
     if (!uri.hasScheme || uri.host.isEmpty) return '•••';
     final port = uri.hasPort ? ':${uri.port}' : '';
     return '${uri.scheme}://${uri.host}$port/•••';
-  } catch (_) {
+  } catch (e, st) {
+    AppLog.swallowed('lib/data/models/stremio_addon.dart: swallowed error', e, st);
     return '•••';
   }
 }

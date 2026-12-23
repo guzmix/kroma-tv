@@ -45,6 +45,30 @@ class AppColors {
   static const Color onAirRed = Color(0xFFE5484D);
   static const Color playingGreen = Color(0xFF34C77B);
 
+  // Catalog / rating brand marks (kept out of chrome; tokens live here so UI
+  // files never hardcode opaque Color(0xFF...) values).
+  static const Color imdbGold = Color(0xFFD9B23B);
+  static const Color letterboxdOrange = Color(0xFFFF8000);
+  static const Color letterboxdGreen = Color(0xFF00E054);
+  static const Color letterboxdBlue = Color(0xFF40BCF4);
+  static const Color brandNetflix = Color(0xFFE50914);
+  static const Color brandPrime = Color(0xFF00A8E1);
+  static const Color brandDisney = Color(0xFF56C2F0);
+  static const Color brandHbo = Color(0xFFD9C9F2);
+  static const Color brandHulu = Color(0xFF1CE783);
+  static const Color shelfNetflixA = Color(0xFF1A1214);
+  static const Color shelfNetflixB = Color(0xFF131113);
+  static const Color shelfPrimeA = Color(0xFF121C29);
+  static const Color shelfPrimeB = Color(0xFF10151E);
+  static const Color shelfDisneyA = Color(0xFF12182B);
+  static const Color shelfDisneyB = Color(0xFF101420);
+  static const Color shelfHboA = Color(0xFF1C1429);
+  static const Color shelfHboB = Color(0xFF14111D);
+  static const Color shelfAppleA = Color(0xFF1E2028);
+  static const Color shelfAppleB = Color(0xFF16181F);
+  static const Color shelfHuluA = Color(0xFF101F1A);
+  static const Color shelfHuluB = Color(0xFF0E1714);
+
   // Backwards-compatible aliases (keeps tests and any untouched references compiling)
   static const Color bgVoid = canvas;
   static const Color bgSurface = surface;

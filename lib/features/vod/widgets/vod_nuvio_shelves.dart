@@ -1204,7 +1204,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             fontSize: 38,
             fontWeight: FontWeight.w700,
             letterSpacing: 2.4,
-            color: Color(0xFFE50914),
+            color: AppColors.brandNetflix,
           ),
         );
       case 'Prime Video':
@@ -1226,7 +1226,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
               height: 3,
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: Color(0xFF00A8E1),
+                  color: AppColors.brandPrime,
                   borderRadius: BorderRadius.all(Radius.circular(3)),
                 ),
               ),
@@ -1253,7 +1253,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
               style: TextStyle(
                 fontSize: 29,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFF56C2F0),
+                color: AppColors.brandDisney,
               ),
             ),
           ],
@@ -1280,7 +1280,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
                 fontSize: 25,
                 fontWeight: FontWeight.w400,
                 letterSpacing: -0.4,
-                color: Color(0xFFD9C9F2),
+                color: AppColors.brandHbo,
               ),
             ),
           ],
@@ -1302,7 +1302,7 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
             fontSize: 34,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.6,
-            color: Color(0xFF1CE783),
+            color: AppColors.brandHulu,
           ),
         );
       default:
@@ -1320,17 +1320,17 @@ class _StreamingPlatformCardState extends State<StreamingPlatformCard> {
   List<Color> _platformSurface(String name) {
     switch (name) {
       case 'Netflix':
-        return const [Color(0xFF1A1214), Color(0xFF131113)];
+        return const [AppColors.shelfNetflixA, AppColors.shelfNetflixB];
       case 'Prime Video':
-        return const [Color(0xFF121C29), Color(0xFF10151E)];
+        return const [AppColors.shelfPrimeA, AppColors.shelfPrimeB];
       case 'Disney+':
-        return const [Color(0xFF12182B), Color(0xFF101420)];
+        return const [AppColors.shelfDisneyA, AppColors.shelfDisneyB];
       case 'HBO Max':
-        return const [Color(0xFF1C1429), Color(0xFF14111D)];
+        return const [AppColors.shelfHboA, AppColors.shelfHboB];
       case 'Apple TV+':
-        return const [Color(0xFF1E2028), Color(0xFF16181F)];
+        return const [AppColors.shelfAppleA, AppColors.shelfAppleB];
       case 'Hulu':
-        return const [Color(0xFF101F1A), Color(0xFF0E1714)];
+        return const [AppColors.shelfHuluA, AppColors.shelfHuluB];
       default:
         return const [AppColors.surfaceElevated, AppColors.surface];
     }

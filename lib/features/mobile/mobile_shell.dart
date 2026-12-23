@@ -17,6 +17,7 @@ import 'mobile_live_tv_tab.dart';
 import 'mobile_sheets.dart';
 import 'mobile_theme.dart';
 import 'mobile_vod_tabs.dart';
+import '../../core/utils/app_log.dart';
 
 enum MobileNavTab { home, sports, liveTv, movies, series, favorites }
 
@@ -111,7 +112,9 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
           playlistId: summary.playlistId,
           seriesSummary: summary,
         );
-      } catch (_) {}
+      } catch (e, st) {
+        AppLog.swallowed('lib/features/mobile/mobile_shell.dart: swallowed error', e, st);
+      }
       await ctrl.playVod(
         item,
         seriesEpisodes: episodes,
