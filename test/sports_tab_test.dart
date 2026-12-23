@@ -1,0 +1,1306 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
+import 'package:kroma_tv/data/db/app_database.dart';
+import 'package:kroma_tv/data/models/channel.dart';
+import 'package:kroma_tv/data/models/epg_program.dart';
+import 'package:kroma_tv/data/models/sport_event.dart';
+import 'package:kroma_tv/data/services/sports_events_service.dart';
+import 'package:kroma_tv/features/player_screen/header_navigation.dart';
+import 'package:kroma_tv/features/sports/sports_provider.dart';
+import 'package:kroma_tv/features/sports/sports_tab_view.dart';
+
+class _StubSportsScheduleNotifier extends SportsScheduleNotifier {
+  final SportsScheduleState initial;
+  int refreshCalls = 0;
+
+  _StubSportsScheduleNotifier(this.initial);
+
+  @override
+  SportsScheduleState build() => initial;
+
+  @override
+  Future<void> ensureLoaded() async {}
+
+  @override
+  Future<void> refresh({bool forceApi = true}) async {
+    refreshCalls++;
+  }
+}
+
+Channel _makeChannel({
+  required int id,
+  required String name,
+  String groupName = 'Deportes',
+  String? tvgId,
+  int number = 1,
+  bool isFavorite = false,
+}) {
+  return Channel(
+    id: id,
+    playlistId: 1,
+    channelNumber: number,
+    name: name,
+    normalizedName: ChannelNameNormalizer.normalize(name),
+    streamUrl: 'https://iptv.example.com/live/$id.ts',
+    groupName: groupName,
+    tvgId: tvgId,
+    isFavorite: isFavorite,
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('SportsEventsService — normalization, API↔EPG matching & caching', () {
+    test('normalizes team names and resolves common Spanish/European/NBA aliases', () {
+      expect(SportsEventsService.canonicalTeamName('R. Madrid'), 'real madrid');
+      expect(
+        SportsEventsService.canonicalTeamName('Real Madrid CF'),
+        'real madrid',
+      );
+      expect(SportsEventsService.canonicalTeamName('Barça'), 'barcelona');
+      expect(
+        SportsEventsService.canonicalTeamName('FC Barcelona'),
+        'barcelona',
+      );
+      expect(
+        SportsEventsService.canonicalTeamName('Atlético de Madrid'),
+        'atletico madrid',
+      );
+      expect(
+        SportsEventsService.canonicalTeamName('Atleti'),
+        'atletico madrid',
+      );
+      expect(
+        SportsEventsService.canonicalTeamName('Athletic Club'),
+        'athletic bilbao',
+      );
+      expect(SportsEventsService.canonicalTeamName('PSG'), 'psg');
+      expect(SportsEventsService.canonicalTeamName('LA Lakers'), 'lakers');
+
+      final haystack = SportsEventsService.normalizeSearchText(
+        'DIRECTO LaLiga: R. Madrid - Barça en 4K',
+      );
+      expect(
+        SportsEventsService.teamMatchesText('Real Madrid', haystack),
+        isTrue,
+      );
+      expect(
+        SportsEventsService.teamMatchesText('FC Barcelona', haystack),
+        isTrue,
+      );
+      expect(
+        SportsEventsService.teamMatchesText('Sevilla FC', haystack),
+        isFalse,
+      );
+    });
+
+    test(
+      'cross-references ESPN matches with local EPG by team aliases + time window, groups 5 DAZN 1 variants, and avoids duplicating matched EPG entries',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 20, 30);
+        final matchStart = DateTime.utc(2026, 12, 23, 20, 0);
+        final futureF1Start = DateTime.utc(2026, 12, 24, 14, 0);
+
+        var apiCalls = 0;
+        final mockHttp = MockClient((req) async {
+          apiCalls++;
+          if (req.url.path.contains('soccer/esp.1')) {
+            return http.Response(
+              jsonEncode({
+                'events': [
+                  {
+                    'id': 'laliga-1',
+                    'name': 'FC Barcelona at Real Madrid',
+                    'shortName': 'BAR @ RMA',
+                    'date': matchStart.toIso8601String(),
+                    'status': {
+                      'displayClock': "64'",
+                      'type': {'state': 'in', 'shortDetail': "64'"},
+                    },
+                    'competitions': [
+                      {
+                        'date': matchStart.toIso8601String(),
+                        'competitors': [
+                          {
+                            'homeAway': 'home',
+                            'score': '2',
+                            'team': {
+                              'displayName': 'Real Madrid',
+                              'shortDisplayName': 'Real Madrid',
+                              'logo': 'https://img.espn.com/rma.png',
+                            },
+                          },
+                          {
+                            'homeAway': 'away',
+                            'score': '1',
+                            'team': {
+                              'displayName': 'FC Barcelona',
+                              'shortDisplayName': 'Barcelona',
+                              'logo': 'https://img.espn.com/bar.png',
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (req.url.path.contains('racing/f1')) {
+            return http.Response(
+              jsonEncode({
+                'events': [
+                  {
+                    'id': 'f1-1',
+                    'name': 'Formula 1 Spanish Grand Prix',
+                    'shortName': 'Spanish GP',
+                    'date': futureF1Start.toIso8601String(),
+                    'status': {
+                      'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                    },
+                    'competitions': [
+                      {
+                        'date': futureF1Start.toIso8601String(),
+                        'type': {'text': 'Race'},
+                        'status': {
+                          'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                        },
+                      },
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+
+        // 5 quality variants of DAZN 1 + 1 unrelated channel
+        final channels = [
+          _makeChannel(id: 1, name: 'DAZN 1 SD', tvgId: 'dazn1.es', number: 1),
+          _makeChannel(id: 2, name: 'DAZN 1 HD', tvgId: 'dazn1.es', number: 2),
+          _makeChannel(id: 3, name: 'DAZN 1 4K', tvgId: 'dazn1.es', number: 3),
+          _makeChannel(id: 4, name: 'DAZN 1 FHD', tvgId: 'dazn1.es', number: 4),
+          _makeChannel(
+            id: 5,
+            name: 'DAZN 1 Backup',
+            tvgId: 'dazn1.es',
+            number: 5,
+          ),
+          _makeChannel(
+            id: 6,
+            name: 'DAZN F1 FHD',
+            tvgId: 'daznf1.es',
+            number: 6,
+          ),
+        ];
+
+        final sportsEpgMap = <String, List<EpgProgram>>{
+          'dazn1.es': [
+            EpgProgram(
+              epgChannelId: 'dazn1.es',
+              normalizedChannelKey: 'dazn1',
+              title: 'DIRECTO LaLiga: R. Madrid - Barça',
+              category: 'Sports',
+              startUtcMs: matchStart
+                  .subtract(const Duration(minutes: 15))
+                  .millisecondsSinceEpoch,
+              endUtcMs: matchStart
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+            // Out-of-window repeat should NOT match the live match
+            EpgProgram(
+              epgChannelId: 'dazn1.es',
+              normalizedChannelKey: 'dazn1',
+              title: 'Resumen LaLiga: R. Madrid - Barça',
+              category: 'Sports magazines',
+              startUtcMs: matchStart
+                  .add(const Duration(hours: 12))
+                  .millisecondsSinceEpoch,
+              endUtcMs: matchStart
+                  .add(const Duration(hours: 13))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: sportsEpgMap,
+        );
+
+        expect(snap.apiAvailable, isTrue);
+        expect(apiCalls, SportsEventsService.totalApiFeeds);
+
+        // Must have El Clásico once (hybrid) + F1 GP once (with suggested DAZN F1)
+        expect(snap.events, hasLength(2));
+
+        final clasico = snap.events.first;
+        expect(clasico.isLive, isTrue);
+        expect(clasico.source, SportEventSource.hybrid);
+        expect(clasico.competition, 'LaLiga');
+        expect(clasico.homeScore, '2');
+        expect(clasico.awayScore, '1');
+        expect(clasico.statusDetail, "64'");
+        expect(clasico.matchedChannels, hasLength(1));
+
+        final daznGroup = clasico.matchedChannels.first;
+        expect(daznGroup.displayName, 'DAZN 1');
+        expect(daznGroup.versionCount, 5);
+        expect(daznGroup.isDirectEpgMatch, isTrue);
+        // Sorted highest quality first: 4K -> FHD -> HD -> Backup -> SD
+        expect(daznGroup.variants.first.name, 'DAZN 1 4K');
+        expect(daznGroup.variants[1].name, 'DAZN 1 FHD');
+        expect(daznGroup.variants[2].name, 'DAZN 1 HD');
+        expect(daznGroup.variants.last.name, 'DAZN 1 SD');
+
+        // F1 gets DAZN F1 as suggested channel
+        final f1 = snap.events[1];
+        expect(f1.sport, SportKind.motorsport);
+        expect(f1.matchedChannels, hasLength(1));
+        expect(f1.matchedChannels.first.isDirectEpgMatch, isFalse);
+        expect(f1.matchedChannels.first.primaryChannel.name, 'DAZN F1 FHD');
+
+        // Second call within TTL uses cache without calling HTTP again.
+        final callsBeforeCacheHit = apiCalls;
+        await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: sportsEpgMap,
+        );
+        expect(apiCalls, callsBeforeCacheHit);
+      },
+    );
+
+    test(
+      'strictly API-first: never fabricates standalone event cards from EPG programs when APIs are offline or empty',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 18, 0);
+        final failingHttp = MockClient((_) async => throw Exception('offline'));
+
+        final service = SportsEventsService(
+          httpClient: failingHttp,
+          clock: () => nowUtc,
+        );
+
+        final channels = [
+          _makeChannel(
+            id: 10,
+            name: 'M+ Deportes 4K',
+            tvgId: 'mdeportes.es',
+            number: 10,
+          ),
+          _makeChannel(
+            id: 12,
+            name: 'Eurosport 1 FHD',
+            tvgId: 'eurosport1.es',
+            number: 12,
+          ),
+        ];
+
+        final sportsEpgMap = <String, List<EpgProgram>>{
+          'mdeportes.es': [
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title:
+                  'DIRECTO Jornada 19: Virtus - Real Madrid T26/27 · Previa Euroliga de baloncesto',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO El Día Después · Tertulia de la jornada',
+              category: 'Sports magazines',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+          'eurosport1.es': [
+            EpgProgram(
+              epgChannelId: 'eurosport1.es',
+              normalizedChannelKey: 'eurosport1',
+              title: 'DIRECTO Snooker: UK Championship',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 4))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: sportsEpgMap,
+        );
+
+        // APIs offline -> apiAvailable is false and ZERO EPG-only standalone
+        // events are fabricated from raw EPG broadcasts.
+        expect(snap.apiAvailable, isFalse);
+        expect(snap.events, isEmpty);
+      },
+    );
+
+    test(
+      'discovers upcoming matchdays via ESPN league calendar and attaches dark league logo + team metadata',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 12, 0);
+        final boxingDayMatch = DateTime.utc(2026, 12, 26, 15, 0);
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.path.contains('soccer/eng.1')) {
+            if (req.url.queryParameters['dates'] == '20261226') {
+              return http.Response(
+                jsonEncode({
+                  'leagues': [
+                    {
+                      'logos': [
+                        {
+                          'href': 'https://a.espncdn.com/i/leaguelogos/soccer/500/23.png',
+                          'rel': ['full', 'default'],
+                        },
+                        {
+                          'href': 'https://a.espncdn.com/i/leaguelogos/soccer/500-dark/23.png',
+                          'rel': ['full', 'dark'],
+                        },
+                      ],
+                    },
+                  ],
+                  'events': [
+                    {
+                      'id': 'pl-boxing-1',
+                      'date': boxingDayMatch.toIso8601String(),
+                      'competitions': [
+                        {
+                          'date': boxingDayMatch.toIso8601String(),
+                          'venue': {'fullName': 'Anfield'},
+                          'status': {
+                            'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                          },
+                          'competitors': [
+                            {
+                              'homeAway': 'home',
+                              'team': {
+                                'displayName': 'Liverpool',
+                                'shortDisplayName': 'Liverpool',
+                                'abbreviation': 'LIV',
+                                'color': 'd11317',
+                                'logo': 'https://a.espncdn.com/i/teamlogos/soccer/500/364.png',
+                              },
+                            },
+                            {
+                              'homeAway': 'away',
+                              'team': {
+                                'displayName': 'Arsenal',
+                                'shortDisplayName': 'Arsenal',
+                                'abbreviation': 'ARS',
+                                'color': 'e20520',
+                                'logo': 'https://a.espncdn.com/i/teamlogos/soccer/500/359.png',
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'leagues': [
+                  {
+                    'calendar': ['2026-12-26T07:00Z'],
+                  },
+                ],
+                'events': const [],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+        final snap = await service.loadEvents(
+          channels: const [],
+          sportsEpgWindowMap: const {},
+        );
+
+        expect(snap.events, hasLength(1));
+        final ev = snap.events.first;
+        expect(ev.competition, 'Premier League');
+        expect(
+          ev.competitionLogoUrl,
+          'https://a.espncdn.com/i/leaguelogos/soccer/500-dark/23.png',
+        );
+        expect(ev.venue, 'Anfield');
+        expect(ev.homeAbbr, 'LIV');
+        expect(ev.awayAbbr, 'ARS');
+        expect(ev.homeColorHex, 'D11317');
+      },
+    );
+
+    test(
+      'loads upcoming NFL week via ESPN object calendar and Liga Endesa ACB via official acb.com RSC feed, linking local EPG channels',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 12, 0);
+        final nflKickoff = DateTime.utc(2026, 12, 25, 1, 15);
+        final acbTipoff = DateTime.utc(2026, 12, 27, 20, 0);
+
+        final acbPayload = [
+          r'$',
+          'div',
+          null,
+          {
+            'data': {
+              'teams': [
+                {
+                  'id': 4467,
+                  'fullName': 'Barça',
+                  'shortName': 'Barça',
+                  'abbreviatedName': 'BAR',
+                  'primaryColorHex': '#154284',
+                  'logo':
+                      'https://static.acb.com/img/www/clubes2024/2324BarcaLogoweb.png',
+                  'secondaryLogo':
+                      'https://static.acb.com/img/www/clubes2024/2324BarcaLogoweb.png',
+                  'contrastRequired': false,
+                },
+                {
+                  'id': 4479,
+                  'fullName': 'Real Madrid',
+                  'shortName': 'Real Madrid',
+                  'abbreviatedName': 'RMB',
+                  'primaryColorHex': '#1D428A',
+                  'logo':
+                      'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Pos.png',
+                  'secondaryLogo':
+                      'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Neg.png',
+                  'contrastRequired': true,
+                },
+              ],
+              'rounds': [
+                {
+                  'id': 6028,
+                  'roundNumber': 14,
+                  'matches': [
+                    {
+                      'id': 105500,
+                      'homeTeam': r'$4d:props:data:teams:0',
+                      'awayTeam': r'$4d:props:data:teams:1',
+                      'homeTeamScore': 0,
+                      'awayTeamScore': 0,
+                      'startDateTime': acbTipoff.toIso8601String(),
+                      'matchStatus': 'NOT_STARTED',
+                      'isOnHalfTime': false,
+                      'currentQuarter': 1,
+                    },
+                    {
+                      'id': 105501,
+                      'homeTeam': r'$4d:props:data:teams:0',
+                      'awayTeam': r'$4d:props:data:teams:1',
+                      'homeTeamScore': 0,
+                      'awayTeamScore': 0,
+                      'startDateTime': '2027-04-04T15:00:00Z',
+                      'matchStatus': 'UNSCHEDULED',
+                      'isOnHalfTime': false,
+                      'currentQuarter': 1,
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ];
+        final acbRscBody = '1:I["chunk"]\n4d:${jsonEncode(acbPayload)}\n';
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.host.contains('acb.com')) {
+            return http.Response(acbRscBody, 200);
+          }
+          if (req.url.path.contains('football/nfl')) {
+            if (req.url.queryParameters['seasontype'] == '2' &&
+                req.url.queryParameters['week'] == '16') {
+              return http.Response(
+                jsonEncode({
+                  'leagues': [
+                    {
+                      'logos': [
+                        {
+                          'href':
+                              'https://a.espncdn.com/i/teamlogos/leagues/500-dark/nfl.png',
+                          'rel': ['full', 'dark'],
+                        },
+                      ],
+                    },
+                  ],
+                  'events': [
+                    {
+                      'id': 'nfl-w16-1',
+                      'name': 'Houston Texans at Philadelphia Eagles',
+                      'date': nflKickoff.toIso8601String(),
+                      'competitions': [
+                        {
+                          'date': nflKickoff.toIso8601String(),
+                          'venue': {'fullName': 'Lincoln Financial Field'},
+                          'status': {
+                            'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                          },
+                          'competitors': [
+                            {
+                              'homeAway': 'home',
+                              'team': {
+                                'displayName': 'Philadelphia Eagles',
+                                'shortDisplayName': 'Eagles',
+                                'abbreviation': 'PHI',
+                                'color': '004C54',
+                                'logo':
+                                    'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/phi.png',
+                              },
+                            },
+                            {
+                              'homeAway': 'away',
+                              'team': {
+                                'displayName': 'Houston Texans',
+                                'shortDisplayName': 'Texans',
+                                'abbreviation': 'HOU',
+                                'color': '03202F',
+                                'logo':
+                                    'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/hou.png',
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                }),
+                200,
+              );
+            }
+            return http.Response(
+              jsonEncode({
+                'season': {'type': 2},
+                'week': {'number': 15},
+                'leagues': [
+                  {
+                    'calendar': [
+                      {
+                        'label': 'Regular Season',
+                        'value': '2',
+                        'entries': [
+                          {
+                            'value': '15',
+                            'startDate': '2026-12-16T08:00Z',
+                            'endDate': '2026-12-23T07:59Z',
+                          },
+                          {
+                            'value': '16',
+                            'startDate': '2026-12-23T08:00Z',
+                            'endDate': '2026-12-30T07:59Z',
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+                'events': const [],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+
+        final channels = [
+          _makeChannel(
+            id: 30,
+            name: 'M+ Deportes FHD',
+            tvgId: 'mdeportes.es',
+            number: 30,
+          ),
+        ];
+        final epg = <String, List<EpgProgram>>{
+          'mdeportes.es': [
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO NFL: Eagles - Texans',
+              category: 'Sports',
+              startUtcMs: nflKickoff
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nflKickoff
+                  .add(const Duration(hours: 3))
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'mdeportes.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Liga Endesa ACB: Barça - Real Madrid',
+              category: 'Sports',
+              startUtcMs: acbTipoff
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs: acbTipoff
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: epg,
+        );
+
+        expect(snap.apiAvailable, isTrue);
+        expect(snap.events, hasLength(2));
+
+        final nflEv = snap.events.firstWhere((e) => e.competition == 'NFL');
+        expect(nflEv.hasMatchup, isTrue);
+        expect(nflEv.sport, SportKind.other);
+        expect(nflEv.homeTeam, 'Philadelphia Eagles');
+        expect(nflEv.awayTeam, 'Houston Texans');
+        expect(nflEv.homeAbbr, 'PHI');
+        expect(nflEv.awayAbbr, 'HOU');
+        expect(
+          nflEv.homeLogoUrl,
+          'https://a.espncdn.com/i/teamlogos/nfl/500/scoreboard/phi.png',
+        );
+        expect(
+          nflEv.competitionLogoUrl,
+          'https://a.espncdn.com/i/teamlogos/leagues/500-dark/nfl.png',
+        );
+        expect(nflEv.hasDirectEpgChannel, isTrue);
+        expect(
+          nflEv.matchedChannels.first.primaryChannel.name,
+          'M+ Deportes FHD',
+        );
+
+        final acbEv =
+            snap.events.firstWhere((e) => e.competition == 'Liga Endesa ACB');
+        expect(acbEv.hasMatchup, isTrue);
+        expect(acbEv.sport, SportKind.basketball);
+        expect(acbEv.homeTeam, 'Barça');
+        expect(acbEv.awayTeam, 'Real Madrid');
+        expect(acbEv.homeAbbr, 'BAR');
+        expect(acbEv.awayAbbr, 'RMB');
+        expect(
+          acbEv.awayLogoUrl,
+          'https://static.acb.com/img/www/clubes2024/2324RealMadrid_Neg.png',
+        );
+        expect(acbEv.homeScore, isNull);
+        expect(acbEv.hasDirectEpgChannel, isTrue);
+        expect(
+          acbEv.matchedChannels.first.primaryChannel.name,
+          'M+ Deportes FHD',
+        );
+      },
+    );
+
+    test(
+      'parses official EuroLeague v2 + MotoGP PulseLive APIs, cross-references local EPG channels, and ignores unrelated EPG shows',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 23, 19, 30);
+        final elStart = DateTime.utc(2026, 12, 23, 19, 0);
+        final motoStart = DateTime.utc(2026, 12, 26, 13, 0);
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.host.contains('euroleague.net')) {
+            return http.Response(
+              jsonEncode({
+                'data': [
+                  {
+                    'identifier': 'E2026_190',
+                    'utcDate': elStart.toIso8601String(),
+                    'played': false,
+                    'gameStatus': 'Live',
+                    'venue': {'name': 'PALAU BLAUGRANA'},
+                    'local': {
+                      'score': 48,
+                      'club': {
+                        'name': 'FC Barcelona',
+                        'abbreviatedName': 'FC Barcelona',
+                        'tvCode': 'BAR',
+                        'images': {
+                          'crest':
+                              'https://media-cdn.incrowdsports.com/barca-basket.png',
+                        },
+                      },
+                    },
+                    'road': {
+                      'score': 44,
+                      'club': {
+                        'name': 'Kosner Baskonia Vitoria-Gasteiz',
+                        'abbreviatedName': 'Baskonia',
+                        'tvCode': 'KBA',
+                        'images': {
+                          'crest':
+                              'https://media-cdn.cortextech.io/baskonia.png',
+                        },
+                      },
+                    },
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          if (req.url.host.contains('motogp.pulselive.com')) {
+            return http.Response(
+              jsonEncode([
+                {
+                  'id': 'mgp-test',
+                  'kind': 'TEST',
+                  'name': 'VALENCIA TEST',
+                  'date_start': motoStart.toIso8601String(),
+                },
+                {
+                  'id': 'mgp-gp-1',
+                  'kind': 'GP',
+                  'name': 'GRAN PREMIO DE ESPAÑA',
+                  'date_start': motoStart.toIso8601String(),
+                  'date_end': motoStart
+                      .add(const Duration(hours: 2))
+                      .toIso8601String(),
+                  'circuit': {'name': 'CIRCUITO DE JEREZ'},
+                },
+              ]),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+
+        final channels = [
+          _makeChannel(id: 50, name: 'M+ Deportes 4K', tvgId: 'mdep.es'),
+          _makeChannel(id: 51, name: 'M+ Deportes HD', tvgId: 'mdep.es'),
+          _makeChannel(id: 52, name: 'DAZN MotoGP FHD', tvgId: 'motogp.es'),
+        ];
+        final epgMap = {
+          'mdep.es': [
+            // Matches the live EuroLeague API match -> links directly!
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Euroliga: Barça - Baskonia',
+              category: 'Sports',
+              startUtcMs: elStart
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs:
+                  elStart.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+            ),
+            // Unrelated EPG show -> MUST NOT create a standalone card!
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Torneo Random Regional: A - B',
+              category: 'Sports',
+              startUtcMs: nowUtc
+                  .add(const Duration(hours: 1))
+                  .millisecondsSinceEpoch,
+              endUtcMs: nowUtc
+                  .add(const Duration(hours: 3))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final snap = await service.loadEvents(
+          channels: channels,
+          sportsEpgWindowMap: epgMap,
+        );
+
+        // Only the 2 API-verified events appear (EuroLeague + MotoGP GP; TEST & random EPG ignored)
+        expect(snap.events, hasLength(2));
+
+        final elGame = snap.events.firstWhere((e) => e.competition == 'Euroliga');
+        expect(elGame.isLive, isTrue);
+        expect(elGame.source, SportEventSource.hybrid);
+        expect(elGame.homeScore, '48');
+        expect(elGame.awayScore, '44');
+        expect(elGame.venue, 'Palau Blaugrana');
+        expect(elGame.homeLogoUrl,
+            'https://media-cdn.incrowdsports.com/barca-basket.png');
+        expect(elGame.awayLogoUrl, 'https://media-cdn.cortextech.io/baskonia.png');
+        expect(elGame.matchedChannels, hasLength(1));
+        expect(elGame.matchedChannels.first.isDirectEpgMatch, isTrue);
+        expect(elGame.matchedChannels.first.versionCount, 2);
+
+        final motoGp = snap.events.firstWhere((e) => e.competition == 'MotoGP');
+        expect(motoGp.sport, SportKind.motorsport);
+        expect(motoGp.venue, 'Circuito De Jerez');
+        expect(motoGp.matchedChannels, hasLength(1));
+        expect(motoGp.matchedChannels.first.primaryChannel.name,
+            'DAZN MotoGP FHD');
+      },
+    );
+
+    test(
+      'AppDatabase.getSportsEpgWindowMap stays read-only on schema v8 and filters sports/DIRECTO rows',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+
+        final raw = await db.database;
+        final version = (await raw.rawQuery('PRAGMA user_version'))
+            .first['user_version'];
+        expect(version, 8);
+
+        final nowUtc = DateTime.now().toUtc();
+        await db.replaceEpgData(
+          [
+            EpgProgram(
+              epgChannelId: 'dazn1.es',
+              normalizedChannelKey: 'dazn1',
+              title: 'DIRECTO Copa del Rey: Sevilla - Betis',
+              category: 'Sports',
+              startUtcMs: nowUtc.millisecondsSinceEpoch,
+              endUtcMs: nowUtc.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'la1.es',
+              normalizedChannelKey: 'la1',
+              title: 'Telediario 2',
+              category: 'News',
+              startUtcMs: nowUtc.millisecondsSinceEpoch,
+              endUtcMs: nowUtc.add(const Duration(hours: 1)).millisecondsSinceEpoch,
+            ),
+          ],
+          const {'dazn1': 'dazn1.es', 'la1': 'la1.es'},
+        );
+
+        final map = await db.getSportsEpgWindowMap(
+          nowUtc.subtract(const Duration(hours: 1)),
+          nowUtc.add(const Duration(hours: 24)),
+        );
+        expect(map.containsKey('dazn1.es'), isTrue);
+        expect(map.containsKey('la1.es'), isFalse);
+      },
+    );
+  });
+
+  group('SportsTabView UI & D-pad header navigation', () {
+    SportEvent buildLiveMatchEvent(List<Channel> variants) {
+      return SportEvent(
+        id: 'live-1',
+        sport: SportKind.football,
+        source: SportEventSource.hybrid,
+        competition: 'LaLiga',
+        title: 'Real Madrid - FC Barcelona',
+        homeTeam: 'Real Madrid',
+        awayTeam: 'FC Barcelona',
+        homeScore: '2',
+        awayScore: '1',
+        statusDetail: "67'",
+        startTimeUtc: DateTime.now().toUtc().subtract(const Duration(hours: 1)),
+        status: SportEventStatus.live,
+        matchedChannels: [
+          SportChannelGroup(
+            normalizedKey: 'dazn1',
+            displayName: 'DAZN 1',
+            primaryChannel: variants.first,
+            variants: variants,
+            isDirectEpgMatch: true,
+          ),
+        ],
+        searchQuery: 'Real Madrid',
+      );
+    }
+
+    SportEvent buildUpcomingNoChannelEvent() {
+      return SportEvent(
+        id: 'up-1',
+        sport: SportKind.basketball,
+        source: SportEventSource.espn,
+        competition: 'NBA',
+        title: 'Lakers - Celtics',
+        homeTeam: 'Los Angeles Lakers',
+        awayTeam: 'Boston Celtics',
+        startTimeUtc: DateTime.now().toUtc().add(const Duration(hours: 3)),
+        status: SportEventStatus.upcoming,
+        matchedChannels: const [],
+        searchQuery: 'Lakers',
+      );
+    }
+
+    testWidgets(
+      'renders Live & Upcoming sections, filters by sport, opens channel picker for multi-version channels, and opens search when no channel matched',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final daznVariants = [
+          _makeChannel(id: 101, name: 'DAZN 1 4K', number: 1),
+          _makeChannel(id: 102, name: 'DAZN 1 FHD', number: 2),
+          _makeChannel(id: 103, name: 'DAZN 1 HD', number: 3),
+        ];
+
+        final liveMatch = buildLiveMatchEvent(daznVariants);
+        final upcomingNba = buildUpcomingNoChannelEvent();
+
+        Channel? playedChannel;
+        String? searchedQuery;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [liveMatch, upcomingNba],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (ch) => playedChannel = ch,
+                  onSearchChannel: (q) => searchedQuery = q,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Sections, scores, channel versions badge, and filter chips are rendered
+        expect(find.text('Deportes'), findsOneWidget);
+        expect(find.text('En directo ahora'), findsOneWidget);
+        expect(find.text('Próximos eventos'), findsOneWidget);
+        expect(find.text('Real Madrid'), findsOneWidget);
+        expect(find.text('FC Barcelona'), findsOneWidget);
+        expect(find.text('DAZN 1'), findsOneWidget);
+        expect(find.text('3 versiones'), findsOneWidget);
+        expect(find.text('Ver ahora'), findsOneWidget);
+        expect(find.text('Buscar canal'), findsOneWidget);
+
+        // Tapping multi-version event opens the channel version picker dialog
+        await tester.tap(find.text('Ver ahora'));
+        await tester.pumpAndSettle();
+        expect(find.text('Elegir canal'), findsOneWidget);
+        expect(find.text('DAZN 1 4K'), findsOneWidget);
+        expect(find.text('DAZN 1 FHD'), findsOneWidget);
+
+        await tester.tap(find.text('DAZN 1 FHD'));
+        await tester.pumpAndSettle();
+        expect(playedChannel?.id, 102);
+
+        // Filtering by Baloncesto hides LaLiga match and shows NBA match
+        await tester.tap(find.text('Baloncesto'));
+        await tester.pump();
+        expect(find.text('Real Madrid'), findsNothing);
+        expect(find.text('Los Angeles Lakers'), findsOneWidget);
+
+        // Tapping "Buscar canal" triggers search callback with event query
+        await tester.tap(find.text('Buscar canal'));
+        await tester.pump();
+        expect(searchedQuery, 'Lakers');
+      },
+    );
+
+    testWidgets(
+      'groups upcoming events by day and filters schedule via the Day Calendar Rail',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final nowLocal = DateTime.now();
+        final todayLate = DateTime(nowLocal.year, nowLocal.month, nowLocal.day, 23, 30)
+            .toUtc();
+        final tomorrowEvening = DateTime(
+          nowLocal.year,
+          nowLocal.month,
+          nowLocal.day + 1,
+          20,
+          0,
+        ).toUtc();
+
+        final todayEvent = SportEvent(
+          id: 'day-today',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'LaLiga',
+          title: 'Sevilla - Real Betis',
+          homeTeam: 'Sevilla',
+          awayTeam: 'Real Betis',
+          startTimeUtc: todayLate,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Sevilla',
+        );
+        final tomorrowEvent = SportEvent(
+          id: 'day-tomorrow',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'Premier League',
+          title: 'Liverpool - Arsenal',
+          homeTeam: 'Liverpool',
+          awayTeam: 'Arsenal',
+          startTimeUtc: tomorrowEvening,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Liverpool',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [todayEvent, tomorrowEvent],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Both days appear in the Day Calendar Rail and both matches render
+        expect(find.text('Hoy'), findsWidgets);
+        expect(find.text('Mañana'), findsWidgets);
+        expect(find.text('Sevilla'), findsOneWidget);
+        expect(find.text('Liverpool'), findsOneWidget);
+
+        // Selecting "Mañana" in the Day Calendar Rail filters out today's match
+        await tester.tap(find.text('Mañana').first);
+        await tester.pump();
+        expect(find.text('Sevilla'), findsNothing);
+        expect(find.text('Liverpool'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'renders non-team events with distinct Broadcast Event Pass layout and Spanish session badge',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final f1Event = SportEvent(
+          id: 'f1-live',
+          sport: SportKind.motorsport,
+          source: SportEventSource.espn,
+          competition: 'Fórmula 1',
+          title: 'Spanish GP · Race',
+          venue: 'Circuit de Barcelona-Catalunya',
+          startTimeUtc: DateTime.now().toUtc().subtract(const Duration(minutes: 20)),
+          status: SportEventStatus.live,
+          statusDetail: 'En directo',
+          searchQuery: 'F1',
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [f1Event],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Fórmula 1'), findsOneWidget);
+        expect(find.text('Spanish GP'), findsOneWidget);
+        expect(find.text('Carrera'), findsOneWidget);
+        expect(find.text('Circuit de Barcelona-Catalunya'), findsOneWidget);
+        expect(find.text('VS'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'mobile SportsTabView plays single-version channel directly without extra dialog and lays out cleanly on narrow screens',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final singleChannel = _makeChannel(id: 201, name: 'M+ LaLiga FHD');
+        final liveMatch = buildLiveMatchEvent([singleChannel]);
+
+        Channel? playedChannel;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [liveMatch],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: true,
+                  autoLoad: false,
+                  onPlayChannel: (ch) => playedChannel = ch,
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('En directo ahora'), findsOneWidget);
+        await tester.tap(find.text('Ver ahora'));
+        await tester.pump();
+        expect(playedChannel?.id, 201);
+        expect(find.text('Elegir canal'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'handleHeaderSectionTabKeyEvent navigates cleanly between live, movies, series and sports tabs',
+      (tester) async {
+        final liveNode = FocusNode(debugLabel: 'live');
+        final moviesNode = FocusNode(debugLabel: 'movies');
+        final seriesNode = FocusNode(debugLabel: 'series');
+        final sportsNode = FocusNode(debugLabel: 'sports');
+        addTearDown(() {
+          liveNode.dispose();
+          moviesNode.dispose();
+          seriesNode.dispose();
+          sportsNode.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Focus(
+                onKeyEvent: (_, event) => handleHeaderSectionTabKeyEvent(
+                  event,
+                  primaryFocus: FocusManager.instance.primaryFocus,
+                  liveTabNode: liveNode,
+                  moviesTabNode: moviesNode,
+                  seriesTabNode: seriesNode,
+                  sportsTabNode: sportsNode,
+                ),
+                child: Row(
+                  children: [
+                    Focus(focusNode: liveNode, child: const Text('TV')),
+                    Focus(focusNode: moviesNode, child: const Text('Películas')),
+                    Focus(focusNode: seriesNode, child: const Text('Series')),
+                    Focus(focusNode: sportsNode, child: const Text('Deportes')),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        seriesNode.requestFocus();
+        await tester.pump();
+        expect(seriesNode.hasPrimaryFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(sportsNode.hasPrimaryFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(seriesNode.hasPrimaryFocus, isTrue);
+      },
+    );
+  });
+}

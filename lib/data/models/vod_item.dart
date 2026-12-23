@@ -1,6 +1,6 @@
 import '../services/vod_taxonomy.dart';
 
-enum AppSection { live, movies, series }
+enum AppSection { live, movies, series, sports }
 
 enum MediaContentType { live, movie, series }
 
@@ -511,6 +511,20 @@ class VodHomeData {
     this.movieGenreRows = const {},
     this.seriesGenreRows = const {},
   });
+
+  bool get isEmpty =>
+      heroMovies.isEmpty &&
+      heroSeries.isEmpty &&
+      continueWatching.isEmpty &&
+      topMovies.isEmpty &&
+      topSeries.isEmpty &&
+      platformCounts.isEmpty &&
+      genreCards.isEmpty &&
+      decadeCounts.isEmpty &&
+      directorCards.isEmpty &&
+      actorCards.isEmpty &&
+      movieGenreRows.isEmpty &&
+      seriesGenreRows.isEmpty;
 
   VodHomeData withPeople({
     List<PersonShelfCard>? directorCards,

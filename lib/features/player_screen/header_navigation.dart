@@ -7,6 +7,7 @@ KeyEventResult handleHeaderSectionTabKeyEvent(
   required FocusNode liveTabNode,
   required FocusNode moviesTabNode,
   required FocusNode seriesTabNode,
+  FocusNode? sportsTabNode,
 }) {
   if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
     return KeyEventResult.ignored;
@@ -21,6 +22,10 @@ KeyEventResult handleHeaderSectionTabKeyEvent(
       moviesTabNode.requestFocus();
       return KeyEventResult.handled;
     }
+    if (sportsTabNode != null && primaryFocus == sportsTabNode) {
+      seriesTabNode.requestFocus();
+      return KeyEventResult.handled;
+    }
   }
 
   if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
@@ -30,6 +35,10 @@ KeyEventResult handleHeaderSectionTabKeyEvent(
     }
     if (primaryFocus == moviesTabNode) {
       seriesTabNode.requestFocus();
+      return KeyEventResult.handled;
+    }
+    if (sportsTabNode != null && primaryFocus == seriesTabNode) {
+      sportsTabNode.requestFocus();
       return KeyEventResult.handled;
     }
   }

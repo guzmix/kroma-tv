@@ -62,24 +62,33 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final sidebar = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          isSidebarCollapsed: s.isSidebarCollapsed,
+          groups: s.groups,
+          selectedGroupKey: s.selectedGroupKey,
+          zoneFocused: s.focusZone == GuideFocusZone.categories,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    if (state.isSidebarCollapsed) {
+    if (sidebar.isSidebarCollapsed) {
       return const SizedBox.shrink();
     }
 
-    final favGroup = state.groups
+    final favGroup = sidebar.groups
         .where((g) => g.key == AppConstants.groupFavorites)
         .firstOrNull;
-    final recentsGroup = state.groups
+    final recentsGroup = sidebar.groups
         .where((g) => g.key == AppConstants.groupRecents)
         .firstOrNull;
-    final allGroup = state.groups
+    final allGroup = sidebar.groups
         .where((g) => g.key == AppConstants.groupAll)
         .firstOrNull;
 
-    final realGroups = state.groups.where((g) => !g.isVirtual).toList();
+    final realGroups = sidebar.groups.where((g) => !g.isVirtual).toList();
     final filteredGroups = _catQuery.isEmpty
         ? realGroups
         : realGroups
@@ -88,7 +97,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
             )
             .toList();
 
-    final zoneFocused = state.focusZone == GuideFocusZone.categories;
+    final zoneFocused = sidebar.zoneFocused;
 
     ref.listen<int>(
       kromaControllerProvider.select((s) => s.keyboardScrollNonce),
@@ -162,10 +171,10 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                           accent: AppColors.signalAmber,
                           title: 'Favoritos',
                           count: favGroup.channelCount,
-                          isSelected: state.selectedGroupKey ==
+                          isSelected: sidebar.selectedGroupKey ==
                               AppConstants.groupFavorites,
                           hasKeyboardFocus: zoneFocused &&
-                              state.selectedGroupKey ==
+                              sidebar.selectedGroupKey ==
                                   AppConstants.groupFavorites,
                           onTap: () =>
                               ctrl.selectGroup(AppConstants.groupFavorites),
@@ -180,10 +189,10 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                           accent: AppColors.inkSecondary,
                           title: 'Recientes',
                           count: recentsGroup.channelCount,
-                          isSelected: state.selectedGroupKey ==
+                          isSelected: sidebar.selectedGroupKey ==
                               AppConstants.groupRecents,
                           hasKeyboardFocus: zoneFocused &&
-                              state.selectedGroupKey ==
+                              sidebar.selectedGroupKey ==
                                   AppConstants.groupRecents,
                           onTap: () =>
                               ctrl.selectGroup(AppConstants.groupRecents),
@@ -248,9 +257,9 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                 title: 'Todos los canales',
                 count: allGroup.channelCount,
                 bold: true,
-                isSelected: state.selectedGroupKey == AppConstants.groupAll,
+                isSelected: sidebar.selectedGroupKey == AppConstants.groupAll,
                 hasKeyboardFocus: zoneFocused &&
-                    state.selectedGroupKey == AppConstants.groupAll,
+                    sidebar.selectedGroupKey == AppConstants.groupAll,
                 onTap: () => ctrl.selectGroup(AppConstants.groupAll),
               ),
             ),
@@ -333,7 +342,7 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
                       itemExtent: _itemHeight,
                       itemBuilder: (context, index) {
                         final g = filteredGroups[index];
-                        final isSel = state.selectedGroupKey == g.key;
+                        final isSel = sidebar.selectedGroupKey == g.key;
                         return _CategoryItem(
                           group: g,
                           isSelected: isSel,

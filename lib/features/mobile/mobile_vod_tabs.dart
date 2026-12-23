@@ -27,20 +27,32 @@ class MobileMoviesTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(kromaControllerProvider);
+    final slice = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          movieHomeData: s.movieHomeData,
+          visibleMovies: s.visibleMovies,
+          moviesTotalCount: s.moviesTotalCount,
+          movieSortMode: s.movieSortMode,
+          moviePlatformFilter: s.moviePlatformFilter,
+          movieGenreFilter: s.movieGenreFilter,
+          isLoadingMovies: s.isLoadingMovies,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    final platforms = state.movieHomeData.platformCounts.entries
+    final platforms = slice.movieHomeData.platformCounts.entries
         .where((e) => e.value > 0 && e.key != 'Otros')
         .toList()
       ..sort((a, b) => b.value.compareTo(a.value));
 
-    final genres = state.movieHomeData.genreCards
+    final genres = slice.movieHomeData.genreCards
         .map((g) => g.genre)
         .where((g) => g.isNotEmpty && g != 'Otros')
         .toList();
 
-    final movies = state.visibleMovies;
+    final movies = slice.visibleMovies;
 
     return SafeArea(
       bottom: false,
@@ -48,21 +60,21 @@ class MobileMoviesTab extends ConsumerWidget {
         children: [
           _VodTabHeader(
             title: 'Películas',
-            totalCount: state.moviesTotalCount,
-            sortMode: state.movieSortMode,
+            totalCount: slice.moviesTotalCount,
+            sortMode: slice.movieSortMode,
             onSortChanged: ctrl.setMovieSortMode,
             onOpenSearch: onOpenSearch,
           ),
           if (platforms.isNotEmpty || genres.isNotEmpty)
             _VodFilterBar(
               platforms: platforms.map((e) => e.key).toList(),
-              selectedPlatform: state.moviePlatformFilter,
+              selectedPlatform: slice.moviePlatformFilter,
               onSelectPlatform: (p) => ctrl.updateMovieExplorerFilters(
                 platform: p,
                 clearPlatform: p == null,
               ),
               genres: genres,
-              selectedGenre: state.movieGenreFilter,
+              selectedGenre: slice.movieGenreFilter,
               onSelectGenre: (g) => ctrl.updateMovieExplorerFilters(
                 genre: g,
                 clearGenre: g == null,
@@ -70,26 +82,33 @@ class MobileMoviesTab extends ConsumerWidget {
             ),
           Expanded(
             child: movies.isEmpty
-                ? MobileEmptyState(
-                    icon: Icons.movie_outlined,
-                    title: state.moviesTotalCount == 0
-                        ? 'Sin películas en tu biblioteca'
-                        : 'Sin resultados con estos filtros',
-                    message: state.moviesTotalCount == 0
-                        ? 'Añade una lista Xtream o M3U con películas desde Ajustes.'
-                        : 'Prueba a quitar los filtros de plataforma o género.',
-                    actionLabel: (state.moviePlatformFilter != null ||
-                            state.movieGenreFilter != null)
-                        ? 'Limpiar filtros'
-                        : null,
-                    onAction: (state.moviePlatformFilter != null ||
-                            state.movieGenreFilter != null)
-                        ? () => ctrl.updateMovieExplorerFilters(
-                              clearPlatform: true,
-                              clearGenre: true,
-                            )
-                        : null,
-                  )
+                ? (slice.isLoadingMovies
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: MobileColors.accent,
+                        ),
+                      )
+                    : MobileEmptyState(
+                        icon: Icons.movie_outlined,
+                        title: slice.moviesTotalCount == 0
+                            ? 'Sin películas en tu biblioteca'
+                            : 'Sin resultados con estos filtros',
+                        message: slice.moviesTotalCount == 0
+                            ? 'Añade una lista Xtream o M3U con películas desde Ajustes.'
+                            : 'Prueba a quitar los filtros de plataforma o género.',
+                        actionLabel: (slice.moviePlatformFilter != null ||
+                                slice.movieGenreFilter != null)
+                            ? 'Limpiar filtros'
+                            : null,
+                        onAction: (slice.moviePlatformFilter != null ||
+                                slice.movieGenreFilter != null)
+                            ? () => ctrl.updateMovieExplorerFilters(
+                                  clearPlatform: true,
+                                  clearGenre: true,
+                                )
+                            : null,
+                      ))
                 : GridView.builder(
                     padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
                     gridDelegate:
@@ -136,20 +155,32 @@ class MobileSeriesTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(kromaControllerProvider);
+    final slice = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          seriesHomeData: s.seriesHomeData,
+          visibleSeries: s.visibleSeries,
+          seriesTotalCount: s.seriesTotalCount,
+          seriesSortMode: s.seriesSortMode,
+          seriesPlatformFilter: s.seriesPlatformFilter,
+          seriesGenreFilter: s.seriesGenreFilter,
+          isLoadingSeries: s.isLoadingSeries,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    final platforms = state.seriesHomeData.platformCounts.entries
+    final platforms = slice.seriesHomeData.platformCounts.entries
         .where((e) => e.value > 0 && e.key != 'Otros')
         .toList()
       ..sort((a, b) => b.value.compareTo(a.value));
 
-    final genres = state.seriesHomeData.genreCards
+    final genres = slice.seriesHomeData.genreCards
         .map((g) => g.genre)
         .where((g) => g.isNotEmpty && g != 'Otros')
         .toList();
 
-    final seriesList = state.visibleSeries;
+    final seriesList = slice.visibleSeries;
 
     return SafeArea(
       bottom: false,
@@ -157,21 +188,21 @@ class MobileSeriesTab extends ConsumerWidget {
         children: [
           _VodTabHeader(
             title: 'Series',
-            totalCount: state.seriesTotalCount,
-            sortMode: state.seriesSortMode,
+            totalCount: slice.seriesTotalCount,
+            sortMode: slice.seriesSortMode,
             onSortChanged: ctrl.setSeriesSortMode,
             onOpenSearch: onOpenSearch,
           ),
           if (platforms.isNotEmpty || genres.isNotEmpty)
             _VodFilterBar(
               platforms: platforms.map((e) => e.key).toList(),
-              selectedPlatform: state.seriesPlatformFilter,
+              selectedPlatform: slice.seriesPlatformFilter,
               onSelectPlatform: (p) => ctrl.updateSeriesExplorerFilters(
                 platform: p,
                 clearPlatform: p == null,
               ),
               genres: genres,
-              selectedGenre: state.seriesGenreFilter,
+              selectedGenre: slice.seriesGenreFilter,
               onSelectGenre: (g) => ctrl.updateSeriesExplorerFilters(
                 genre: g,
                 clearGenre: g == null,
@@ -179,26 +210,33 @@ class MobileSeriesTab extends ConsumerWidget {
             ),
           Expanded(
             child: seriesList.isEmpty
-                ? MobileEmptyState(
-                    icon: Icons.video_library_outlined,
-                    title: state.seriesTotalCount == 0
-                        ? 'Sin series en tu biblioteca'
-                        : 'Sin resultados con estos filtros',
-                    message: state.seriesTotalCount == 0
-                        ? 'Añade una lista Xtream o M3U con series desde Ajustes.'
-                        : 'Prueba a quitar los filtros de plataforma o género.',
-                    actionLabel: (state.seriesPlatformFilter != null ||
-                            state.seriesGenreFilter != null)
-                        ? 'Limpiar filtros'
-                        : null,
-                    onAction: (state.seriesPlatformFilter != null ||
-                            state.seriesGenreFilter != null)
-                        ? () => ctrl.updateSeriesExplorerFilters(
-                              clearPlatform: true,
-                              clearGenre: true,
-                            )
-                        : null,
-                  )
+                ? (slice.isLoadingSeries
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.2,
+                          color: MobileColors.accent,
+                        ),
+                      )
+                    : MobileEmptyState(
+                        icon: Icons.video_library_outlined,
+                        title: slice.seriesTotalCount == 0
+                            ? 'Sin series en tu biblioteca'
+                            : 'Sin resultados con estos filtros',
+                        message: slice.seriesTotalCount == 0
+                            ? 'Añade una lista Xtream o M3U con series desde Ajustes.'
+                            : 'Prueba a quitar los filtros de plataforma o género.',
+                        actionLabel: (slice.seriesPlatformFilter != null ||
+                                slice.seriesGenreFilter != null)
+                            ? 'Limpiar filtros'
+                            : null,
+                        onAction: (slice.seriesPlatformFilter != null ||
+                                slice.seriesGenreFilter != null)
+                            ? () => ctrl.updateSeriesExplorerFilters(
+                                  clearPlatform: true,
+                                  clearGenre: true,
+                                )
+                            : null,
+                      ))
                 : GridView.builder(
                     padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
                     gridDelegate:
@@ -300,19 +338,32 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
-    final favGroupCount = state.groups
-            .where((g) => g.key == AppConstants.groupFavorites)
-            .firstOrNull
-            ?.channelCount ??
-        0;
-    final sig = Object.hash(
-      state.activePlaylistId,
-      favGroupCount,
-      state.visibleMovies.where((m) => m.isFavorite).length,
-      state.visibleSeries.where((s) => s.isFavorite).length,
+    final favSlice = ref.watch(
+      kromaControllerProvider.select(
+        (s) {
+          final favGroupCount = s.groups
+                  .where((g) => g.key == AppConstants.groupFavorites)
+                  .firstOrNull
+                  ?.channelCount ??
+              0;
+          return (
+            activePlaylistId: s.activePlaylistId,
+            favGroupCount: favGroupCount,
+            favMovieCount: s.visibleMovies.where((m) => m.isFavorite).length,
+            favSeriesCount: s.visibleSeries.where((x) => x.isFavorite).length,
+            playingChannelId: s.playingChannel?.id,
+            nowPlayingEpg: s.nowPlayingEpg,
+          );
+        },
+      ),
     );
-    if (sig != _lastFavSig || state.activePlaylistId != _lastPlaylistId) {
+    final sig = Object.hash(
+      favSlice.activePlaylistId,
+      favSlice.favGroupCount,
+      favSlice.favMovieCount,
+      favSlice.favSeriesCount,
+    );
+    if (sig != _lastFavSig || favSlice.activePlaylistId != _lastPlaylistId) {
       _lastFavSig = sig;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadFavorites();
@@ -394,7 +445,10 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
                     color: MobileColors.accent,
                     backgroundColor: MobileColors.surfaceRaised,
                     onRefresh: _loadFavorites,
-                    child: _buildSegmentBody(state),
+                    child: _buildSegmentBody(
+                      playingChannelId: favSlice.playingChannelId,
+                      nowPlayingEpg: favSlice.nowPlayingEpg,
+                    ),
                   ),
           ),
         ],
@@ -402,7 +456,10 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
     );
   }
 
-  Widget _buildSegmentBody(KromaAppState state) {
+  Widget _buildSegmentBody({
+    required int? playingChannelId,
+    required Map<String, dynamic> nowPlayingEpg,
+  }) {
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
     if (_segment == 0) {
@@ -421,9 +478,9 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
           final ch = _favChannels[index];
           final liveProg = AppDatabase.lookupLiveProgram(
             ch,
-            state.nowPlayingEpg,
+            ref.read(kromaControllerProvider).nowPlayingEpg,
           );
-          final isPlaying = state.playingChannel?.id == ch.id;
+          final isPlaying = playingChannelId == ch.id;
           return InkWell(
             onTap: () => widget.onSelectChannel(ch),
             borderRadius: BorderRadius.circular(10),

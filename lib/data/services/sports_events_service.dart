@@ -1,0 +1,2615 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../../core/utils/channel_name_normalizer.dart';
+import '../db/app_database.dart';
+import '../models/channel.dart';
+import '../models/epg_program.dart';
+import '../models/sport_event.dart';
+import 'sports_team_branding.dart';
+
+class EspnCompetitionConfig {
+  final String slug;
+  final String label;
+  final SportKind sport;
+
+  const EspnCompetitionConfig({
+    required this.slug,
+    required this.label,
+    required this.sport,
+  });
+}
+
+class _CachedApiBatch {
+  final List<SportEvent> events;
+  final DateTime fetchedAtUtc;
+  final bool anySucceeded;
+
+  const _CachedApiBatch({
+    required this.events,
+    required this.fetchedAtUtc,
+    required this.anySucceeded,
+  });
+}
+
+class _ChannelProgramEntry {
+  final Channel channel;
+  final EpgProgram program;
+  final String normalizedChannelKey;
+  final String normalizedTitle;
+  final String normalizedCombined;
+
+  const _ChannelProgramEntry({
+    required this.channel,
+    required this.program,
+    required this.normalizedChannelKey,
+    required this.normalizedTitle,
+    required this.normalizedCombined,
+  });
+}
+
+/// API-first sports schedule engine:
+/// 1. Queries authoritative public sports APIs (ESPN scoreboards + calendars
+///    including NFL, EuroLeague v2 official basketball API, official Liga Endesa
+///    ACB calendar, and MotoGP PulseLive API) for the active 7-day rolling
+///    schedule of major competitions.
+/// 2. Cross-references every API-verified match/event against the user's local
+///    XMLTV EPG and IPTV channels using normalized team/event aliases and time
+///    windows (falling back to competition-matched sports channels when EPG
+///    hasn't listed the event yet).
+/// 3. NEVER fabricates standalone event cards from random EPG entries.
+/// 4. Deduplicates multi-variant IPTV channels (e.g. DAZN 1 4K/FHD/HD/SD) into
+///    a single logical channel entry per event.
+class SportsEventsService {
+  static const List<EspnCompetitionConfig> competitions = [
+    EspnCompetitionConfig(
+      slug: 'soccer/esp.1',
+      label: 'LaLiga',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/uefa.champions',
+      label: 'Champions League',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/uefa.europa',
+      label: 'Europa League',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/esp.copa_del_rey',
+      label: 'Copa del Rey',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/eng.1',
+      label: 'Premier League',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/ita.1',
+      label: 'Serie A',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'soccer/ger.1',
+      label: 'Bundesliga',
+      sport: SportKind.football,
+    ),
+    EspnCompetitionConfig(
+      slug: 'basketball/nba',
+      label: 'NBA',
+      sport: SportKind.basketball,
+    ),
+    EspnCompetitionConfig(
+      slug: 'football/nfl',
+      label: 'NFL',
+      sport: SportKind.other,
+    ),
+    EspnCompetitionConfig(
+      slug: 'racing/f1',
+      label: 'Fórmula 1',
+      sport: SportKind.motorsport,
+    ),
+    EspnCompetitionConfig(
+      slug: 'tennis/atp',
+      label: 'Tenis',
+      sport: SportKind.other,
+    ),
+    EspnCompetitionConfig(
+      slug: 'tennis/wta',
+      label: 'WTA',
+      sport: SportKind.other,
+    ),
+    EspnCompetitionConfig(
+      slug: 'mma/ufc',
+      label: 'UFC',
+      sport: SportKind.other,
+    ),
+  ];
+
+  static const Duration defaultCacheTtl = Duration(minutes: 6);
+  static const Duration defaultTimeout = Duration(seconds: 6);
+
+  final http.Client? httpClient;
+  final Duration cacheTtl;
+  final Duration timeout;
+  final DateTime Function() _clock;
+  final bool _enableDynamicLogoLookup;
+
+  _CachedApiBatch? _apiCache;
+  final Map<String, SportTeamBranding?> _dynamicLogoCache = {};
+
+  /// Total primary schedule feeds queried in a single batch (ESPN leagues +
+  /// official EuroLeague v2 + official Liga Endesa ACB + MotoGP PulseLive).
+  static int get totalApiFeeds => competitions.length + 3;
+
+  SportsEventsService({
+    this.httpClient,
+    this.cacheTtl = defaultCacheTtl,
+    this.timeout = defaultTimeout,
+    DateTime Function()? clock,
+    bool? enableDynamicLogoLookup,
+  })  : _clock = clock ?? (() => DateTime.now().toUtc()),
+        _enableDynamicLogoLookup =
+            enableDynamicLogoLookup ?? (httpClient == null);
+
+  void clearCache() {
+    _apiCache = null;
+  }
+
+  /// Loads the hybrid sports schedule for the user's active IPTV channels and
+  /// local EPG window.
+  Future<SportsScheduleSnapshot> loadEvents({
+    required List<Channel> channels,
+    required Map<String, List<EpgProgram>> sportsEpgWindowMap,
+    bool forceRefreshApi = false,
+  }) async {
+    final nowUtc = _clock().toUtc();
+    final apiBatch = await _fetchEspnBatch(
+      nowUtc,
+      forceRefresh: forceRefreshApi,
+    );
+
+    var events = mergeApiAndEpgEvents(
+      apiEvents: apiBatch.events,
+      channels: channels,
+      sportsEpgWindowMap: sportsEpgWindowMap,
+      nowUtc: nowUtc,
+    );
+
+    if (_enableDynamicLogoLookup) {
+      events = await _enrichMissingLogosDynamically(events);
+    }
+
+    return SportsScheduleSnapshot(
+      events: events,
+      fetchedAtUtc: nowUtc,
+      apiAvailable: apiBatch.anySucceeded,
+    );
+  }
+
+  Future<_CachedApiBatch> _fetchEspnBatch(
+    DateTime nowUtc, {
+    required bool forceRefresh,
+  }) async {
+    final cached = _apiCache;
+    if (!forceRefresh &&
+        cached != null &&
+        nowUtc.difference(cached.fetchedAtUtc) < cacheTtl) {
+      return cached;
+    }
+
+    final ownsClient = httpClient == null;
+    final client = httpClient ?? http.Client();
+    try {
+      final results = await Future.wait<({List<SportEvent> events, bool ok})>([
+        ...competitions.map((cfg) => _fetchSingleCompetition(client, cfg, nowUtc)),
+        _fetchEuroLeagueGames(client, nowUtc),
+        _fetchAcbGames(client, nowUtc),
+        _fetchMotoGpEvents(client, nowUtc),
+      ]);
+
+      final all = <SportEvent>[];
+      var anyOk = false;
+      for (final res in results) {
+        if (res.ok) anyOk = true;
+        all.addAll(res.events);
+      }
+
+      final batch = _CachedApiBatch(
+        events: all,
+        fetchedAtUtc: nowUtc,
+        anySucceeded: anyOk,
+      );
+      if (anyOk) {
+        _apiCache = batch;
+      }
+      return batch;
+    } finally {
+      if (ownsClient) {
+        client.close();
+      }
+    }
+  }
+
+  Future<({List<SportEvent> events, bool ok})> _fetchEuroLeagueGames(
+    http.Client client,
+    DateTime nowUtc,
+  ) async {
+    final seasonYear = nowUtc.month >= 7 ? nowUtc.year : nowUtc.year - 1;
+    final seasonCode = 'E$seasonYear';
+    final uri = Uri.parse(
+      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/games?limit=400',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.5'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final parsed = parseEuroLeagueGamesJson(decoded, nowUtc: nowUtc);
+      return (events: parsed, ok: true);
+    } catch (_) {
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  /// Parses EuroLeague v2 official `games` payload into [SportEvent] items with
+  /// genuine basketball crests, venues, and live/final scores.
+  static List<SportEvent> parseEuroLeagueGamesJson(
+    Map<String, dynamic> payload, {
+    required DateTime nowUtc,
+  }) {
+    final rawData = payload['data'];
+    if (rawData is! List) return const [];
+
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+    const gameDuration = Duration(hours: 2, minutes: 15);
+    final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('euroliga');
+
+    final out = <SportEvent>[];
+    for (final raw in rawData) {
+      if (raw is! Map<String, dynamic>) continue;
+      final rawUtc = (raw['utcDate'] as String?)?.trim() ?? '';
+      final startUtc = DateTime.tryParse(rawUtc)?.toUtc();
+      if (startUtc == null) continue;
+
+      final played = raw['played'] == true;
+      final gameStatus = (raw['gameStatus'] as String? ?? '').toLowerCase();
+
+      SportEventStatus status;
+      if (played || gameStatus == 'result') {
+        status = SportEventStatus.finished;
+      } else if (gameStatus == 'live' ||
+          (!nowUtc.isBefore(startUtc) &&
+              nowUtc.isBefore(startUtc.add(gameDuration)))) {
+        status = SportEventStatus.live;
+      } else if (nowUtc.isAfter(startUtc.add(gameDuration))) {
+        status = SportEventStatus.finished;
+      } else {
+        status = SportEventStatus.upcoming;
+      }
+
+      if (status == SportEventStatus.finished) {
+        if (nowUtc.difference(startUtc) > maxFinishedAge) continue;
+      } else if (status == SportEventStatus.upcoming) {
+        if (startUtc.difference(nowUtc) > maxFuture) continue;
+      }
+
+      final localMap = raw['local'] as Map<String, dynamic>?;
+      final roadMap = raw['road'] as Map<String, dynamic>?;
+      final localClub = localMap?['club'] as Map<String, dynamic>?;
+      final roadClub = roadMap?['club'] as Map<String, dynamic>?;
+      if (localClub == null || roadClub == null) continue;
+
+      final homeName = ((localClub['abbreviatedName'] as String?) ??
+              (localClub['name'] as String?) ??
+              '')
+          .trim();
+      final awayName = ((roadClub['abbreviatedName'] as String?) ??
+              (roadClub['name'] as String?) ??
+              '')
+          .trim();
+      if (homeName.isEmpty || awayName.isEmpty) continue;
+
+      final homeFullName = (localClub['name'] as String?)?.trim() ?? homeName;
+      final awayFullName = (roadClub['name'] as String?)?.trim() ?? awayName;
+
+      final homeBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(homeFullName),
+        SportKind.basketball,
+      );
+      final awayBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(awayFullName),
+        SportKind.basketball,
+      );
+
+      final localImages = localClub['images'] as Map<String, dynamic>?;
+      final roadImages = roadClub['images'] as Map<String, dynamic>?;
+      final homeLogo = _normalizeHttpsUrl(localImages?['crest'] as String?) ??
+          homeBrand?.logoUrl;
+      final awayLogo = _normalizeHttpsUrl(roadImages?['crest'] as String?) ??
+          awayBrand?.logoUrl;
+
+      final rawHomeAbbr = (localClub['tvCode'] as String?)?.trim();
+      final rawAwayAbbr = (roadClub['tvCode'] as String?)?.trim();
+      final homeAbbr = (rawHomeAbbr != null && rawHomeAbbr.isNotEmpty)
+          ? rawHomeAbbr.toUpperCase()
+          : (homeBrand?.abbr ?? SportsBrandingCatalog.buildMonogram(homeName));
+      final awayAbbr = (rawAwayAbbr != null && rawAwayAbbr.isNotEmpty)
+          ? rawAwayAbbr.toUpperCase()
+          : (awayBrand?.abbr ?? SportsBrandingCatalog.buildMonogram(awayName));
+
+      final rawHomeScore = localMap?['score'];
+      final rawAwayScore = roadMap?['score'];
+      final hasRealScore = (status == SportEventStatus.live ||
+              status == SportEventStatus.finished) &&
+          ((rawHomeScore is num && rawHomeScore > 0) ||
+              (rawAwayScore is num && rawAwayScore > 0) ||
+              played);
+
+      final venueMap = raw['venue'] as Map<String, dynamic>?;
+      final venue = _formatVenueTitle((venueMap?['name'] as String?)?.trim());
+
+      final id = 'euroleague_${raw['identifier'] ?? raw['id'] ?? out.length}';
+      out.add(
+        SportEvent(
+          id: id,
+          sport: SportKind.basketball,
+          source: SportEventSource.espn,
+          competition: 'Euroliga',
+          competitionLogoUrl: compLogo,
+          title: '$homeName - $awayName',
+          homeTeam: homeName,
+          awayTeam: awayName,
+          homeAbbr: homeAbbr,
+          awayAbbr: awayAbbr,
+          homeLogoUrl: homeLogo,
+          awayLogoUrl: awayLogo,
+          homeColorHex: homeBrand?.colorHex,
+          awayColorHex: awayBrand?.colorHex,
+          homeScore: hasRealScore ? _cleanScore(rawHomeScore) : null,
+          awayScore: hasRealScore ? _cleanScore(rawAwayScore) : null,
+          statusDetail: status == SportEventStatus.live
+              ? 'En directo'
+              : (status == SportEventStatus.finished ? 'Final' : null),
+          venue: venue,
+          startTimeUtc: startUtc,
+          endTimeUtc: startUtc.add(gameDuration),
+          status: status,
+          searchQuery: homeName,
+        ),
+      );
+    }
+    return out;
+  }
+
+  Future<({List<SportEvent> events, bool ok})> _fetchAcbGames(
+    http.Client client,
+    DateTime nowUtc,
+  ) async {
+    final uri = Uri.parse('https://acb.com/es/liga/calendario');
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {
+          'User-Agent': 'KromaTV/1.6',
+          'RSC': '1',
+        },
+      ).timeout(timeout);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final parsed = parseAcbCalendarRsc(resp.body, nowUtc: nowUtc);
+      return (events: parsed, ok: parsed.isNotEmpty || resp.body.contains('"rounds":['));
+    } catch (_) {
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  /// Parses the official `acb.com/es/liga/calendario` Next.js RSC stream into
+  /// Liga Endesa ACB [SportEvent] items with official basketball crests, club
+  /// colors, abbreviations, and live/final scores for the 7-day rolling window.
+  static List<SportEvent> parseAcbCalendarRsc(
+    String rscBody, {
+    required DateTime nowUtc,
+  }) {
+    if (rscBody.isEmpty) return const [];
+
+    Map<String, dynamic>? calendarData;
+    for (final line in rscBody.split('\n')) {
+      if (!line.contains('"teams":[') || !line.contains('"rounds":[')) continue;
+      final colonIdx = line.indexOf(':');
+      if (colonIdx <= 0 || colonIdx >= line.length - 1) continue;
+      try {
+        final decoded = jsonDecode(line.substring(colonIdx + 1));
+        calendarData = _findAcbCalendarNode(decoded);
+        if (calendarData != null) break;
+      } catch (_) {}
+    }
+    if (calendarData == null) return const [];
+
+    final rawTeams = calendarData['teams'];
+    final rawRounds = calendarData['rounds'];
+    if (rawTeams is! List || rawRounds is! List) return const [];
+
+    final teams = rawTeams.whereType<Map<String, dynamic>>().toList();
+    final teamRefRegex = RegExp(r':teams:(\d+)$');
+    Map<String, dynamic>? resolveTeam(Object? raw) {
+      if (raw is Map<String, dynamic>) return raw;
+      if (raw is String) {
+        final match = teamRefRegex.firstMatch(raw);
+        if (match != null) {
+          final idx = int.tryParse(match.group(1)!);
+          if (idx != null && idx >= 0 && idx < teams.length) {
+            return teams[idx];
+          }
+        }
+      }
+      return null;
+    }
+
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+    const gameDuration = Duration(hours: 2, minutes: 15);
+    final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('liga endesa acb');
+
+    final out = <SportEvent>[];
+    for (final rawRound in rawRounds) {
+      if (rawRound is! Map<String, dynamic>) continue;
+      final matches = rawRound['matches'];
+      if (matches is! List) continue;
+
+      for (final rawMatch in matches) {
+        if (rawMatch is! Map<String, dynamic>) continue;
+        final matchStatus =
+            (rawMatch['matchStatus'] as String? ?? '').toUpperCase();
+        if (matchStatus == 'UNSCHEDULED' || matchStatus == 'POSTPONED') {
+          continue;
+        }
+        final rawDate = (rawMatch['startDateTime'] as String?)?.trim() ?? '';
+        final startUtc = DateTime.tryParse(rawDate)?.toUtc();
+        if (startUtc == null) continue;
+
+        SportEventStatus status;
+        if (matchStatus == 'FINALIZED' ||
+            matchStatus == 'FINISHED' ||
+            matchStatus == 'ENDED') {
+          status = SportEventStatus.finished;
+        } else if (matchStatus == 'LIVE' ||
+            matchStatus == 'IN_PROGRESS' ||
+            matchStatus == 'PLAYING' ||
+            matchStatus == 'STARTED' ||
+            matchStatus == 'HALFTIME') {
+          status = SportEventStatus.live;
+        } else if (!nowUtc.isBefore(startUtc) &&
+            nowUtc.isBefore(startUtc.add(gameDuration))) {
+          status = SportEventStatus.live;
+        } else if (nowUtc.isAfter(startUtc.add(gameDuration))) {
+          status = SportEventStatus.finished;
+        } else {
+          status = SportEventStatus.upcoming;
+        }
+
+        if (status == SportEventStatus.finished) {
+          if (nowUtc.difference(startUtc) > maxFinishedAge) continue;
+        } else if (status == SportEventStatus.upcoming) {
+          if (startUtc.difference(nowUtc) > maxFuture) continue;
+        }
+
+        final homeMap = resolveTeam(rawMatch['homeTeam']);
+        final awayMap = resolveTeam(rawMatch['awayTeam']);
+        if (homeMap == null || awayMap == null) continue;
+
+        final homeName = ((homeMap['fullName'] as String?) ??
+                (homeMap['shortName'] as String?) ??
+                '')
+            .trim();
+        final awayName = ((awayMap['fullName'] as String?) ??
+                (awayMap['shortName'] as String?) ??
+                '')
+            .trim();
+        if (homeName.isEmpty || awayName.isEmpty) continue;
+
+        final homeBrand = SportsBrandingCatalog.lookupTeam(
+          canonicalTeamName(homeName),
+          SportKind.basketball,
+        );
+        final awayBrand = SportsBrandingCatalog.lookupTeam(
+          canonicalTeamName(awayName),
+          SportKind.basketball,
+        );
+
+        String? pickAcbLogo(
+          Map<String, dynamic> team,
+          SportTeamBranding? brand,
+        ) {
+          final needsDark = team['contrastRequired'] == true;
+          final secondary = _normalizeHttpsUrl(team['secondaryLogo'] as String?);
+          final primary = _normalizeHttpsUrl(team['logo'] as String?);
+          if (needsDark && secondary != null) return secondary;
+          return primary ?? secondary ?? brand?.logoUrl;
+        }
+
+        final homeAbbrRaw = (homeMap['abbreviatedName'] as String?)?.trim();
+        final awayAbbrRaw = (awayMap['abbreviatedName'] as String?)?.trim();
+        final homeAbbr = (homeAbbrRaw != null && homeAbbrRaw.isNotEmpty)
+            ? homeAbbrRaw.toUpperCase()
+            : (homeBrand?.abbr ?? SportsBrandingCatalog.buildMonogram(homeName));
+        final awayAbbr = (awayAbbrRaw != null && awayAbbrRaw.isNotEmpty)
+            ? awayAbbrRaw.toUpperCase()
+            : (awayBrand?.abbr ?? SportsBrandingCatalog.buildMonogram(awayName));
+
+        final homeColor = _normalizeClubColorHex(
+          homeMap['primaryColorHex'],
+          homeMap['displayColor'],
+          homeBrand?.colorHex,
+        );
+        final awayColor = _normalizeClubColorHex(
+          awayMap['primaryColorHex'],
+          awayMap['displayColor'],
+          awayBrand?.colorHex,
+        );
+
+        final showScores = status != SportEventStatus.upcoming;
+        final homeScore = showScores ? _cleanScore(rawMatch['homeTeamScore']) : null;
+        final awayScore = showScores ? _cleanScore(rawMatch['awayTeamScore']) : null;
+
+        String? statusDetail;
+        if (status == SportEventStatus.finished) {
+          statusDetail = 'Final';
+        } else if (status == SportEventStatus.live) {
+          if (rawMatch['isOnHalfTime'] == true) {
+            statusDetail = 'Descanso';
+          } else {
+            final q = rawMatch['currentQuarter'];
+            statusDetail = (q is num && q > 0) ? 'Q${q.toInt()}' : 'En directo';
+          }
+        }
+
+        out.add(
+          SportEvent(
+            id: 'acb_${rawMatch['id'] ?? out.length}',
+            sport: SportKind.basketball,
+            source: SportEventSource.espn,
+            competition: 'Liga Endesa ACB',
+            competitionLogoUrl: compLogo,
+            title: '$homeName - $awayName',
+            homeTeam: homeName,
+            awayTeam: awayName,
+            homeAbbr: homeAbbr,
+            awayAbbr: awayAbbr,
+            homeLogoUrl: pickAcbLogo(homeMap, homeBrand),
+            awayLogoUrl: pickAcbLogo(awayMap, awayBrand),
+            homeColorHex: homeColor,
+            awayColorHex: awayColor,
+            homeScore: homeScore,
+            awayScore: awayScore,
+            statusDetail: statusDetail,
+            startTimeUtc: startUtc,
+            endTimeUtc: startUtc.add(gameDuration),
+            status: status,
+            searchQuery: homeName,
+          ),
+        );
+      }
+    }
+
+    return out;
+  }
+
+  static Map<String, dynamic>? _findAcbCalendarNode(Object? node) {
+    if (node is Map<String, dynamic>) {
+      if (node['teams'] is List && node['rounds'] is List) {
+        return node;
+      }
+      for (final value in node.values) {
+        final found = _findAcbCalendarNode(value);
+        if (found != null) return found;
+      }
+    } else if (node is List) {
+      for (final item in node) {
+        final found = _findAcbCalendarNode(item);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  Future<({List<SportEvent> events, bool ok})> _fetchMotoGpEvents(
+    http.Client client,
+    DateTime nowUtc,
+  ) async {
+    final uri = Uri.parse(
+      'https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${nowUtc.year}',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.5'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! List) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final parsed = parseMotoGpEventsJson(decoded, nowUtc: nowUtc);
+      return (events: parsed, ok: true);
+    } catch (_) {
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  /// Parses MotoGP PulseLive `events` payload keeping only official Grands Prix
+  /// (`kind == 'GP'`) within the active 7-day rolling schedule window.
+  static List<SportEvent> parseMotoGpEventsJson(
+    List<dynamic> rawEvents, {
+    required DateTime nowUtc,
+  }) {
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+    final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('motogp');
+
+    final out = <SportEvent>[];
+    for (final raw in rawEvents) {
+      if (raw is! Map<String, dynamic>) continue;
+      final kind = (raw['kind'] as String? ?? '').toUpperCase();
+      if (kind != 'GP') continue;
+
+      final startUtc =
+          DateTime.tryParse((raw['date_start'] as String?) ?? '')?.toUtc();
+      final endUtc =
+          DateTime.tryParse((raw['date_end'] as String?) ?? '')?.toUtc();
+      if (startUtc == null) continue;
+      final effectiveEnd = endUtc ?? startUtc.add(const Duration(hours: 3));
+
+      SportEventStatus status;
+      if (nowUtc.isAfter(effectiveEnd)) {
+        status = SportEventStatus.finished;
+      } else if (!nowUtc.isBefore(startUtc) && !nowUtc.isAfter(effectiveEnd)) {
+        status = SportEventStatus.live;
+      } else {
+        status = SportEventStatus.upcoming;
+      }
+
+      if (status == SportEventStatus.finished &&
+          nowUtc.difference(effectiveEnd) > maxFinishedAge) {
+        continue;
+      }
+      if (status == SportEventStatus.upcoming &&
+          startUtc.difference(nowUtc) > maxFuture) {
+        continue;
+      }
+
+      final name = ((raw['name'] as String?) ??
+              (raw['additional_name'] as String?) ??
+              'MotoGP')
+          .trim();
+      final circuitMap = raw['circuit'] as Map<String, dynamic>?;
+      final venue = _formatVenueTitle((circuitMap?['name'] as String?)?.trim());
+
+      out.add(
+        SportEvent(
+          id: 'motogp_${raw['id'] ?? out.length}',
+          sport: SportKind.motorsport,
+          source: SportEventSource.espn,
+          competition: 'MotoGP',
+          competitionLogoUrl: compLogo,
+          title: _formatVenueTitle(name) ?? name,
+          statusDetail: status == SportEventStatus.live
+              ? 'En directo'
+              : (status == SportEventStatus.finished ? 'Final' : null),
+          venue: venue,
+          startTimeUtc: startUtc,
+          endTimeUtc: effectiveEnd,
+          status: status,
+          searchQuery: 'MotoGP',
+        ),
+      );
+    }
+    return out;
+  }
+
+  static String? _formatVenueTitle(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    if (raw == raw.toUpperCase() && raw.length > 3) {
+      return raw
+          .toLowerCase()
+          .split(RegExp(r'\s+'))
+          .where((w) => w.isNotEmpty)
+          .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
+          .join(' ');
+    }
+    return raw;
+  }
+
+  /// Resolves missing team crests dynamically (sport-filtered) via TheSportsDB
+  /// public search endpoint, gently throttled and permanently cached in memory.
+  Future<List<SportEvent>> _enrichMissingLogosDynamically(
+    List<SportEvent> events,
+  ) async {
+    final pendingQueries = <({String cacheKey, String teamName, SportKind sport})>[];
+    final queuedKeys = <String>{};
+
+    void maybeQueue(String? team, String? logo, SportKind sport) {
+      if (team == null || team.trim().isEmpty) return;
+      if (logo != null && logo.trim().isNotEmpty) return;
+      if (sport == SportKind.motorsport) return;
+      final canon = canonicalTeamName(team);
+      if (canon.isEmpty) return;
+      final cacheKey = '${sport.name}|$canon';
+      if (_dynamicLogoCache.containsKey(cacheKey) ||
+          queuedKeys.contains(cacheKey)) {
+        return;
+      }
+      queuedKeys.add(cacheKey);
+      pendingQueries.add((cacheKey: cacheKey, teamName: team.trim(), sport: sport));
+    }
+
+    for (final ev in events) {
+      if (!ev.hasMatchup) continue;
+      maybeQueue(ev.homeTeam, ev.homeLogoUrl, ev.sport);
+      maybeQueue(ev.awayTeam, ev.awayLogoUrl, ev.sport);
+    }
+
+    if (pendingQueries.isNotEmpty) {
+      final ownsClient = httpClient == null;
+      final client = httpClient ?? http.Client();
+      try {
+        // Gentle cap per refresh to stay well inside free-tier rate limits.
+        final batch = pendingQueries.take(4).toList();
+        for (var i = 0; i < batch.length; i++) {
+          if (i > 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 350));
+          }
+          final item = batch[i];
+          final found = await _lookupTeamLogoOnTheSportsDb(
+            client,
+            item.teamName,
+            item.sport,
+          );
+          _dynamicLogoCache[item.cacheKey] = found;
+        }
+      } finally {
+        if (ownsClient) {
+          client.close();
+        }
+      }
+    }
+
+    return events.map((ev) {
+      if (!ev.hasMatchup) return ev;
+      SportTeamBranding? homeFound;
+      SportTeamBranding? awayFound;
+      if (ev.homeLogoUrl == null && ev.homeTeam != null) {
+        homeFound = _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.homeTeam!)}'];
+      }
+      if (ev.awayLogoUrl == null && ev.awayTeam != null) {
+        awayFound = _dynamicLogoCache['${ev.sport.name}|${canonicalTeamName(ev.awayTeam!)}'];
+      }
+      if (homeFound == null && awayFound == null) return ev;
+      return ev.copyWith(
+        homeLogoUrl: homeFound?.logoUrl,
+        homeColorHex: ev.homeColorHex ?? homeFound?.colorHex,
+        awayLogoUrl: awayFound?.logoUrl,
+        awayColorHex: ev.awayColorHex ?? awayFound?.colorHex,
+      );
+    }).toList(growable: false);
+  }
+
+  Future<SportTeamBranding?> _lookupTeamLogoOnTheSportsDb(
+    http.Client client,
+    String teamName,
+    SportKind sport,
+  ) async {
+    final encoded = Uri.encodeQueryComponent(teamName);
+    final uri = Uri.parse(
+      'https://www.thesportsdb.com/api/v1/json/123/searchteams.php?t=$encoded',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'Mozilla/5.0'},
+      ).timeout(const Duration(seconds: 4));
+      if (resp.statusCode != 200) return null;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final teams = decoded['teams'];
+      if (teams is! List || teams.isEmpty) return null;
+
+      for (final raw in teams) {
+        if (raw is! Map<String, dynamic>) continue;
+        final strSport = (raw['strSport'] as String? ?? '').toLowerCase();
+        if (!_doesTsdbSportMatch(strSport, sport)) continue;
+        final badge = _normalizeHttpsUrl(raw['strBadge'] as String?);
+        if (badge == null) continue;
+        final color = _normalizeClubColorHex(
+          raw['strColour1'],
+          raw['strColour2'],
+          null,
+        );
+        return SportTeamBranding(
+          logoUrl: badge,
+          abbr: SportsBrandingCatalog.buildMonogram(teamName),
+          colorHex: color ?? 'E2A83E',
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static bool _doesTsdbSportMatch(String tsdbSport, SportKind kind) {
+    return switch (kind) {
+      SportKind.basketball => tsdbSport == 'basketball',
+      SportKind.football => tsdbSport == 'soccer' || tsdbSport == 'football',
+      SportKind.motorsport => tsdbSport == 'motorsport',
+      SportKind.other =>
+        tsdbSport != 'soccer' && tsdbSport != 'basketball',
+    };
+  }
+
+  Future<({List<SportEvent> events, bool ok})> _fetchSingleCompetition(
+    http.Client client,
+    EspnCompetitionConfig cfg,
+    DateTime nowUtc,
+  ) async {
+    final uri = Uri.parse(
+      'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.5'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final initialParsed = parseEspnScoreboardJson(
+        decoded,
+        competitionLabel: cfg.label,
+        sport: cfg.sport,
+        slug: cfg.slug,
+        nowUtc: nowUtc,
+      );
+
+      // Discover upcoming matchdays (flat ISO dates) OR upcoming season weeks
+      // (object-style calendars like NFL) for the full 7-day rolling window.
+      final extraDateTokens = _extractUpcomingCalendarDates(
+        decoded,
+        nowUtc: nowUtc,
+        existingEvents: initialParsed,
+        maxExtraDays: 5,
+      );
+      final extraWeekQueries = extraDateTokens.isEmpty
+          ? _extractUpcomingCalendarWeeks(
+              decoded,
+              nowUtc: nowUtc,
+              maxExtraWeeks: 2,
+            )
+          : const <({String seasonType, String week})>[];
+      if (extraDateTokens.isEmpty && extraWeekQueries.isEmpty) {
+        return (events: initialParsed, ok: true);
+      }
+
+      final extraBatches = await Future.wait<List<SportEvent>>([
+        ...extraDateTokens.map(
+          (dateToken) => _fetchCompetitionDate(
+            client,
+            cfg,
+            dateToken: dateToken,
+            nowUtc: nowUtc,
+          ),
+        ),
+        ...extraWeekQueries.map(
+          (wq) => _fetchCompetitionWeek(
+            client,
+            cfg,
+            seasonType: wq.seasonType,
+            week: wq.week,
+            nowUtc: nowUtc,
+          ),
+        ),
+      ]);
+
+      final byId = <String, SportEvent>{
+        for (final e in initialParsed) e.id: e,
+      };
+      for (final batch in extraBatches) {
+        for (final e in batch) {
+          byId.putIfAbsent(e.id, () => e);
+        }
+      }
+      return (events: byId.values.toList(), ok: true);
+    } catch (_) {
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  Future<List<SportEvent>> _fetchCompetitionWeek(
+    http.Client client,
+    EspnCompetitionConfig cfg, {
+    required String seasonType,
+    required String week,
+    required DateTime nowUtc,
+  }) async {
+    final uri = Uri.parse(
+      'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard?seasontype=$seasonType&week=$week',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.6'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) return const [];
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      return parseEspnScoreboardJson(
+        decoded,
+        competitionLabel: cfg.label,
+        sport: cfg.sport,
+        slug: cfg.slug,
+        nowUtc: nowUtc,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<({String seasonType, String week})> _extractUpcomingCalendarWeeks(
+    Map<String, dynamic> payload, {
+    required DateTime nowUtc,
+    int maxExtraWeeks = 2,
+  }) {
+    final leagues = payload['leagues'];
+    if (leagues is! List || leagues.isEmpty) return const [];
+    final league = leagues.first;
+    if (league is! Map<String, dynamic>) return const [];
+    final calendar = league['calendar'];
+    if (calendar is! List || calendar.isEmpty) return const [];
+
+    final currentSeasonType =
+        (payload['season'] as Map<String, dynamic>?)?['type']?.toString();
+    final currentWeek =
+        (payload['week'] as Map<String, dynamic>?)?['number']?.toString();
+    final windowEndUtc = nowUtc.add(const Duration(days: 7));
+
+    final out = <({String seasonType, String week})>[];
+    for (final rawSection in calendar) {
+      if (rawSection is! Map<String, dynamic>) continue;
+      final stVal = rawSection['value']?.toString().trim() ?? '';
+      final entries = rawSection['entries'];
+      if (stVal.isEmpty || entries is! List) continue;
+
+      for (final rawEntry in entries) {
+        if (rawEntry is! Map<String, dynamic>) continue;
+        final weekVal = rawEntry['value']?.toString().trim() ?? '';
+        if (weekVal.isEmpty) continue;
+        if (stVal == currentSeasonType && weekVal == currentWeek) continue;
+
+        final startUtc =
+            DateTime.tryParse((rawEntry['startDate'] as String?) ?? '')
+                ?.toUtc();
+        final endUtc =
+            DateTime.tryParse((rawEntry['endDate'] as String?) ?? '')?.toUtc();
+        if (startUtc == null || endUtc == null) continue;
+
+        // Include weeks that overlap [nowUtc, nowUtc + 7d].
+        if (endUtc.isBefore(nowUtc) || startUtc.isAfter(windowEndUtc)) {
+          continue;
+        }
+        final pair = (seasonType: stVal, week: weekVal);
+        if (!out.contains(pair)) {
+          out.add(pair);
+          if (out.length >= maxExtraWeeks) return out;
+        }
+      }
+    }
+    return out;
+  }
+
+  Future<List<SportEvent>> _fetchCompetitionDate(
+    http.Client client,
+    EspnCompetitionConfig cfg, {
+    required String dateToken,
+    required DateTime nowUtc,
+  }) async {
+    final uri = Uri.parse(
+      'https://site.api.espn.com/apis/site/v2/sports/${cfg.slug}/scoreboard?dates=$dateToken',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.5'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) return const [];
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! Map<String, dynamic>) return const [];
+      return parseEspnScoreboardJson(
+        decoded,
+        competitionLabel: cfg.label,
+        sport: cfg.sport,
+        slug: cfg.slug,
+        nowUtc: nowUtc,
+      );
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<String> _extractUpcomingCalendarDates(
+    Map<String, dynamic> payload, {
+    required DateTime nowUtc,
+    required List<SportEvent> existingEvents,
+    int maxExtraDays = 3,
+  }) {
+    final leagues = payload['leagues'];
+    if (leagues is! List || leagues.isEmpty) return const [];
+    final league = leagues.first;
+    if (league is! Map<String, dynamic>) return const [];
+    final calendar = league['calendar'];
+    if (calendar is! List || calendar.isEmpty) return const [];
+
+    final coveredDays = <String>{
+      for (final e in existingEvents) _yyyyMmDd(e.startTimeUtc),
+    };
+    final todayUtc = DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day);
+    final windowEndUtc = todayUtc.add(const Duration(days: 7));
+
+    final tokens = <String>[];
+    for (final rawEntry in calendar) {
+      if (rawEntry is! String) continue;
+      final parsed = DateTime.tryParse(rawEntry)?.toUtc();
+      if (parsed == null) continue;
+      final dayOnly = DateTime.utc(parsed.year, parsed.month, parsed.day);
+      if (dayOnly.isBefore(todayUtc) || dayOnly.isAfter(windowEndUtc)) {
+        continue;
+      }
+      final token = _yyyyMmDd(dayOnly);
+      if (coveredDays.contains(token) || tokens.contains(token)) continue;
+      tokens.add(token);
+      if (tokens.length >= maxExtraDays) break;
+    }
+    return tokens;
+  }
+
+  static String _yyyyMmDd(DateTime utc) {
+    final y = utc.year.toString().padLeft(4, '0');
+    final m = utc.month.toString().padLeft(2, '0');
+    final d = utc.day.toString().padLeft(2, '0');
+    return '$y$m$d';
+  }
+
+  static String? _normalizeHttpsUrl(String? raw) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    if (trimmed.startsWith('http://')) {
+      return 'https://${trimmed.substring(7)}';
+    }
+    return trimmed;
+  }
+
+  static String? _extractLeagueDarkLogo(
+    Map<String, dynamic> payload,
+    String competitionLabel,
+  ) {
+    final leagues = payload['leagues'];
+    if (leagues is List && leagues.isNotEmpty) {
+      final first = leagues.first;
+      if (first is Map<String, dynamic>) {
+        final logos = first['logos'];
+        if (logos is List && logos.isNotEmpty) {
+          String? darkHref;
+          String? fallbackHref;
+          for (final item in logos) {
+            if (item is! Map<String, dynamic>) continue;
+            final href = _normalizeHttpsUrl(item['href'] as String?);
+            if (href == null) continue;
+            fallbackHref ??= href;
+            final rel = item['rel'];
+            if (rel is List &&
+                rel.any((r) => r.toString().toLowerCase() == 'dark')) {
+              darkHref = href;
+              break;
+            }
+          }
+          if (darkHref != null) return darkHref;
+          if (fallbackHref != null) return fallbackHref;
+        }
+      }
+    }
+    return SportsBrandingCatalog.lookupCompetitionLogo(
+      normalizeSearchText(competitionLabel),
+    );
+  }
+
+  static String? _extractTeamLogo(
+    Map<String, dynamic>? teamMap,
+    String teamName,
+    SportKind sport,
+  ) {
+    final direct = _normalizeHttpsUrl(teamMap?['logo'] as String?);
+    if (direct != null) return direct;
+    final logos = teamMap?['logos'];
+    if (logos is List) {
+      for (final item in logos) {
+        if (item is Map<String, dynamic>) {
+          final href = _normalizeHttpsUrl(item['href'] as String?);
+          if (href != null) return href;
+        }
+      }
+    }
+    final canonical = canonicalTeamName(teamName);
+    return SportsBrandingCatalog.lookupTeam(canonical, sport)?.logoUrl;
+  }
+
+  static String? _normalizeClubColorHex(
+    Object? primaryRaw,
+    Object? altRaw,
+    String? fallbackHex,
+  ) {
+    String? clean(Object? raw) {
+      if (raw == null) return null;
+      final s = raw.toString().trim().replaceAll('#', '').toUpperCase();
+      if (!RegExp(r'^[0-9A-F]{6}$').hasMatch(s)) return null;
+      return s;
+    }
+
+    bool isExtremeNeutral(String hex) =>
+        hex == '000000' || hex == 'FFFFFF' || hex == '111111' || hex == '0A0A0A';
+
+    final p = clean(primaryRaw);
+    if (p != null && !isExtremeNeutral(p)) return p;
+    final a = clean(altRaw);
+    if (a != null && !isExtremeNeutral(a)) return a;
+    if (fallbackHex != null) return fallbackHex;
+    return p;
+  }
+
+  /// Parses an ESPN scoreboard JSON payload into normalized [SportEvent] items,
+  /// filtering out stale finished matches older than 6 hours and far-future
+  /// events beyond the active window.
+  static List<SportEvent> parseEspnScoreboardJson(
+    Map<String, dynamic> payload, {
+    required String competitionLabel,
+    required SportKind sport,
+    required String slug,
+    required DateTime nowUtc,
+  }) {
+    final rawEvents = payload['events'];
+    if (rawEvents is! List) return const [];
+
+    final leagueLogoUrl = _extractLeagueDarkLogo(payload, competitionLabel);
+    final out = <SportEvent>[];
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+
+    for (final raw in rawEvents) {
+      if (raw is! Map<String, dynamic>) continue;
+      final id = '${slug}_${raw['id'] ?? raw['uid'] ?? out.length}';
+
+      final rawCompetitions = raw['competitions'];
+      final comps = rawCompetitions is List
+          ? rawCompetitions.whereType<Map<String, dynamic>>().toList()
+          : const <Map<String, dynamic>>[];
+
+      Map<String, dynamic>? selectedComp;
+      if (sport == SportKind.motorsport && comps.isNotEmpty) {
+        selectedComp = _pickMotorsportSession(comps) ?? comps.last;
+      } else if (comps.isNotEmpty) {
+        selectedComp = comps.first;
+      }
+
+      final rawDate = (selectedComp?['date'] as String?) ??
+          (raw['date'] as String?) ??
+          '';
+      final startUtc = DateTime.tryParse(rawDate)?.toUtc();
+      if (startUtc == null) continue;
+
+      final statusMap = (selectedComp?['status'] as Map<String, dynamic>?) ??
+          (raw['status'] as Map<String, dynamic>?);
+      final statusType = statusMap?['type'] as Map<String, dynamic>?;
+      final stateStr = (statusType?['state'] as String? ?? '').toLowerCase();
+      final status = switch (stateStr) {
+        'in' => SportEventStatus.live,
+        'post' => SportEventStatus.finished,
+        _ => SportEventStatus.upcoming,
+      };
+
+      if (status == SportEventStatus.finished) {
+        if (nowUtc.difference(startUtc) > maxFinishedAge) continue;
+      } else if (status == SportEventStatus.upcoming) {
+        if (startUtc.difference(nowUtc) > maxFuture) continue;
+      }
+
+      final displayClock = (statusMap?['displayClock'] as String?)?.trim();
+      final shortDetail = (statusType?['shortDetail'] as String?)?.trim();
+      final statusDetail = _formatEspnStatusDetail(
+        status: status,
+        sport: sport,
+        displayClock: displayClock,
+        shortDetail: shortDetail,
+      );
+
+      final venueMap = (selectedComp?['venue'] as Map<String, dynamic>?) ??
+          (raw['circuit'] as Map<String, dynamic>?);
+      final rawVenue = (venueMap?['fullName'] as String?)?.trim();
+      final venue = (rawVenue != null && rawVenue.isNotEmpty) ? rawVenue : null;
+
+      final isTournamentEvent = sport == SportKind.motorsport ||
+          slug.startsWith('tennis/') ||
+          slug.startsWith('mma/');
+      if (isTournamentEvent) {
+        final rawName =
+            ((raw['shortName'] as String?) ?? (raw['name'] as String?) ?? '')
+                .trim();
+        final fullName = ((raw['name'] as String?) ?? rawName).trim();
+        final sessionType = sport == SportKind.motorsport
+            ? ((selectedComp?['type'] as Map<String, dynamic>?)?['text']
+                    as String?)
+                ?.trim()
+            : null;
+        final baseName = sport == SportKind.motorsport ? rawName : fullName;
+        final title = (sessionType != null &&
+                sessionType.isNotEmpty &&
+                !baseName.toLowerCase().contains(sessionType.toLowerCase()))
+            ? '$baseName · $sessionType'
+            : (baseName.isNotEmpty ? baseName : competitionLabel);
+        final queryHint = switch (slug) {
+          'racing/f1' => 'F1',
+          'mma/ufc' => 'UFC',
+          'tennis/atp' || 'tennis/wta' => 'Tenis',
+          _ => competitionLabel,
+        };
+        out.add(
+          SportEvent(
+            id: id,
+            sport: sport,
+            source: SportEventSource.espn,
+            competition: competitionLabel,
+            competitionLogoUrl: leagueLogoUrl,
+            title: title,
+            statusDetail: statusDetail,
+            venue: venue,
+            startTimeUtc: startUtc,
+            endTimeUtc: startUtc.add(const Duration(hours: 3)),
+            status: status,
+            searchQuery: queryHint,
+          ),
+        );
+        continue;
+      }
+
+      final rawCompetitors = selectedComp?['competitors'];
+      final competitors = rawCompetitors is List
+          ? rawCompetitors.whereType<Map<String, dynamic>>().toList()
+          : const <Map<String, dynamic>>[];
+
+      Map<String, dynamic>? home;
+      Map<String, dynamic>? away;
+      for (final c in competitors) {
+        final side = (c['homeAway'] as String? ?? '').toLowerCase();
+        if (side == 'home') {
+          home = c;
+        } else if (side == 'away') {
+          away = c;
+        }
+      }
+      if (home == null && competitors.isNotEmpty) home = competitors.first;
+      if (away == null && competitors.length > 1) away = competitors[1];
+
+      final homeTeamMap = home?['team'] as Map<String, dynamic>?;
+      final awayTeamMap = away?['team'] as Map<String, dynamic>?;
+
+      final homeName = ((homeTeamMap?['shortDisplayName'] as String?) ??
+              (homeTeamMap?['displayName'] as String?) ??
+              '')
+          .trim();
+      final awayName = ((awayTeamMap?['shortDisplayName'] as String?) ??
+              (awayTeamMap?['displayName'] as String?) ??
+              '')
+          .trim();
+      final homeFullName =
+          ((homeTeamMap?['displayName'] as String?) ?? homeName).trim();
+      final awayFullName =
+          ((awayTeamMap?['displayName'] as String?) ?? awayName).trim();
+
+      final title = (homeName.isNotEmpty && awayName.isNotEmpty)
+          ? '$homeName - $awayName'
+          : (((raw['name'] as String?) ??
+                  (raw['shortName'] as String?) ??
+                  competitionLabel)
+              .trim());
+
+      final homeBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(homeFullName),
+        sport,
+      );
+      final awayBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(awayFullName),
+        sport,
+      );
+
+      final homeLogo = _extractTeamLogo(homeTeamMap, homeFullName, sport);
+      final awayLogo = _extractTeamLogo(awayTeamMap, awayFullName, sport);
+      final rawHomeAbbr = (homeTeamMap?['abbreviation'] as String?)?.trim();
+      final rawAwayAbbr = (awayTeamMap?['abbreviation'] as String?)?.trim();
+      final homeAbbr = (rawHomeAbbr != null && rawHomeAbbr.isNotEmpty)
+          ? rawHomeAbbr.toUpperCase()
+          : (homeBrand?.abbr ??
+              (homeFullName.isNotEmpty
+                  ? SportsBrandingCatalog.buildMonogram(homeFullName)
+                  : null));
+      final awayAbbr = (rawAwayAbbr != null && rawAwayAbbr.isNotEmpty)
+          ? rawAwayAbbr.toUpperCase()
+          : (awayBrand?.abbr ??
+              (awayFullName.isNotEmpty
+                  ? SportsBrandingCatalog.buildMonogram(awayFullName)
+                  : null));
+      final homeColor = _normalizeClubColorHex(
+        homeTeamMap?['color'],
+        homeTeamMap?['alternateColor'],
+        homeBrand?.colorHex,
+      );
+      final awayColor = _normalizeClubColorHex(
+        awayTeamMap?['color'],
+        awayTeamMap?['alternateColor'],
+        awayBrand?.colorHex,
+      );
+
+      final homeScore = _cleanScore(home?['score']);
+      final awayScore = _cleanScore(away?['score']);
+
+      final duration = slug == 'football/nfl'
+          ? const Duration(hours: 3, minutes: 15)
+          : (sport == SportKind.basketball
+              ? const Duration(hours: 2, minutes: 30)
+              : const Duration(hours: 2));
+
+      out.add(
+        SportEvent(
+          id: id,
+          sport: sport,
+          source: SportEventSource.espn,
+          competition: competitionLabel,
+          competitionLogoUrl: leagueLogoUrl,
+          title: title,
+          homeTeam: homeFullName.isNotEmpty ? homeFullName : null,
+          awayTeam: awayFullName.isNotEmpty ? awayFullName : null,
+          homeAbbr: homeAbbr,
+          awayAbbr: awayAbbr,
+          homeLogoUrl: homeLogo,
+          awayLogoUrl: awayLogo,
+          homeColorHex: homeColor,
+          awayColorHex: awayColor,
+          homeScore: homeScore,
+          awayScore: awayScore,
+          statusDetail: statusDetail,
+          venue: venue,
+          startTimeUtc: startUtc,
+          endTimeUtc: startUtc.add(duration),
+          status: status,
+          searchQuery: homeName.isNotEmpty ? homeName : competitionLabel,
+        ),
+      );
+    }
+    return out;
+  }
+
+  static Map<String, dynamic>? _pickMotorsportSession(
+    List<Map<String, dynamic>> comps,
+  ) {
+    for (final c in comps) {
+      final st = ((c['status'] as Map<String, dynamic>?)?['type']
+              as Map<String, dynamic>?)?['state']
+          ?.toString()
+          .toLowerCase();
+      if (st == 'in') return c;
+    }
+    for (final c in comps) {
+      final st = ((c['status'] as Map<String, dynamic>?)?['type']
+              as Map<String, dynamic>?)?['state']
+          ?.toString()
+          .toLowerCase();
+      if (st == 'pre') return c;
+    }
+    return comps.last;
+  }
+
+  static String? _cleanScore(Object? raw) {
+    if (raw == null) return null;
+    final s = raw.toString().trim();
+    return s.isEmpty ? null : s;
+  }
+
+  static String? _formatEspnStatusDetail({
+    required SportEventStatus status,
+    required SportKind sport,
+    String? displayClock,
+    String? shortDetail,
+  }) {
+    if (status == SportEventStatus.live) {
+      if (shortDetail != null && shortDetail.isNotEmpty) {
+        if (shortDetail.toUpperCase() == 'HT') return 'Descanso';
+        return shortDetail;
+      }
+      if (displayClock != null && displayClock.isNotEmpty) {
+        return displayClock;
+      }
+      return 'En directo';
+    }
+    if (status == SportEventStatus.finished) {
+      return 'Final';
+    }
+    return null;
+  }
+
+  // =========================================================================
+  // HYBRID API <-> LOCAL EPG MATCHING & CHANNEL DEDUPLICATION
+  // =========================================================================
+
+  /// Cross-references authoritative API events with local IPTV EPG programs
+  /// and channels:
+  /// - Links each API-verified event to exact local EPG channel matches (or
+  ///   falls back to competition-specific sports channels when EPG hasn't listed
+  ///   the fixture yet).
+  /// - Deduplicates multi-version IPTV channels (e.g. DAZN 1 4K/FHD/HD/SD) into
+  ///   a single logical channel entry per event.
+  /// - Strictly API-first: never fabricates standalone event cards from random
+  ///   EPG programs.
+  static List<SportEvent> mergeApiAndEpgEvents({
+    required List<SportEvent> apiEvents,
+    required List<Channel> channels,
+    required Map<String, List<EpgProgram>> sportsEpgWindowMap,
+    required DateTime nowUtc,
+  }) {
+    final maxEpgMs = nowUtc.add(const Duration(days: 7)).millisecondsSinceEpoch;
+    final minEpgMs = nowUtc.subtract(const Duration(hours: 2)).millisecondsSinceEpoch;
+
+    // 1. Pre-index every channel -> candidate sports EPG programs
+    final entries = <_ChannelProgramEntry>[];
+    final groupedSportsChannels = <String, List<Channel>>{};
+
+    for (final ch in channels) {
+      final normKey = _channelGroupKey(ch);
+      if (_isSportsChannel(ch)) {
+        groupedSportsChannels.putIfAbsent(normKey, () => <Channel>[]).add(ch);
+      }
+
+      final progs = AppDatabase.lookupChannelPrograms(ch, sportsEpgWindowMap);
+      if (progs.isEmpty) continue;
+      for (final p in progs) {
+        if (p.endUtcMs <= minEpgMs || p.startUtcMs > maxEpgMs) continue;
+        if (isExcludedSportsProgram(p)) continue;
+
+        final normTitle = normalizeSearchText(p.title);
+        final normDesc =
+            p.description != null ? normalizeSearchText(p.description!) : '';
+        entries.add(
+          _ChannelProgramEntry(
+            channel: ch,
+            program: p,
+            normalizedChannelKey: normKey,
+            normalizedTitle: normTitle,
+            normalizedCombined:
+                normDesc.isEmpty ? normTitle : '$normTitle $normDesc',
+          ),
+        );
+      }
+    }
+
+    final result = <SportEvent>[];
+
+    // 2. Cross-reference each authoritative API event against local EPG entries
+    for (final apiEvent in apiEvents) {
+      final matchedByGroup = <String, List<_ChannelProgramEntry>>{};
+
+      for (final entry in entries) {
+        if (_doesEpgEntryMatchApiEvent(apiEvent, entry)) {
+          matchedByGroup
+              .putIfAbsent(
+                entry.normalizedChannelKey,
+                () => <_ChannelProgramEntry>[],
+              )
+              .add(entry);
+        }
+      }
+
+      var channelGroups = _buildChannelGroupsFromEntries(
+        matchedByGroup,
+        isDirectEpgMatch: true,
+      );
+
+      if (channelGroups.isEmpty) {
+        channelGroups = _suggestSportsChannelsForEvent(
+          apiEvent,
+          groupedSportsChannels,
+        );
+      }
+
+      final hasDirect = channelGroups.any((g) => g.isDirectEpgMatch);
+      result.add(
+        apiEvent.copyWith(
+          source: hasDirect ? SportEventSource.hybrid : SportEventSource.espn,
+          matchedChannels: channelGroups,
+        ),
+      );
+    }
+
+    // 3. Deterministic ordering:
+    // Live first (direct EPG match first, then hybrid/API, then earliest start),
+    // then upcoming chronologically, then recently finished.
+    result.sort((a, b) {
+      final statusCmp = _statusOrder(a.status).compareTo(_statusOrder(b.status));
+      if (statusCmp != 0) return statusCmp;
+
+      if (a.isLive && b.isLive) {
+        final directCmp = (b.hasDirectEpgChannel ? 1 : 0)
+            .compareTo(a.hasDirectEpgChannel ? 1 : 0);
+        if (directCmp != 0) return directCmp;
+        final chCmp = (b.hasChannels ? 1 : 0).compareTo(a.hasChannels ? 1 : 0);
+        if (chCmp != 0) return chCmp;
+      }
+
+      final timeCmp = a.startTimeUtc.compareTo(b.startTimeUtc);
+      if (timeCmp != 0) return timeCmp;
+      return a.title.compareTo(b.title);
+    });
+
+    return result;
+  }
+
+  static int _statusOrder(SportEventStatus s) => switch (s) {
+        SportEventStatus.live => 0,
+        SportEventStatus.upcoming => 1,
+        SportEventStatus.finished => 2,
+      };
+
+  static String _channelGroupKey(Channel c) {
+    final key = c.normalizedName.isNotEmpty
+        ? c.normalizedName
+        : ChannelNameNormalizer.normalize(c.name);
+    return key.isNotEmpty ? key : c.name.toLowerCase().trim();
+  }
+
+  static List<SportChannelGroup> _buildChannelGroupsFromEntries(
+    Map<String, List<_ChannelProgramEntry>> byGroup, {
+    required bool isDirectEpgMatch,
+  }) {
+    final groups = <SportChannelGroup>[];
+    for (final kv in byGroup.entries) {
+      final rawChannels = kv.value.map((e) => e.channel).toList();
+      final sorted = AppDatabase.sortChannelVariants(rawChannels);
+      if (sorted.isEmpty) continue;
+      final primary = sorted.first;
+      groups.add(
+        SportChannelGroup(
+          normalizedKey: kv.key,
+          displayName: cleanLogicalChannelName(primary.name, sorted.length),
+          primaryChannel: primary,
+          variants: sorted,
+          matchedProgram: kv.value.first.program,
+          isDirectEpgMatch: isDirectEpgMatch,
+        ),
+      );
+    }
+
+    groups.sort((a, b) {
+      final favCmp = (b.primaryChannel.isFavorite ? 1 : 0)
+          .compareTo(a.primaryChannel.isFavorite ? 1 : 0);
+      if (favCmp != 0) return favCmp;
+      final varCmp = b.versionCount.compareTo(a.versionCount);
+      if (varCmp != 0) return varCmp;
+      return a.displayName.compareTo(b.displayName);
+    });
+    return groups;
+  }
+
+  static List<SportChannelGroup> _suggestSportsChannelsForEvent(
+    SportEvent event,
+    Map<String, List<Channel>> groupedSportsChannels,
+  ) {
+    if (groupedSportsChannels.isEmpty) return const [];
+
+    final keywords = _competitionChannelKeywords(event);
+    if (keywords.isEmpty) return const [];
+
+    final matched = <SportChannelGroup>[];
+    for (final kv in groupedSportsChannels.entries) {
+      final key = kv.key;
+      final sampleNorm = normalizeSearchText(kv.value.first.name);
+      final hits = keywords.any(
+        (kw) => key.contains(kw) || sampleNorm.contains(kw),
+      );
+      if (!hits) continue;
+
+      final sorted = AppDatabase.sortChannelVariants(kv.value);
+      if (sorted.isEmpty) continue;
+      final primary = sorted.first;
+      matched.add(
+        SportChannelGroup(
+          normalizedKey: kv.key,
+          displayName: cleanLogicalChannelName(primary.name, sorted.length),
+          primaryChannel: primary,
+          variants: sorted,
+          isDirectEpgMatch: false,
+        ),
+      );
+    }
+
+    matched.sort((a, b) {
+      final favCmp = (b.primaryChannel.isFavorite ? 1 : 0)
+          .compareTo(a.primaryChannel.isFavorite ? 1 : 0);
+      if (favCmp != 0) return favCmp;
+      return a.displayName.compareTo(b.displayName);
+    });
+    return matched.take(3).toList();
+  }
+
+  static List<String> _competitionChannelKeywords(SportEvent event) {
+    final comp = normalizeSearchText(event.competition);
+    if (comp.contains('laliga')) {
+      return const ['laliga', 'daznlaliga', 'movistarlaliga', 'mlaliga'];
+    }
+    if (comp.contains('champions') || comp.contains('europa')) {
+      return const ['campeones', 'champions', 'mligadecampeones', 'europa'];
+    }
+    if (comp.contains('copa del rey')) {
+      return const ['copadelrey', 'la1', 'teledeporte', 'mcopa', 'laliga'];
+    }
+    if (comp.contains('premier')) {
+      return const ['dazn1', 'dazn2', 'daznpremier', 'premier'];
+    }
+    if (comp.contains('motogp')) {
+      return const ['daznmotogp', 'motogp', 'dazn1', 'dazn2'];
+    }
+    if (comp.contains('formula 1') || event.sport == SportKind.motorsport) {
+      return const ['daznf1', 'formula1', 'f1'];
+    }
+    if (comp.contains('acb') || comp.contains('liga endesa')) {
+      return const ['movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
+    }
+    if (comp.contains('nba') ||
+        comp.contains('euroliga') ||
+        comp.contains('eurocup')) {
+      return const ['nba', 'movistardeportes', 'mdeportes', 'vamos'];
+    }
+    if (comp.contains('nfl')) {
+      return const ['nfl', 'movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
+    }
+    if (comp.contains('tenis') || comp.contains('wta') || comp.contains('atp')) {
+      return const ['eurosport', 'movistardeportes', 'mdeportes', 'vamos'];
+    }
+    if (comp.contains('ufc')) {
+      return const ['eurosport', 'ufc', 'dazn1', 'dazn2'];
+    }
+    if (comp.contains('serie a') ||
+        comp.contains('bundesliga') ||
+        comp.contains('ligue 1')) {
+      return const ['dazn1', 'dazn2', 'movistardeportes', 'campeones'];
+    }
+    return const [];
+  }
+
+  static bool _isSportsChannel(Channel ch) {
+    final combined = normalizeSearchText('${ch.groupName} ${ch.name}');
+    return combined.contains('deport') ||
+        combined.contains('sport') ||
+        combined.contains('dazn') ||
+        combined.contains('laliga') ||
+        combined.contains('campeones') ||
+        combined.contains('eurosport') ||
+        combined.contains('vamos') ||
+        combined.contains('gol ') ||
+        combined.contains('teledeporte') ||
+        combined.contains('espn') ||
+        combined.contains('bein') ||
+        combined.contains('padel') ||
+        combined.contains('redbull') ||
+        combined.contains('red bull') ||
+        combined.contains('f1') ||
+        combined.contains('nba') ||
+        combined.contains('nfl') ||
+        combined.contains('acb');
+  }
+
+  /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) when multiple
+  /// variants of the same logical channel are grouped under one title.
+  static String cleanLogicalChannelName(String rawName, int variantCount) {
+    final cleaned = ChannelNameNormalizer.cleanDisplayName(rawName);
+    if (variantCount <= 1) return cleaned;
+    final stripped = cleaned
+        .replaceAll(
+          RegExp(
+            r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
+        .trim();
+    return stripped.isNotEmpty ? stripped : cleaned;
+  }
+
+  // =========================================================================
+  // EPG FILTERING, TEAM NORMALIZATION & ALIAS MATCHING
+  // =========================================================================
+
+  static final RegExp _nonSportShowRegex = RegExp(
+    r'\b(resumen|resumenes|highlights|tertulia|magazine|magazines|noticias|informativo|chiringuito|estudio estadio|dia despues|fiebre maldini|generacion nba|documental|reportaje|top goles|lo mejor de|teletienda|programacion|inside|post\s*partido|postpartido|diferido|redifusion|repeticion|reemision|sorteo|gala|rueda de prensa|entrevista|analisis|debate)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _minorNoiseSportRegex = RegExp(
+    r'\b(snooker|dardos|darts|hipica|caballos|poker|esqui|biatlon|curling|petanca|pesca|caza|tenis de mesa|ping pong|futbol sala|futsal|primera rfef|segunda rfef|tercera rfef|hypermotion|sub\s*21|sub\s*19|sub\s*17|juvenil|amistoso|challenger|itf)\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _directoPrefixRegex = RegExp(
+    r'^\s*(en\s+)?directo\b[\s:.\-–—]*',
+    caseSensitive: false,
+  );
+
+  static final RegExp _directoAnywhereRegex = RegExp(
+    r'\b(en\s+)?directo\b',
+    caseSensitive: false,
+  );
+
+  static final RegExp _matchupSeparatorRegex = RegExp(
+    r'\s+(?:-|–|—|vs\.?|v\.?|@)\s+',
+    caseSensitive: false,
+  );
+
+  /// Returns true if an EPG program should be excluded (e.g. `Sports magazines`,
+  /// studio talk shows, or highlight/clip programs without a real event).
+  static bool isExcludedSportsProgram(EpgProgram program) {
+    final cat = normalizeSearchText(program.category ?? '');
+    if (cat.contains('magazine') ||
+        cat.contains('news') ||
+        cat.contains('noticias') ||
+        cat.contains('documentary') ||
+        cat.contains('documental')) {
+      return true;
+    }
+
+    final normTitle = normalizeSearchText(program.title);
+    if (normTitle.isEmpty) return true;
+    final normFull = normalizeSearchText(
+      '${program.title} ${program.description ?? ''}',
+    );
+
+    if (_minorNoiseSportRegex.hasMatch(normFull)) {
+      return true;
+    }
+
+    final hasMatchup = _matchupSeparatorRegex.hasMatch(program.title);
+    if (_nonSportShowRegex.hasMatch(normTitle) && !hasMatchup) {
+      return true;
+    }
+    // Exclude standalone "Previa" studio programs when there is no actual match
+    if (RegExp(r'\bprevia\b').hasMatch(normTitle) && !hasMatchup) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns true when an EPG program is a genuine major live/upcoming sports
+  /// event eligible to appear as its own card (even when not in ESPN).
+  ///
+  /// Premier Padel / Pádel events are accepted even when EPG providers omit the
+  /// literal `DIRECTO` prefix (while still rejecting replays/magazines).
+  static bool isEpgDirectoSportsEvent(EpgProgram program) {
+    if (isExcludedSportsProgram(program)) return false;
+
+    final cat = normalizeSearchText(program.category ?? '');
+    final normFull = normalizeSearchText(
+      '${program.title} ${program.description ?? ''}',
+    );
+    final isPadel = _isPadelText(normFull);
+    final isSportsCat = cat.contains('sport') ||
+        cat.contains('deport') ||
+        cat.contains('futbol') ||
+        cat.contains('baloncesto') ||
+        cat.contains('padel') ||
+        cat.contains('motor');
+    final hasDirecto = _directoAnywhereRegex.hasMatch(program.title);
+
+    if (!hasDirecto && !isPadel) return false;
+    if (!isSportsCat &&
+        !isPadel &&
+        !_looksSportsTitle(normalizeSearchText(program.title))) {
+      return false;
+    }
+
+    // Reject bare generic titles like "DIRECTO Deportes" or "DIRECTO"
+    final stripped = stripDirectoNoise(program.title);
+    if (stripped.length < 4) return false;
+    final normStripped = normalizeSearchText(stripped);
+    if (const {
+      'deportes', 'sports', 'directo', 'futbol', 'baloncesto', 'motor', 'padel',
+    }.contains(normStripped)) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isPadelText(String norm) {
+    return norm.contains('premier padel') ||
+        norm.contains('hexagon cup') ||
+        norm.contains('world padel') ||
+        norm.contains('fip platinum') ||
+        norm.contains('fip gold') ||
+        norm.contains('fip finals') ||
+        RegExp(r'\bpadel\b').hasMatch(norm);
+  }
+
+  static bool _looksSportsTitle(String norm) {
+    return _isPadelText(norm) ||
+        norm.contains('euroliga') ||
+        norm.contains('liga') ||
+        norm.contains('copa') ||
+        norm.contains('champions') ||
+        norm.contains('nba') ||
+        norm.contains('acb') ||
+        norm.contains('tenis') ||
+        norm.contains('atp') ||
+        norm.contains('wta') ||
+        norm.contains('f1') ||
+        norm.contains('formula 1') ||
+        norm.contains('motogp') ||
+        norm.contains('ufc') ||
+        norm.contains('boxeo') ||
+        norm.contains('tour de') ||
+        norm.contains('vuelta a') ||
+        norm.contains('giro de') ||
+        norm.contains('baloncesto') ||
+        norm.contains('futbol');
+  }
+
+  static bool _doesEpgEntryMatchApiEvent(
+    SportEvent apiEvent,
+    _ChannelProgramEntry entry,
+  ) {
+    // 1. Time window check: program must overlap [start - 90m, start + 180m]
+    final winStartMs = apiEvent.startTimeUtc
+        .subtract(const Duration(minutes: 90))
+        .millisecondsSinceEpoch;
+    final winEndMs = apiEvent.startTimeUtc
+        .add(const Duration(minutes: 180))
+        .millisecondsSinceEpoch;
+    if (entry.program.endUtcMs <= winStartMs ||
+        entry.program.startUtcMs >= winEndMs) {
+      return false;
+    }
+
+    // 2. Motorsport (F1 / MotoGP) matching
+    if (apiEvent.sport == SportKind.motorsport) {
+      final text = entry.normalizedCombined;
+      final isMotoGp = normalizeSearchText(apiEvent.competition).contains('motogp');
+      if (isMotoGp) {
+        final matchesMoto = text.contains('motogp') ||
+            text.contains('moto gp') ||
+            entry.normalizedChannelKey.contains('motogp');
+        if (!matchesMoto) return false;
+      } else {
+        final isF1 = text.contains('f1') ||
+            text.contains('formula 1') ||
+            text.contains('gran premio') ||
+            text.contains('grand prix');
+        if (!isF1) return false;
+      }
+
+      final gpTokens = _significantTokens(apiEvent.title)
+          .where((t) => t != 'grand' && t != 'prix' && t != 'formula' && t != 'motogp')
+          .toList();
+      if (gpTokens.isEmpty) return true;
+      return gpTokens.any(text.contains) ||
+          entry.normalizedChannelKey.contains(isMotoGp ? 'motogp' : 'f1');
+    }
+
+    // 3. Single-entity events (UFC, ATP/WTA Tennis) matching
+    if (!apiEvent.hasMatchup) {
+      final compNorm = normalizeSearchText(apiEvent.competition);
+      final text = entry.normalizedCombined;
+      if (compNorm.contains('ufc')) {
+        return text.contains('ufc');
+      }
+      if (compNorm.contains('tenis') || compNorm.contains('wta')) {
+        final isTennis = text.contains('tenis') ||
+            text.contains('atp') ||
+            text.contains('wta') ||
+            text.contains('open') ||
+            text.contains('wimbledon') ||
+            text.contains('roland garros');
+        if (!isTennis) return false;
+        final tokens = _significantTokens(apiEvent.title);
+        return tokens.isEmpty || tokens.any(text.contains);
+      }
+      return false;
+    }
+
+    // 4. Team-vs-team matching using canonical aliases + normalized tokens
+    final homeMatched = teamMatchesText(
+      apiEvent.homeTeam!,
+      entry.normalizedCombined,
+    );
+    final awayMatched = teamMatchesText(
+      apiEvent.awayTeam!,
+      entry.normalizedCombined,
+    );
+    return homeMatched && awayMatched;
+  }
+
+  /// Normalizes free text: lowercases, removes accents/diacritics, and collapses
+  /// punctuation to single spaces.
+  static String normalizeSearchText(String raw) {
+    if (raw.isEmpty) return '';
+    const accents = {
+      'á': 'a', 'à': 'a', 'ä': 'a', 'â': 'a', 'ã': 'a',
+      'é': 'e', 'è': 'e', 'ë': 'e', 'ê': 'e',
+      'í': 'i', 'ì': 'i', 'ï': 'i', 'î': 'i',
+      'ó': 'o', 'ò': 'o', 'ö': 'o', 'ô': 'o', 'õ': 'o',
+      'ú': 'u', 'ù': 'u', 'ü': 'u', 'û': 'u',
+      'ñ': 'n', 'ç': 'c', 'ß': 'ss',
+    };
+    final lower = raw.toLowerCase();
+    final sb = StringBuffer();
+    for (var i = 0; i < lower.length; i++) {
+      final ch = lower[i];
+      sb.write(accents[ch] ?? ch);
+    }
+    return sb
+        .toString()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static const Map<String, List<String>> _canonicalTeamAliases = {
+    // LaLiga & Dual-Sport Spanish clubs
+    'real madrid': [
+      'real madrid',
+      'real madrid baloncesto',
+      'r madrid',
+      'rmadrid',
+    ],
+    'barcelona': [
+      'barcelona',
+      'fc barcelona',
+      'fc barcelona basquet',
+      'barca',
+      'barca basket',
+      'fcb',
+    ],
+    'atletico madrid': [
+      'atletico madrid',
+      'atletico de madrid',
+      'at madrid',
+      'atl madrid',
+      'atleti',
+    ],
+    'athletic bilbao': [
+      'athletic club',
+      'athletic bilbao',
+      'athletic de bilbao',
+      'ath bilbao',
+      'athletic',
+    ],
+    'real sociedad': ['real sociedad', 'r sociedad'],
+    'real betis': ['real betis', 'betis'],
+    'sevilla': ['sevilla'],
+    'valencia': ['valencia', 'valencia basket', 'valencia bc'],
+    'villarreal': ['villarreal'],
+    'celta': ['celta', 'celta vigo', 'celta de vigo'],
+    'alaves': ['alaves', 'deportivo alaves'],
+    'rayo vallecano': ['rayo vallecano', 'rayo'],
+    'espanyol': ['espanyol', 'espanol', 'rcd espanyol'],
+    'mallorca': ['mallorca', 'rcd mallorca'],
+    'osasuna': ['osasuna', 'ca osasuna'],
+    'getafe': ['getafe'],
+    'girona': ['girona'],
+    'las palmas': ['las palmas', 'ud las palmas'],
+    'leganes': ['leganes'],
+    'valladolid': ['valladolid', 'real valladolid'],
+    'elche': ['elche', 'elche cf'],
+    'levante': ['levante', 'levante ud'],
+    'deportivo': ['deportivo', 'deportivo la coruna', 'depor'],
+    'malaga': ['malaga', 'malaga cf'],
+    'racing santander': ['racing santander', 'racing de santander', 'racing'],
+    'cadiz': ['cadiz', 'cadiz cf'],
+    'granada': ['granada', 'granada cf'],
+    'almeria': ['almeria', 'ud almeria'],
+    'real oviedo': ['real oviedo', 'oviedo'],
+    'sporting gijon': ['sporting gijon', 'sporting de gijon'],
+    'tenerife': [
+      'tenerife',
+      'cd tenerife',
+      'la laguna tenerife',
+      'la laguna tfe',
+      'lenovo tenerife',
+      'll tenerife',
+      'cb canarias',
+    ],
+    'eibar': ['eibar', 'sd eibar'],
+    'cordoba': ['cordoba', 'cordoba cf'],
+    'albacete': ['albacete', 'albacete balompie'],
+    // Europe
+    'manchester city': ['manchester city', 'man city', 'm city'],
+    'manchester united': [
+      'manchester united',
+      'man united',
+      'man utd',
+      'm united',
+    ],
+    'liverpool': ['liverpool'],
+    'arsenal': ['arsenal'],
+    'chelsea': ['chelsea'],
+    'tottenham': ['tottenham', 'tottenham hotspur', 'spurs'],
+    'aston villa': ['aston villa'],
+    'newcastle': ['newcastle', 'newcastle united'],
+    'nottingham forest': ['nottingham forest', 'nottm forest', 'n forest'],
+    'brighton': ['brighton', 'brighton hove albion', 'brighton and hove albion'],
+    'bournemouth': ['bournemouth', 'afc bournemouth'],
+    'brentford': ['brentford'],
+    'crystal palace': ['crystal palace'],
+    'everton': ['everton'],
+    'fulham': ['fulham'],
+    'leeds united': ['leeds', 'leeds united'],
+    'sunderland': ['sunderland'],
+    'psg': ['psg', 'paris saint germain', 'paris sg', 'paris st germain'],
+    'marseille': ['marseille', 'olympique marseille', 'marsella'],
+    'lyon': ['lyon', 'olympique lyonnais'],
+    'monaco': ['monaco', 'as monaco', 'as monaco basket'],
+    'lille': ['lille', 'losc lille'],
+    'lens': ['lens', 'rc lens'],
+    'bayern munich': ['bayern munich', 'bayern munchen', 'fc bayern', 'bayern'],
+    'borussia dortmund': ['borussia dortmund', 'b dortmund', 'dortmund', 'bvb'],
+    'bayer leverkusen': ['bayer leverkusen', 'leverkusen'],
+    'rb leipzig': ['rb leipzig', 'leipzig'],
+    'eintracht frankfurt': ['eintracht frankfurt', 'frankfurt', 'eintracht'],
+    'stuttgart': ['stuttgart', 'vfb stuttgart'],
+    'freiburg': ['freiburg', 'sc freiburg', 'friburgo'],
+    'inter': ['inter milan', 'internazionale', 'inter de milan', 'inter'],
+    'milan': ['ac milan', 'milan'],
+    'juventus': ['juventus', 'juve'],
+    'napoli': ['napoli', 'napoles'],
+    'roma': ['as roma', 'roma'],
+    'atalanta': ['atalanta'],
+    'lazio': ['lazio', 'ss lazio'],
+    'fiorentina': ['fiorentina'],
+    'bologna': ['bologna', 'bolonia'],
+    'como': ['como', 'como 1907'],
+    'benfica': ['benfica', 'sl benfica'],
+    'porto': ['porto', 'fc porto', 'oporto'],
+    'sporting cp': ['sporting cp', 'sporting lisboa', 'sporting portugal'],
+    'ajax': ['ajax', 'ajax amsterdam'],
+    'psv': ['psv', 'psv eindhoven'],
+    'feyenoord': ['feyenoord', 'feyenoord rotterdam'],
+    'galatasaray': ['galatasaray'],
+    'fenerbahce': [
+      'fenerbahce',
+      'fenerbahce beko',
+      'fenerbahce beko istanbul',
+      'fenerbahce tarfin istanbul',
+    ],
+    'besiktas': [
+      'besiktas',
+      'besiktas fuzul istanbul',
+      'besiktas basket',
+    ],
+    'olympiacos': [
+      'olympiacos',
+      'olympiakos',
+      'olympiacos piraeus',
+      'olympiacos bc',
+    ],
+    'panathinaikos': [
+      'panathinaikos',
+      'panathinaikos aktor',
+      'panathinaikos aktor athens',
+      'panathinaikos bc',
+    ],
+    // EuroLeague, EuroCup & Liga Endesa ACB Basketball clubs
+    'virtus bologna': [
+      'virtus',
+      'virtus bologna',
+      'virtus bolonia',
+      'virtus segafredo',
+      'virtus segafredo bologna',
+    ],
+    'baskonia': [
+      'baskonia',
+      'kosner baskonia',
+      'kosner baskonia vitoria gasteiz',
+      'cazoo baskonia',
+      'saski baskonia',
+      'baskonia vitoria',
+    ],
+    'olimpia milano': [
+      'olimpia milano',
+      'olimpia milan',
+      'armani milan',
+      'armani milano',
+      'armani olimpia milan',
+      'ea7 milan',
+      'ea7 emporio armani milan',
+      'ea7 emporio armani milano',
+    ],
+    'anadolu efes': [
+      'anadolu efes',
+      'anadolu efes istanbul',
+      'efes',
+      'efes istanbul',
+    ],
+    'crvena zvezda': [
+      'crvena zvezda',
+      'crvena zvezda meridianbet',
+      'crvena zvezda meridianbet belgrade',
+      'estrella roja',
+      'red star',
+      'red star belgrade',
+    ],
+    'partizan': [
+      'partizan',
+      'partizan belgrade',
+      'partizan belgrado',
+      'partizan mozzart bet',
+      'partizan mozzart bet belgrade',
+    ],
+    'maccabi tel aviv': [
+      'maccabi',
+      'maccabi tel aviv',
+      'maccabi playtika',
+      'maccabi playtika tel aviv',
+      'maccabi rapyd tel aviv',
+    ],
+    'hapoel tel aviv': [
+      'hapoel tel aviv',
+      'hapoel ibi tel aviv',
+      'hapoel tlv',
+    ],
+    'zalgiris': ['zalgiris', 'zalgiris kaunas'],
+    'asvel': [
+      'asvel',
+      'ldlc asvel',
+      'ldlc asvel villeurbanne',
+      'asvel villeurbanne',
+    ],
+    'paris basketball': ['paris basketball', 'paris basket', 'paris'],
+    'dubai basketball': ['dubai', 'dubai basketball', 'dubai bc'],
+    'unicaja': ['unicaja', 'unicaja malaga', 'baloncesto malaga'],
+    'joventut': [
+      'joventut',
+      'asisa joventut',
+      'joventut badalona',
+      'club joventut badalona',
+      'penya',
+    ],
+    'gran canaria': [
+      'gran canaria',
+      'dreamland gran canaria',
+      'cb gran canaria',
+    ],
+    'manresa': ['manresa', 'baxi manresa', 'basquet manresa', 'kids us manresa'],
+    'zaragoza': [
+      'zaragoza',
+      'casademont zaragoza',
+      'casademont zgz',
+      'basket zaragoza',
+    ],
+    'coruna': ['coruna', 'leyma coruna', 'basquet coruna'],
+    'san pablo burgos': [
+      'san pablo burgos',
+      'recoletas salud',
+      'recoletas salud san pablo burgos',
+      'cb san pablo burgos',
+    ],
+    'bilbao': ['bilbao', 'surne bilbao', 'bilbao basket', 'surne bilbao basket'],
+    'breogan': ['breogan', 'rio breogan', 'cb breogan'],
+    'murcia': ['murcia', 'ucam murcia', 'cb murcia'],
+    'andorra': ['andorra', 'morabanc andorra', 'morabanc and', 'bc andorra'],
+    'obradoiro': ['obradoiro', 'monbus obradoiro', 'monbus obra'],
+    'lleida': ['lleida', 'ilerna lleida', 'hiopos lleida', 'forca lleida'],
+    'girona basket': ['fiatc girona', 'basquet girona'],
+    'hapoel jerusalem': [
+      'hapoel jerusalem',
+      'hapoel midtown jerusalem',
+      'hapoel jlm',
+    ],
+    'turk telekom': ['turk telekom', 'turk telekom ankara'],
+    'reyer venice': ['reyer venice', 'umana reyer venice', 'reyer venezia'],
+    'buducnost': ['buducnost', 'buducnost voli', 'buducnost voli podgorica'],
+    'cedevita olimpija': [
+      'cedevita',
+      'cedevita olimpija',
+      'cedevita olimpija ljubljana',
+    ],
+    'ulm': ['ulm', 'ratiopharm ulm'],
+    // NBA
+    'lakers': ['los angeles lakers', 'la lakers', 'lakers'],
+    'clippers': ['los angeles clippers', 'la clippers', 'clippers'],
+    'warriors': ['golden state warriors', 'gs warriors', 'warriors'],
+    'celtics': ['boston celtics', 'celtics'],
+    'knicks': ['new york knicks', 'ny knicks', 'knicks'],
+    'nets': ['brooklyn nets', 'nets'],
+    'hornets': ['charlotte hornets', 'hornets'],
+    'heat': ['miami heat', 'heat'],
+    'bulls': ['chicago bulls', 'bulls'],
+    'bucks': ['milwaukee bucks', 'bucks'],
+    'nuggets': ['denver nuggets', 'nuggets'],
+    'mavericks': ['dallas mavericks', 'mavericks', 'mavs'],
+    'thunder': ['oklahoma city thunder', 'okc thunder', 'thunder'],
+    'suns': ['phoenix suns', 'suns'],
+    '76ers': ['philadelphia 76ers', '76ers', 'sixers'],
+    'timberwolves': ['minnesota timberwolves', 'timberwolves'],
+    'pelicans': ['new orleans pelicans', 'pelicans'],
+    'raptors': ['toronto raptors', 'raptors'],
+    'wizards': ['washington wizards', 'wizards'],
+    'pistons': ['detroit pistons', 'pistons'],
+    'cavaliers': ['cleveland cavaliers', 'cavaliers', 'cavs'],
+    'pacers': ['indiana pacers', 'pacers'],
+    'rockets': ['houston rockets', 'rockets'],
+    'spurs': ['san antonio spurs', 'spurs'],
+    'grizzlies': ['memphis grizzlies', 'grizzlies'],
+    'magic': ['orlando magic', 'magic'],
+    'hawks': ['atlanta hawks', 'hawks'],
+    'kings': ['sacramento kings', 'kings'],
+    'trail blazers': ['portland trail blazers', 'trail blazers', 'blazers'],
+    'jazz': ['utah jazz', 'jazz'],
+    // NFL
+    'cardinals': ['arizona cardinals', 'cardinals'],
+    'falcons': ['atlanta falcons', 'falcons'],
+    'ravens': ['baltimore ravens', 'ravens'],
+    'bills': ['buffalo bills', 'bills'],
+    'panthers': ['carolina panthers', 'panthers'],
+    'bears': ['chicago bears', 'bears'],
+    'bengals': ['cincinnati bengals', 'bengals'],
+    'browns': ['cleveland browns', 'browns'],
+    'cowboys': ['dallas cowboys', 'cowboys'],
+    'broncos': ['denver broncos', 'broncos'],
+    'lions': ['detroit lions', 'lions'],
+    'packers': ['green bay packers', 'packers'],
+    'texans': ['houston texans', 'texans'],
+    'colts': ['indianapolis colts', 'colts'],
+    'jaguars': ['jacksonville jaguars', 'jaguars'],
+    'chiefs': ['kansas city chiefs', 'kc chiefs', 'chiefs'],
+    'raiders': ['las vegas raiders', 'raiders'],
+    'chargers': ['los angeles chargers', 'la chargers', 'chargers'],
+    'rams': ['los angeles rams', 'la rams', 'rams'],
+    'dolphins': ['miami dolphins', 'dolphins'],
+    'vikings': ['minnesota vikings', 'vikings'],
+    'patriots': ['new england patriots', 'patriots', 'pats'],
+    'saints': ['new orleans saints', 'saints'],
+    'giants': ['new york giants', 'ny giants', 'giants'],
+    'jets': ['new york jets', 'ny jets', 'jets'],
+    'eagles': ['philadelphia eagles', 'eagles'],
+    'steelers': ['pittsburgh steelers', 'steelers'],
+    '49ers': ['san francisco 49ers', 'sf 49ers', '49ers', 'niners'],
+    'seahawks': ['seattle seahawks', 'seahawks'],
+    'buccaneers': ['tampa bay buccaneers', 'buccaneers', 'bucs'],
+    'titans': ['tennessee titans', 'titans'],
+    'commanders': ['washington commanders', 'commanders'],
+  };
+
+  static const Set<String> _genericTeamWords = {
+    'fc', 'cf', 'cd', 'ud', 'sd', 'rcd', 'rc', 'ca', 'ac', 'as', 'sc', 'afc',
+    'ssc', 'us', 'sv', 'vfb', 'vfl', 'tsg', 'fsv', 'rb', 'bk', 'bc',
+    'club', 'deportivo', 'real', 'atletico', 'sporting', 'united', 'city',
+    'de', 'del', 'la', 'el', 'los', 'las', 'san', 'saint', 'st',
+    'basket', 'baloncesto', 'football', 'futbol',
+  };
+
+  /// Canonicalizes a team name by stripping accents, club prefixes/suffixes,
+  /// and resolving well-known aliases (e.g. `R. Madrid` -> `real madrid`,
+  /// `Barça` -> `barcelona`).
+  static String canonicalTeamName(String raw) {
+    final norm = normalizeSearchText(raw);
+    if (norm.isEmpty) return '';
+
+    for (final entry in _canonicalTeamAliases.entries) {
+      for (final alias in entry.value) {
+        if (norm == alias) return entry.key;
+      }
+    }
+
+    final stripped = _stripClubAffixes(norm);
+    for (final entry in _canonicalTeamAliases.entries) {
+      for (final alias in entry.value) {
+        if (stripped == alias) return entry.key;
+      }
+    }
+    return stripped.isNotEmpty ? stripped : norm;
+  }
+
+  static String _stripClubAffixes(String norm) {
+    final tokens = norm.split(' ').where((t) => t.isNotEmpty).toList();
+    if (tokens.length <= 1) return norm;
+    final filtered = tokens
+        .where(
+          (t) => !const {
+            'fc', 'cf', 'cd', 'ud', 'sd', 'rcd', 'rc', 'ca', 'ac', 'as', 'sc',
+            'afc', 'ssc', 'bk', 'bc', 'club', 'baloncesto', 'basket',
+          }.contains(t),
+        )
+        .toList();
+    return filtered.isEmpty ? norm : filtered.join(' ');
+  }
+
+  /// Checks whether [teamName] appears in [normalizedHaystack] using exact
+  /// word-boundary matching over canonical aliases or distinctive team tokens.
+  static bool teamMatchesText(String teamName, String normalizedHaystack) {
+    if (teamName.isEmpty || normalizedHaystack.isEmpty) return false;
+    final padded = ' $normalizedHaystack ';
+    final canonical = canonicalTeamName(teamName);
+    if (canonical.isEmpty) return false;
+
+    final candidates = <String>{
+      canonical,
+      normalizeSearchText(teamName),
+      ...?_canonicalTeamAliases[canonical],
+    };
+
+    for (final cand in candidates) {
+      if (cand.length < 3) continue;
+      if (padded.contains(' $cand ')) return true;
+    }
+
+    // Fallback: match distinctive tokens (>= 4 chars, not generic club words)
+    final sigTokens = _significantTokens(canonical);
+    if (sigTokens.isEmpty) return false;
+    return sigTokens.every((tok) => padded.contains(' $tok '));
+  }
+
+  static List<String> _significantTokens(String raw) {
+    return normalizeSearchText(raw)
+        .split(' ')
+        .where((t) => t.length >= 4 && !_genericTeamWords.contains(t))
+        .toList();
+  }
+
+  /// Removes `DIRECTO`, `Jornada X:`, season tags (`T26/27`), and trailing
+  /// `· Previa ...` suffixes from EPG titles.
+  static String stripDirectoNoise(String rawTitle) {
+    var s = rawTitle.trim();
+    s = s.replaceFirst(_directoPrefixRegex, '');
+    s = s.replaceAll(RegExp(r'\bT\d{2}/\d{2}\b', caseSensitive: false), '');
+    // Cut trailing metadata after middle dot (e.g. "· Previa Euroliga de baloncesto")
+    final dotIdx = s.indexOf('·');
+    if (dotIdx > 0) {
+      s = s.substring(0, dotIdx);
+    }
+    // Strip leading round/stage prefix before colon (e.g. "Jornada 19: Virtus - Real Madrid")
+    final colonMatch = RegExp(
+      r'^(?:jornada\s+\d+|j\.?\s*\d+|ronda\s+\d+|octavos|cuartos|semifinal(?:es)?|final|fase\s+de\s+grupos|liga\s+regular|previa)\s*:\s*',
+      caseSensitive: false,
+    ).firstMatch(s);
+    if (colonMatch != null) {
+      s = s.substring(colonMatch.end);
+    }
+    return s.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+  }
+
+  static ParsedEpgEvent? parseEpgSportsProgram(EpgProgram program) {
+    final fullText = normalizeSearchText(
+      '${program.title} ${program.description ?? ''}',
+    );
+    final sport = _detectSportKind(fullText);
+    // Filter out minor/unrecognized competitions: only surface EPG events that
+    // match a recognized major tournament or league.
+    final competition = _detectMajorCompetitionName(fullText, sport);
+    if (competition == null) return null;
+
+    var cleaned = stripDirectoNoise(program.title);
+    // If there is still a "Competition: Matchup" prefix (e.g. "Copa del Rey: Sevilla - Betis",
+    // "Premier Padel Finals: Coello/Tapia - Galán/Chingotto"), split off the prefix when
+    // the right-hand side contains a matchup.
+    final colonIdx = cleaned.indexOf(':');
+    if (colonIdx > 0 && colonIdx < cleaned.length - 3) {
+      final rhs = cleaned.substring(colonIdx + 1).trim();
+      if (_matchupSeparatorRegex.hasMatch(rhs)) {
+        cleaned = rhs;
+      }
+    }
+
+    if (cleaned.isEmpty) return null;
+
+    String? homeTeam;
+    String? awayTeam;
+    final sepMatch = _matchupSeparatorRegex.firstMatch(cleaned);
+    if (sepMatch != null) {
+      final left = _normalizePairDisplay(cleaned.substring(0, sepMatch.start));
+      final right = _normalizePairDisplay(cleaned.substring(sepMatch.end));
+      if (left.length >= 2 && right.length >= 2) {
+        homeTeam = left;
+        awayTeam = right;
+      }
+    }
+
+    final displayTitle = (homeTeam != null && awayTeam != null)
+        ? '$homeTeam - $awayTeam'
+        : cleaned;
+    final dedupeKey = (homeTeam != null && awayTeam != null)
+        ? '${canonicalTeamName(homeTeam)}|${canonicalTeamName(awayTeam)}'
+        : normalizeSearchText(displayTitle);
+
+    return ParsedEpgEvent(
+      sport: sport,
+      competition: competition,
+      displayTitle: displayTitle,
+      homeTeam: homeTeam,
+      awayTeam: awayTeam,
+      dedupeKey: dedupeKey,
+    );
+  }
+
+  static String _normalizePairDisplay(String raw) {
+    return raw
+        .trim()
+        .replaceAll(RegExp(r'\s*/\s*'), ' / ')
+        .replaceAll(RegExp(r'\s{2,}'), ' ');
+  }
+
+  static SportKind _detectSportKind(String norm) {
+    if (norm.contains('euroliga') ||
+        norm.contains('euroleague') ||
+        norm.contains('baloncesto') ||
+        norm.contains('basket') ||
+        norm.contains('acb') ||
+        norm.contains('liga endesa') ||
+        norm.contains('nba') ||
+        norm.contains('eurobasket') ||
+        norm.contains('fiba')) {
+      return SportKind.basketball;
+    }
+    if (norm.contains('formula 1') ||
+        norm.contains('f1') ||
+        norm.contains('motogp') ||
+        norm.contains('gran premio') ||
+        norm.contains('grand prix')) {
+      return SportKind.motorsport;
+    }
+    if (norm.contains('tenis') ||
+        norm.contains('atp') ||
+        norm.contains('wta') ||
+        norm.contains('wimbledon') ||
+        norm.contains('roland garros') ||
+        norm.contains('us open') ||
+        norm.contains('australian open') ||
+        norm.contains('open de australia') ||
+        norm.contains('copa davis') ||
+        norm.contains('ufc') ||
+        norm.contains('boxeo') ||
+        norm.contains('tour de francia') ||
+        norm.contains('vuelta a espana') ||
+        norm.contains('giro de italia') ||
+        norm.contains('nfl')) {
+      return SportKind.other;
+    }
+    if (norm.contains('futbol') ||
+        norm.contains('laliga') ||
+        norm.contains('champions') ||
+        norm.contains('europa league') ||
+        norm.contains('conference') ||
+        norm.contains('copa del rey') ||
+        norm.contains('premier league') ||
+        norm.contains('serie a') ||
+        norm.contains('bundesliga') ||
+        norm.contains('supercopa') ||
+        norm.contains('eurocopa') ||
+        norm.contains('nations league') ||
+        norm.contains('mundial')) {
+      return SportKind.football;
+    }
+    return SportKind.other;
+  }
+
+  /// Returns a recognized major competition/tournament name, or `null` when
+  /// the EPG entry belongs to an obscure/unidentified competition that should
+  /// be filtered out of the Sports hub.
+  static String? _detectMajorCompetitionName(String norm, SportKind sport) {
+    // Padel (always high priority)
+    if (norm.contains('premier padel')) return 'Premier Padel';
+    if (norm.contains('hexagon cup')) return 'Hexagon Cup';
+    if (norm.contains('fip platinum') ||
+        norm.contains('fip gold') ||
+        norm.contains('fip finals')) {
+      return 'FIP Tour';
+    }
+    if (_isPadelText(norm)) return 'Pádel';
+
+    // Basketball
+    if (norm.contains('euroliga') || norm.contains('euroleague')) {
+      return 'Euroliga';
+    }
+    if (norm.contains('liga endesa') || norm.contains('acb')) {
+      return 'Liga Endesa ACB';
+    }
+    if (norm.contains('nba')) return 'NBA';
+    if (norm.contains('eurobasket')) return 'Eurobasket';
+
+    // Football (top-flight & major tournaments only)
+    if (norm.contains('champions')) return 'Champions League';
+    if (norm.contains('europa league')) return 'Europa League';
+    if (norm.contains('conference league') || norm.contains('conference')) {
+      return 'Conference League';
+    }
+    if (norm.contains('supercopa')) return 'Supercopa de España';
+    if (norm.contains('copa del rey')) return 'Copa del Rey';
+    if (norm.contains('laliga') || norm.contains('la liga')) return 'LaLiga';
+    if (norm.contains('premier league')) return 'Premier League';
+    if (norm.contains('serie a')) return 'Serie A';
+    if (norm.contains('bundesliga')) return 'Bundesliga';
+    if (norm.contains('eurocopa') || norm.contains('uefa euro')) {
+      return 'Eurocopa';
+    }
+    if (norm.contains('nations league') || norm.contains('liga de naciones')) {
+      return 'Nations League';
+    }
+    if (norm.contains('mundial')) return 'Mundial';
+
+    // Motorsport (top classes)
+    if (norm.contains('formula 1') || norm.contains('f1')) return 'Fórmula 1';
+    if (norm.contains('motogp')) return 'MotoGP';
+
+    // Major marquee individual/combat/cycling events
+    if (norm.contains('wta')) return 'WTA';
+    if (norm.contains('atp') ||
+        norm.contains('wimbledon') ||
+        norm.contains('roland garros') ||
+        norm.contains('us open') ||
+        norm.contains('australian open') ||
+        norm.contains('open de australia') ||
+        norm.contains('copa davis') ||
+        norm.contains('masters 1000')) {
+      return 'Tenis';
+    }
+    if (norm.contains('ufc')) return 'UFC';
+    if (norm.contains('boxeo')) return 'Boxeo';
+    if (norm.contains('tour de francia') ||
+        norm.contains('vuelta a espana') ||
+        norm.contains('giro de italia')) {
+      return 'Ciclismo';
+    }
+    if (norm.contains('nfl') || norm.contains('super bowl')) return 'NFL';
+
+    // Unknown or low-relevance league -> drop cleanly!
+    return null;
+  }
+}
+
+class ParsedEpgEvent {
+  final SportKind sport;
+  final String competition;
+  final String displayTitle;
+  final String? homeTeam;
+  final String? awayTeam;
+  final String dedupeKey;
+
+  const ParsedEpgEvent({
+    required this.sport,
+    required this.competition,
+    required this.displayTitle,
+    required this.homeTeam,
+    required this.awayTeam,
+    required this.dedupeKey,
+  });
+}

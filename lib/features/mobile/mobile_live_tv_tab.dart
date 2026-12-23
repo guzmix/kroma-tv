@@ -181,9 +181,28 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final live = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          playingChannel: s.playingChannel,
+          playingChannelVariants: s.playingChannelVariants,
+          groups: s.groups,
+          selectedGroupKey: s.selectedGroupKey,
+          visibleChannels: s.visibleChannels,
+          playlists: s.playlists,
+          activePlaylistId: s.activePlaylistId,
+          nowPlayingEpg: s.nowPlayingEpg,
+          isBuffering: s.isBuffering,
+          isPlaying: s.isPlaying,
+          isMuted: s.isMuted,
+          errorMessage: s.errorMessage,
+          resolutionBadge: s.streamMetrics.resolutionBadge,
+        ),
+      ),
+    );
+    final state = ref.read(kromaControllerProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
-    final playing = state.playingChannel;
+    final playing = live.playingChannel;
 
     // Auto-reload EPG if user zaps to a different channel while EPG mode is open
     if (playing != null &&
@@ -191,7 +210,9 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
         _epgLoadedChannelId != playing.id &&
         !_loadingEpg) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && state.playingChannel?.id == playing.id) {
+        if (mounted &&
+            ref.read(kromaControllerProvider).playingChannel?.id ==
+                playing.id) {
           _loadChannelEpg(playing, force: true);
         }
       });

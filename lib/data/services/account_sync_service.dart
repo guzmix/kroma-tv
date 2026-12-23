@@ -468,6 +468,10 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
   final SupabaseAccountClient _client;
   final AppDatabase? _dbOverride;
   final Future<void> Function(bool autoSelectFirstGroup)? reloadLibrary;
+  final Future<void> Function({
+    required bool autoSelectFirstGroup,
+    required bool silent,
+  })? reloadLibraryWithOptions;
   Timer? _pushDebounce;
   bool _syncInFlight = false;
 
@@ -475,6 +479,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     SupabaseAccountClient? client,
     AppDatabase? db,
     this.reloadLibrary,
+    this.reloadLibraryWithOptions,
   })  : _client = client ?? SupabaseAccountClient(),
         _dbOverride = db;
 
@@ -485,15 +490,25 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
   Future<void> _reloadLibraryAfterRemoteApply({
     required bool autoSelectFirstGroup,
+    bool silent = false,
   }) async {
+    final withOptions = reloadLibraryWithOptions;
+    if (withOptions != null) {
+      await withOptions(
+        autoSelectFirstGroup: autoSelectFirstGroup,
+        silent: silent,
+      );
+      return;
+    }
     final override = reloadLibrary;
     if (override != null) {
       await override(autoSelectFirstGroup);
       return;
     }
-    await ref
-        .read(kromaControllerProvider.notifier)
-        .reloadLibrary(autoSelectFirstGroup: autoSelectFirstGroup);
+    await ref.read(kromaControllerProvider.notifier).reloadLibrary(
+          autoSelectFirstGroup: autoSelectFirstGroup,
+          silent: silent,
+        );
   }
 
   @override
@@ -531,23 +546,39 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     );
 
     if (config.isConfigured && session != null) {
-      unawaited(_silentStartupSync());
+      // In real app startup, yield briefly so local DB boot & immediate IPTV
+      // category browsing get uncontested SQLite access before cloud sync runs.
+      if (reloadLibraryWithOptions == null && reloadLibrary == null) {
+        unawaited(
+          Future<void>.delayed(
+            const Duration(milliseconds: 900),
+            _silentStartupSync,
+          ),
+        );
+      } else {
+        unawaited(_silentStartupSync());
+      }
     }
   }
 
   Future<void> _silentStartupSync() async {
     try {
+      final hadLocalPlaylistsBefore = (await _db.getPlaylists()).isNotEmpty;
       final result = await syncNow(allowSeedEmptyCloud: false);
       if (result.importedPlaylists > 0 || result.appliedRemote) {
+        final requiresFullReset =
+            !hadLocalPlaylistsBefore || result.replacedLocalFromCloud;
         await _reloadLibraryAfterRemoteApply(
-          autoSelectFirstGroup:
-              result.importedPlaylists > 0 || result.replacedLocalFromCloud,
+          autoSelectFirstGroup: requiresFullReset,
+          silent: !requiresFullReset,
         );
       }
     } catch (_) {
       // Silent on startup (e.g. offline); user can manually sync in Account dialog.
     }
   }
+
+  Future<void> runSilentStartupSyncForTesting() => _silentStartupSync();
 
   Future<void> saveServerConfig({
     required String url,
@@ -829,20 +860,36 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
         },
       );
 
-      // 2. Apply cloud preferences/progress locally
-      state = state.copyWith(syncProgress: 'Aplicando favoritos e historial...');
-      onProgress?.call('Aplicando favoritos e historial...');
-      await db.applyCloudSyncPayload(
-        targetPayload,
-        replaceLocal: replaceLocal,
-      );
+      // 2. Apply cloud preferences/progress locally ONLY when there is an
+      //    actual diff (or full replacement), avoiding unnecessary SQLite write
+      //    transactions and UI reloads on startup when already in sync.
+      final needsLocalApply = replaceLocal ||
+          importedCount > 0 ||
+          _hasLocalChangesToApply(localBefore, targetPayload);
+      var localChanged = false;
+      if (needsLocalApply) {
+        state = state.copyWith(
+          syncProgress: 'Aplicando favoritos e historial...',
+        );
+        onProgress?.call('Aplicando favoritos e historial...');
+        localChanged = await db.applyCloudSyncPayload(
+          targetPayload,
+          replaceLocal: replaceLocal,
+        );
+      }
 
-      // 3. Push the merged state back unless this is the initial login pull.
+      // 3. Push the merged state back unless this is the initial login pull or
+      //    remote already matches targetPayload identically.
       final effectiveEpoch = remote.syncEpoch.isNotEmpty
           ? remote.syncEpoch
           : (localEpoch.isNotEmpty ? localEpoch : _generateSyncEpoch());
 
-      if (shouldPushToCloud) {
+      final needsCloudPush = shouldPushToCloud &&
+          (epochChanged ||
+              remote.syncEpoch.isEmpty ||
+              !_payloadsEquivalent(targetPayload, remote));
+
+      if (needsCloudPush) {
         state = state.copyWith(syncProgress: 'Guardando copia en la nube...');
         onProgress?.call('Guardando copia en la nube...');
         await _client.upsertState(
@@ -869,7 +916,7 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
         importedPlaylists: importedCount,
         totalCloudPlaylists: targetPayload.playlists.length,
         syncedAt: now,
-        appliedRemote: true,
+        appliedRemote: replaceLocal || importedCount > 0 || localChanged,
         replacedLocalFromCloud: replaceLocal,
       );
     } on AccountSessionExpiredException catch (e) {
@@ -886,6 +933,71 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
     } finally {
       _syncInFlight = false;
     }
+  }
+
+  static bool _hasLocalChangesToApply(
+    CloudSyncPayload local,
+    CloudSyncPayload target,
+  ) {
+    final localHidden = local.hiddenGroups.toSet();
+    if (target.hiddenGroups.any((g) => g.trim().isNotEmpty && !localHidden.contains(g))) {
+      return true;
+    }
+
+    final localFavCh = local.favoriteChannels.map((c) => c.naturalKey).toSet();
+    if (target.favoriteChannels.any((c) => !localFavCh.contains(c.naturalKey))) {
+      return true;
+    }
+
+    final localRecentTs = <String, int>{
+      for (final c in local.recentChannels)
+        c.naturalKey: c.lastWatchedMs ?? 0,
+    };
+    for (final c in target.recentChannels) {
+      final ts = c.lastWatchedMs ?? 0;
+      if (ts > (localRecentTs[c.naturalKey] ?? 0)) return true;
+    }
+
+    final localFavVod = local.favoriteVods.map((v) => v.naturalKey).toSet();
+    if (target.favoriteVods.any((v) => !localFavVod.contains(v.naturalKey))) {
+      return true;
+    }
+
+    final localProg = <String, CloudVodProgress>{
+      for (final p in local.vodProgress) p.naturalKey: p,
+    };
+    for (final p in target.vodProgress) {
+      if (p.lastWatchedMs <= 0) continue;
+      final cur = localProg[p.naturalKey];
+      if (cur == null ||
+          p.lastWatchedMs > cur.lastWatchedMs ||
+          (p.lastWatchedMs == cur.lastWatchedMs && p.isWatched && !cur.isWatched)) {
+        return true;
+      }
+    }
+
+    final localAudioTs = <String, int>{
+      for (final p in local.seriesAudioPrefs)
+        p.seriesKey.trim().toLowerCase(): p.updatedAtMs,
+    };
+    for (final p in target.seriesAudioPrefs) {
+      final k = p.seriesKey.trim().toLowerCase();
+      if (k.isEmpty) continue;
+      if (!localAudioTs.containsKey(k) || p.updatedAtMs > localAudioTs[k]!) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static bool _payloadsEquivalent(CloudSyncPayload a, CloudSyncPayload b) {
+    return !_hasLocalChangesToApply(a, b) &&
+        !_hasLocalChangesToApply(b, a) &&
+        a.playlists.map((p) => p.naturalKey).toSet().length ==
+            b.playlists.map((p) => p.naturalKey).toSet().length &&
+        a.playlists
+            .map((p) => p.naturalKey)
+            .every(b.playlists.map((p) => p.naturalKey).toSet().contains);
   }
 
   /// Debounced background upload triggered after local changes (favorites,
@@ -978,7 +1090,10 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
 
     if (appliedRemote) {
       try {
-        await _reloadLibraryAfterRemoteApply(autoSelectFirstGroup: false);
+        await _reloadLibraryAfterRemoteApply(
+          autoSelectFirstGroup: false,
+          silent: true,
+        );
       } catch (_) {
         // UI refresh is best-effort during background sync.
       }

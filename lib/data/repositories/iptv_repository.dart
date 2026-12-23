@@ -72,6 +72,12 @@ class IptvRepository {
   ) =>
       _db.getEpgWindowMap(fromUtc, toUtc);
 
+  Future<Map<String, List<EpgProgram>>> getSportsEpgWindowMap(
+    DateTime fromUtc,
+    DateTime toUtc,
+  ) =>
+      _db.getSportsEpgWindowMap(fromUtc, toUtc);
+
   Future<List<EpgProgram>> getVerticalEpgForChannel(Channel channel) =>
       _db.getVerticalEpgForChannel(channel);
 

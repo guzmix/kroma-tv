@@ -36,16 +36,30 @@ class MobileHomeTab extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final state = ref.watch(kromaControllerProvider);
-    final accountSnap = ref.watch(accountSyncProvider);
-    final topMovies = state.movieHomeData.topMovies.take(25).toList();
-    final topSeries = state.seriesHomeData.topSeries.take(25).toList();
-    final recentChannels = state.recentChannels.take(15).toList();
+    final homeState = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          isLoadingData: s.isLoadingData,
+          isLoadingMovies: s.isLoadingMovies,
+          isLoadingSeries: s.isLoadingSeries,
+          movieHomeData: s.movieHomeData,
+          seriesHomeData: s.seriesHomeData,
+          recentChannels: s.recentChannels,
+          playingChannelId: s.playingChannel?.id,
+        ),
+      ),
+    );
+    final isSignedIn = ref.watch(
+      accountSyncProvider.select((s) => s.isSignedIn),
+    );
+    final topMovies = homeState.movieHomeData.topMovies.take(25).toList();
+    final topSeries = homeState.seriesHomeData.topSeries.take(25).toList();
+    final recentChannels = homeState.recentChannels.take(15).toList();
 
     // Merge continue watching from movies & series, sorted by most recent
     final continueWatching = <VodItem>[
-      ...state.movieHomeData.continueWatching,
-      ...state.seriesHomeData.continueWatching,
+      ...homeState.movieHomeData.continueWatching,
+      ...homeState.seriesHomeData.continueWatching,
     ]..sort((a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0));
 
     return SafeArea(
@@ -53,13 +67,13 @@ class MobileHomeTab extends ConsumerWidget {
       child: Column(
         children: [
           _HomeTopBar(
-            isSignedIn: accountSnap.isSignedIn,
+            isSignedIn: isSignedIn,
             onOpenSearch: onOpenSearch,
             onOpenAccount: onOpenAccount,
             onOpenSettings: onOpenSettings,
           ),
           Expanded(
-            child: state.isLoadingData
+            child: homeState.isLoadingData
                 ? const Center(
                     child: CircularProgressIndicator(
                       strokeWidth: 2.2,
@@ -99,6 +113,16 @@ class MobileHomeTab extends ConsumerWidget {
                               ),
                             ),
                           )
+                        else if (homeState.isLoadingMovies)
+                          const SizedBox(
+                            height: 120,
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: MobileColors.accent,
+                              ),
+                            ),
+                          )
                         else
                           const _InlineEmptyHint(
                             text: 'Añade una lista con catálogo VOD para ver las 25 películas del día.',
@@ -129,6 +153,16 @@ class MobileHomeTab extends ConsumerWidget {
                               ),
                             ),
                           )
+                        else if (homeState.isLoadingSeries)
+                          const SizedBox(
+                            height: 120,
+                            child: Center(
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: MobileColors.accent,
+                              ),
+                            ),
+                          )
                         else
                           const _InlineEmptyHint(
                             text: 'Añade una lista con series para ver las 25 series del día.',
@@ -155,7 +189,7 @@ class MobileHomeTab extends ConsumerWidget {
                               itemBuilder: (_, index) {
                                 final ch = recentChannels[index];
                                 final isPlaying =
-                                    state.playingChannel?.id == ch.id;
+                                    homeState.playingChannelId == ch.id;
                                 return _RecentChannelCard(
                                   channel: ch,
                                   isPlaying: isPlaying,

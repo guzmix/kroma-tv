@@ -26,12 +26,14 @@ class MobileSearchSheet extends ConsumerStatefulWidget {
   final ValueChanged<Channel> onSelectChannel;
   final ValueChanged<VodItem> onSelectMovie;
   final ValueChanged<SeriesSummary> onSelectSeries;
+  final String? initialQuery;
 
   const MobileSearchSheet({
     super.key,
     required this.onSelectChannel,
     required this.onSelectMovie,
     required this.onSelectSeries,
+    this.initialQuery,
   });
 
   static Future<void> show(
@@ -39,6 +41,7 @@ class MobileSearchSheet extends ConsumerStatefulWidget {
     required ValueChanged<Channel> onSelectChannel,
     required ValueChanged<VodItem> onSelectMovie,
     required ValueChanged<SeriesSummary> onSelectSeries,
+    String? initialQuery,
   }) {
     return Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -47,6 +50,7 @@ class MobileSearchSheet extends ConsumerStatefulWidget {
           onSelectChannel: onSelectChannel,
           onSelectMovie: onSelectMovie,
           onSelectSeries: onSelectSeries,
+          initialQuery: initialQuery,
         ),
       ),
     );
@@ -61,6 +65,19 @@ class _MobileSearchSheetState extends ConsumerState<MobileSearchSheet> {
   Timer? _debounce;
   bool _searching = false;
   UnifiedSearchResults _results = const UnifiedSearchResults();
+
+  @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialQuery?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _queryCtrl.text = initial;
+      _queryCtrl.selection = TextSelection.collapsed(offset: initial.length);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _onQueryChanged(initial);
+      });
+    }
+  }
 
   @override
   void dispose() {

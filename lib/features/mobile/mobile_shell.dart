@@ -9,6 +9,8 @@ import '../../data/models/vod_item.dart';
 import '../../player/iptv_player_controller.dart';
 import '../account/account_dialog.dart';
 import '../onboarding/playlist_setup_dialog.dart';
+import '../sports/sports_provider.dart';
+import '../sports/sports_tab_view.dart';
 import 'mobile_fullscreen_player.dart';
 import 'mobile_home_tab.dart';
 import 'mobile_live_tv_tab.dart';
@@ -16,7 +18,7 @@ import 'mobile_sheets.dart';
 import 'mobile_theme.dart';
 import 'mobile_vod_tabs.dart';
 
-enum MobileNavTab { home, movies, liveTv, series, favorites }
+enum MobileNavTab { home, sports, liveTv, movies, series, favorites }
 
 /// Portrait-first mobile shell for KromaTV on Android smartphones.
 /// Keeps all browsing vertical and switches to landscape only when playing
@@ -44,11 +46,24 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       unawaited(ctrl.stopLivePlayback(showFeedback: false));
     }
 
+    ctrl.setMobileVodTabActive(
+      movies: tab == MobileNavTab.movies,
+      series: tab == MobileNavTab.series,
+    );
+    if (tab == MobileNavTab.sports) {
+      unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+    } else if (tab == MobileNavTab.movies) {
+      unawaited(ctrl.ensureMoviesLoaded(includeExplorerList: true));
+    } else if (tab == MobileNavTab.series) {
+      unawaited(ctrl.ensureSeriesLoaded(includeExplorerList: true));
+    }
+
     setState(() => _activeTab = tab);
   }
 
   Future<void> _openLiveChannel(Channel channel) async {
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    ctrl.setMobileVodTabActive(movies: false, series: false);
     setState(() => _activeTab = MobileNavTab.liveTv);
     _liveTvController.showPlayingChannel();
     await ctrl.playChannel(channel, keepGuideOpen: true);
@@ -109,9 +124,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
     await MobileFullscreenPlayerScreen.open(context, stopVodOnExit: true);
   }
 
-  void _openSearch() {
+  void _openSearch({String? initialQuery}) {
     MobileSearchSheet.show(
       context,
+      initialQuery: initialQuery,
       onSelectChannel: _openLiveChannel,
       onSelectMovie: _openMovieDetail,
       onSelectSeries: _openSeriesDetail,
@@ -128,10 +144,14 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final shellState = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (isLoadingData: s.isLoadingData, hasPlaylists: s.hasPlaylists),
+      ),
+    );
 
     // Show clean onboarding screen if user has no playlists configured yet
-    if (!state.isLoadingData && !state.hasPlaylists) {
+    if (!shellState.isLoadingData && !shellState.hasPlaylists) {
       return Scaffold(
         backgroundColor: MobileColors.canvas,
         body: SafeArea(
@@ -192,9 +212,11 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                   onSeeAllSeries: () => _selectTab(MobileNavTab.series),
                   onSeeAllTv: () => _selectTab(MobileNavTab.liveTv),
                 ),
-                MobileMoviesTab(
-                  onOpenSearch: _openSearch,
-                  onSelectMovie: _openMovieDetail,
+                SportsTabView(
+                  isMobile: true,
+                  autoLoad: false,
+                  onPlayChannel: _openLiveChannel,
+                  onSearchChannel: (q) => _openSearch(initialQuery: q),
                 ),
                 MobileLiveTvTab(
                   controller: _liveTvController,
@@ -203,6 +225,10 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                     context,
                     stopVodOnExit: false,
                   ),
+                ),
+                MobileMoviesTab(
+                  onOpenSearch: _openSearch,
+                  onSelectMovie: _openMovieDetail,
                 ),
                 MobileSeriesTab(
                   onOpenSearch: _openSearch,
@@ -217,39 +243,8 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
               ],
             ),
 
-            // Status toast overlay
-            if (state.statusToast != null)
-              Positioned(
-                left: 20,
-                right: 20,
-                bottom: 14,
-                child: IgnorePointer(
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: MobileColors.surfaceRaised.withValues(
-                          alpha: 0.96,
-                        ),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: MobileColors.hairlineStrong),
-                      ),
-                      child: Text(
-                        state.statusToast!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 12.5,
-                          color: MobileColors.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            // Status toast overlay (isolated so toasts never rebuild the tab stack)
+            const _MobileStatusToastOverlay(),
           ],
         ),
         bottomNavigationBar: _MobileBottomNavBar(
@@ -293,11 +288,11 @@ class _MobileBottomNavBar extends StatelessWidget {
                 onTap: () => onSelect(MobileNavTab.home),
               ),
               _NavItem(
-                icon: Icons.movie_outlined,
-                activeIcon: Icons.movie_rounded,
-                label: 'Películas',
-                selected: activeTab == MobileNavTab.movies,
-                onTap: () => onSelect(MobileNavTab.movies),
+                icon: Icons.sports_soccer_outlined,
+                activeIcon: Icons.sports_soccer_rounded,
+                label: 'Deportes',
+                selected: activeTab == MobileNavTab.sports,
+                onTap: () => onSelect(MobileNavTab.sports),
               ),
               _NavItem(
                 icon: Icons.live_tv_outlined,
@@ -306,6 +301,13 @@ class _MobileBottomNavBar extends StatelessWidget {
                 selected: activeTab == MobileNavTab.liveTv,
                 emphasize: true,
                 onTap: () => onSelect(MobileNavTab.liveTv),
+              ),
+              _NavItem(
+                icon: Icons.movie_outlined,
+                activeIcon: Icons.movie_rounded,
+                label: 'Películas',
+                selected: activeTab == MobileNavTab.movies,
+                onTap: () => onSelect(MobileNavTab.movies),
               ),
               _NavItem(
                 icon: Icons.video_library_outlined,
@@ -375,6 +377,49 @@ class _NavItem extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileStatusToastOverlay extends ConsumerWidget {
+  const _MobileStatusToastOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final toast = ref.watch(
+      kromaControllerProvider.select((s) => s.statusToast),
+    );
+    if (toast == null) return const SizedBox.shrink();
+    return Positioned(
+      left: 20,
+      right: 20,
+      bottom: 14,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 9,
+            ),
+            decoration: BoxDecoration(
+              color: MobileColors.surfaceRaised.withValues(
+                alpha: 0.96,
+              ),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: MobileColors.hairlineStrong),
+            ),
+            child: Text(
+              toast,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12.5,
+                color: MobileColors.ink,
+              ),
+            ),
+          ),
         ),
       ),
     );
