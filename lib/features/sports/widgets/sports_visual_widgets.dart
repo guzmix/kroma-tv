@@ -40,7 +40,6 @@ Color resolveCompetitionAccentColor(String competition, SportKind sport) {
   return switch (sport) {
     SportKind.football => AppColors.signalAmber,
     SportKind.basketball => AppColors.signalAmber,
-    SportKind.padel => AppColors.playingGreen,
     SportKind.motorsport => AppColors.onAirRed,
     SportKind.other => AppColors.signalAmber,
   };
@@ -70,7 +69,6 @@ IconData sportKindIcon(SportKind kind) {
   return switch (kind) {
     SportKind.football => Icons.sports_soccer_rounded,
     SportKind.basketball => Icons.sports_basketball_rounded,
-    SportKind.padel => Icons.sports_tennis_rounded,
     SportKind.motorsport => Icons.sports_motorsports_rounded,
     SportKind.other => Icons.emoji_events_outlined,
   };
@@ -275,16 +273,11 @@ class CompetitionLogoBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final url = logoUrl?.trim();
     final tint = accentColor ?? AppColors.signalAmber;
-    final Widget iconFallback = sport == SportKind.padel
-        ? CustomPaint(
-            size: Size.square(withWell ? size * 0.62 : size * 0.84),
-            painter: _PadelEmblemPainter(accent: tint),
-          )
-        : Icon(
-            sportKindIcon(sport),
-            size: withWell ? size * 0.54 : size * 0.78,
-            color: tint,
-          );
+    final Widget iconFallback = Icon(
+      sportKindIcon(sport),
+      size: withWell ? size * 0.54 : size * 0.78,
+      color: tint,
+    );
 
     final image = (url != null && url.isNotEmpty)
         ? CachedNetworkImage(
@@ -502,8 +495,7 @@ class EventDisciplineBackdropPainter extends CustomPainter {
       return;
     }
 
-    if (sport == SportKind.padel ||
-        competitionNormalized.contains('tenis') ||
+    if (competitionNormalized.contains('tenis') ||
         competitionNormalized.contains('atp') ||
         competitionNormalized.contains('wta') ||
         competitionNormalized.contains('padel')) {
@@ -543,52 +535,6 @@ class EventDisciplineBackdropPainter extends CustomPainter {
   bool shouldRepaint(covariant EventDisciplineBackdropPainter oldDelegate) =>
       oldDelegate.sport != sport ||
       oldDelegate.competitionNormalized != competitionNormalized ||
-      oldDelegate.accent != accent;
-}
-
-/// Custom vector Premier Padel glass-court & racket-diamond emblem used when
-/// no external PNG badge is available for Padel tournaments.
-class _PadelEmblemPainter extends CustomPainter {
-  final Color accent;
-  const _PadelEmblemPainter({required this.accent});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final stroke = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.6
-      ..color = accent;
-    final net = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = AppColors.ink.withValues(alpha: 0.78);
-
-    // Outer glass court rectangle
-    final court = RRect.fromRectAndRadius(
-      Rect.fromLTWH(w * 0.12, h * 0.12, w * 0.76, h * 0.76),
-      Radius.circular(w * 0.16),
-    );
-    canvas.drawRRect(court, stroke);
-    // Center net line
-    canvas.drawLine(Offset(w * 0.12, h * 0.50), Offset(w * 0.88, h * 0.50), net);
-    // Service center line
-    canvas.drawLine(
-      Offset(w * 0.50, h * 0.24),
-      Offset(w * 0.50, h * 0.76),
-      stroke..strokeWidth = 1.1,
-    );
-    // Ball accent dot
-    canvas.drawCircle(
-      Offset(w * 0.68, h * 0.34),
-      w * 0.08,
-      Paint()..color = AppColors.signalAmber,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _PadelEmblemPainter oldDelegate) =>
       oldDelegate.accent != accent;
 }
 

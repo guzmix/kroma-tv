@@ -569,6 +569,18 @@ class KromaController extends Notifier<KromaAppState> {
   GuideFocusZone _lastLiveFocusZone = GuideFocusZone.channels;
   DateTime? _lastKeyboardNavAt;
   int _selectGroupToken = 0;
+  final Map<String, List<Channel>> _groupChannelsCache = {};
+
+  String _groupCacheKey(int? playlistId, String groupKey) =>
+      '${playlistId ?? "all"}|$groupKey';
+
+  void _invalidateGroupChannelsCache([String? singleGroupKey]) {
+    if (singleGroupKey == null) {
+      _groupChannelsCache.clear();
+      return;
+    }
+    _groupChannelsCache.removeWhere((k, _) => k.endsWith('|$singleGroupKey'));
+  }
 
   // Per-stream track default enforcement (Castilian Spanish audio + subtitles OFF)
   int _streamLoadEpoch = 0;
@@ -1062,8 +1074,10 @@ class KromaController extends Notifier<KromaAppState> {
     bool silent = false,
   }) async {
     final reloadToken = ++_reloadToken;
+    final groupTokenAtStart = _selectGroupToken;
     _deferredEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
+    _invalidateGroupChannelsCache();
 
     if (!silent) {
       state = state.copyWith(isLoadingData: true);
@@ -1113,7 +1127,21 @@ class KromaController extends Notifier<KromaAppState> {
 
     var selectedGroup = requestedGroup;
     final groupKeys = groups.map((g) => g.key).toSet();
-    if (!groupKeys.contains(selectedGroup)) {
+    // If the user switched to another IPTV category while a silent background
+    // reload was in flight, respect their newly chosen category instead of
+    // snapping them back to the old one.
+    if (silent &&
+        !autoSelectFirstGroup &&
+        _selectGroupToken != groupTokenAtStart &&
+        groupKeys.contains(state.selectedGroupKey) &&
+        state.selectedGroupKey != selectedGroup) {
+      selectedGroup = state.selectedGroupKey;
+      rawChannels = await _repo.getChannelsForGroup(
+        selectedGroup,
+        playlistId: resolvedPlId,
+      );
+      if (_isDisposed || reloadToken != _reloadToken) return;
+    } else if (!groupKeys.contains(selectedGroup)) {
       selectedGroup = AppConstants.groupAll;
       rawChannels = await _repo.getChannelsForGroup(
         selectedGroup,
@@ -1123,6 +1151,9 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     final channels = _applySort(rawChannels, state.sortMode);
+    _groupChannelsCache[_groupCacheKey(resolvedPlId, selectedGroup)] = channels;
+    _groupChannelsCache[_groupCacheKey(resolvedPlId, AppConstants.groupRecents)] =
+        recentChannels;
 
     Channel? highlighted = state.highlightedChannel;
     if (highlighted == null && channels.isNotEmpty) {
@@ -1177,7 +1208,11 @@ class KromaController extends Notifier<KromaAppState> {
                 includeSeriesExplorer &&
                 state.visibleSeries.isEmpty));
 
-    _epgWindowLoaded = false;
+    final preserveEpgWindow =
+        silent && !playlistChanged && playlists.isNotEmpty && _epgWindowLoaded;
+    if (!preserveEpgWindow) {
+      _epgWindowLoaded = false;
+    }
     _vodCountsLoaded = false;
     _moviesHomeLoaded = false;
     _moviesExplorerLoaded = false;
@@ -1239,10 +1274,13 @@ class KromaController extends Notifier<KromaAppState> {
     if (playlists.isEmpty) return;
 
     // Defer the heavy 30h EPG window and VOD catalog queries until after the
-    // first interactive frame renders.
-    _deferredEpgTimer = Timer(debugDeferredLoadDelay, () {
-      unawaited(_loadEpgWindowDeferred(reloadToken));
-    });
+    // first interactive frame renders. Skip redundant EPG window reloads on
+    // silent sync refreshes when the playlist hasn't changed.
+    if (!preserveEpgWindow) {
+      _deferredEpgTimer = Timer(debugDeferredLoadDelay, () {
+        unawaited(_loadEpgWindowDeferred(reloadToken));
+      });
+    }
 
     _deferredVodTimer = Timer(debugDeferredLoadDelay, () {
       unawaited(
@@ -3307,16 +3345,40 @@ class KromaController extends Notifier<KromaAppState> {
     bool triggeredByKeyboard = false,
   }) async {
     final token = ++_selectGroupToken;
+    final cacheKey = _groupCacheKey(state.activePlaylistId, groupKey);
+    final cached = _groupChannelsCache[cacheKey];
 
-    // Immediately reflect the newly selected category so rapid ↑/↓ navigation
-    // in the sidebar never lags or double-reads the old selectedGroupKey.
-    if (triggeredByKeyboard) {
+    // Fast 0ms path: if this category is already cached in memory, switch
+    // immediately without waiting on SQLite or any background sync task.
+    if (cached != null) {
+      final first = cached.isNotEmpty ? cached.first : null;
+      final liveProg = first != null
+          ? AppDatabase.lookupLiveProgram(first, state.nowPlayingEpg)
+          : null;
       state = state.copyWith(
         selectedGroupKey: groupKey,
-        focusZone: GuideFocusZone.categories,
+        visibleChannels: cached,
+        highlightedChannel: first,
+        clearHighlightedChannel: first == null,
+        selectedProgram: liveProg,
+        clearSelectedProgram: liveProg == null,
+        focusZone: triggeredByKeyboard
+            ? GuideFocusZone.categories
+            : GuideFocusZone.channels,
         keyboardScrollNonce: state.keyboardScrollNonce + 1,
       );
+      return;
     }
+
+    // Immediately reflect the newly selected category (both mouse & keyboard)
+    // so rapid category hopping never feels sluggish while SQLite responds.
+    state = state.copyWith(
+      selectedGroupKey: groupKey,
+      focusZone: triggeredByKeyboard
+          ? GuideFocusZone.categories
+          : state.focusZone,
+      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+    );
 
     final raw = await _repo.getChannelsForGroup(
       groupKey,
@@ -3325,6 +3387,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (token != _selectGroupToken) return;
 
     final channels = _applySort(raw, state.sortMode);
+    _groupChannelsCache[cacheKey] = channels;
     final first = channels.isNotEmpty ? channels.first : null;
     final liveProg = first != null
         ? AppDatabase.lookupLiveProgram(first, state.nowPlayingEpg)
@@ -3588,6 +3651,7 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   void setSortMode(ChannelSortMode mode) {
+    _invalidateGroupChannelsCache();
     final sorted = _applySort(state.visibleChannels, mode);
     state = state.copyWith(sortMode: mode, visibleChannels: sorted);
   }
@@ -3730,6 +3794,7 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     await _repo.markWatched(channel);
+    _invalidateGroupChannelsCache(AppConstants.groupRecents);
     _scheduleCloudSync();
     if (_streamLoadEpoch != epoch) return;
 
@@ -3798,6 +3863,7 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> toggleFavorite(Channel channel) async {
     await _repo.toggleFavorite(channel);
+    _invalidateGroupChannelsCache();
     _scheduleCloudSync();
     final nextFav = !channel.isFavorite;
     final updated = state.visibleChannels.map((c) {

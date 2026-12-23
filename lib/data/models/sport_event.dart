@@ -5,7 +5,6 @@ import 'epg_program.dart';
 enum SportKind {
   football,
   basketball,
-  padel,
   motorsport,
   other,
 }
@@ -16,7 +15,6 @@ enum SportsFilter {
   live,
   football,
   basketball,
-  padel,
   motorsport,
   other,
 }
@@ -153,7 +151,6 @@ class SportEvent {
       SportsFilter.live => isLive,
       SportsFilter.football => sport == SportKind.football,
       SportsFilter.basketball => sport == SportKind.basketball,
-      SportsFilter.padel => sport == SportKind.padel,
       SportsFilter.motorsport => sport == SportKind.motorsport,
       SportsFilter.other => sport == SportKind.other,
     };

@@ -290,7 +290,7 @@ void main() {
     );
 
     test(
-      'filters out Sports magazines & studio talk shows, extracts EPG DIRECTO events (EuroLeague/ACB/Tennis), and degrades silently when API is offline',
+      'strictly API-first: never fabricates standalone event cards from EPG programs when APIs are offline or empty',
       () async {
         final nowUtc = DateTime.utc(2026, 12, 23, 18, 0);
         final failingHttp = MockClient((_) async => throw Exception('offline'));
@@ -308,12 +308,6 @@ void main() {
             number: 10,
           ),
           _makeChannel(
-            id: 11,
-            name: 'M+ Deportes HD',
-            tvgId: 'mdeportes.es',
-            number: 11,
-          ),
-          _makeChannel(
             id: 12,
             name: 'Eurosport 1 FHD',
             tvgId: 'eurosport1.es',
@@ -323,7 +317,6 @@ void main() {
 
         final sportsEpgMap = <String, List<EpgProgram>>{
           'mdeportes.es': [
-            // Valid real EPG DIRECTO EuroLeague event (exact format from user EPG)
             EpgProgram(
               epgChannelId: 'mdeportes.es',
               normalizedChannelKey: 'mdeportes',
@@ -337,7 +330,6 @@ void main() {
                   .add(const Duration(hours: 2))
                   .millisecondsSinceEpoch,
             ),
-            // Sports magazines MUST be discarded
             EpgProgram(
               epgChannelId: 'mdeportes.es',
               normalizedChannelKey: 'mdeportes',
@@ -350,25 +342,12 @@ void main() {
                   .add(const Duration(hours: 2))
                   .millisecondsSinceEpoch,
             ),
-            // Generic studio/highlights show MUST be discarded
-            EpgProgram(
-              epgChannelId: 'mdeportes.es',
-              normalizedChannelKey: 'mdeportes',
-              title: 'DIRECTO Resumen de la jornada de Euroliga',
-              category: 'Sports',
-              startUtcMs: nowUtc
-                  .add(const Duration(hours: 3))
-                  .millisecondsSinceEpoch,
-              endUtcMs: nowUtc
-                  .add(const Duration(hours: 4))
-                  .millisecondsSinceEpoch,
-            ),
           ],
           'eurosport1.es': [
             EpgProgram(
               epgChannelId: 'eurosport1.es',
               normalizedChannelKey: 'eurosport1',
-              title: 'DIRECTO ATP Masters 1000: Alcaraz - Sinner',
+              title: 'DIRECTO Snooker: UK Championship',
               category: 'Sports',
               startUtcMs: nowUtc
                   .add(const Duration(hours: 2))
@@ -385,131 +364,10 @@ void main() {
           sportsEpgWindowMap: sportsEpgMap,
         );
 
-        // Silent offline degradation: apiAvailable is false, local EPG still works
+        // APIs offline -> apiAvailable is false and ZERO EPG-only standalone
+        // events are fabricated from raw EPG broadcasts.
         expect(snap.apiAvailable, isFalse);
-        expect(snap.events, hasLength(2));
-
-        // 1) Live EuroLeague match extracted cleanly & grouped once for 2 versions of M+ Deportes
-        final euroleague = snap.events.first;
-        expect(euroleague.isLive, isTrue);
-        expect(euroleague.sport, SportKind.basketball);
-        expect(euroleague.competition, 'Euroliga');
-        expect(euroleague.competitionLogoUrl, isNotNull);
-        expect(euroleague.homeTeam, 'Virtus');
-        expect(euroleague.awayTeam, 'Real Madrid');
-        // Both Virtus Bologna and Real Madrid get OFFICIAL basketball crests
-        // (EuroLeague CDN), never football crests!
-        expect(euroleague.homeLogoUrl, contains('cortextech.io'));
-        expect(euroleague.awayLogoUrl, contains('incrowdsports.com'));
-        expect(euroleague.awayLogoUrl, isNot(contains('teamlogos/soccer')));
-        expect(euroleague.homeAbbr, 'VIR');
-        expect(euroleague.awayAbbr, 'RMB');
-        expect(euroleague.matchedChannels, hasLength(1));
-        expect(euroleague.matchedChannels.first.versionCount, 2);
-        expect(
-          euroleague.matchedChannels.first.variants.first.name,
-          'M+ Deportes 4K',
-        );
-
-        // 2) Upcoming ATP Tennis match
-        final tennis = snap.events[1];
-        expect(tennis.isUpcoming, isTrue);
-        expect(tennis.sport, SportKind.other);
-        expect(tennis.competition, 'Tenis');
-        expect(tennis.homeTeam, 'Alcaraz');
-        expect(tennis.awayTeam, 'Sinner');
-        expect(tennis.matchedChannels.first.primaryChannel.name, 'Eurosport 1 FHD');
-      },
-    );
-
-    test(
-      'filters out unrecognized/minor EPG leagues & noise sports while capturing Premier Padel pair matchups even without DIRECTO prefix',
-      () async {
-        final nowUtc = DateTime.utc(2026, 12, 23, 16, 0);
-        final failingHttp = MockClient((_) async => throw Exception('offline'));
-        final service = SportsEventsService(
-          httpClient: failingHttp,
-          clock: () => nowUtc,
-        );
-
-        final channels = [
-          _makeChannel(id: 70, name: 'M+ Deportes FHD', tvgId: 'mdep.es'),
-          _makeChannel(id: 71, name: 'Eurosport 2 HD', tvgId: 'euro2.es'),
-        ];
-
-        final epgMap = {
-          'mdep.es': [
-            // Premier Padel match WITHOUT literal "DIRECTO" prefix -> MUST be kept!
-            EpgProgram(
-              epgChannelId: 'mdep.es',
-              normalizedChannelKey: 'mdeportes',
-              title: 'Premier Padel Barcelona Finals: Coello/Tapia - Galán/Chingotto',
-              category: 'Sports',
-              startUtcMs: nowUtc
-                  .add(const Duration(hours: 2))
-                  .millisecondsSinceEpoch,
-              endUtcMs: nowUtc
-                  .add(const Duration(hours: 4))
-                  .millisecondsSinceEpoch,
-            ),
-            // Unrecognized competition -> MUST be filtered out!
-            EpgProgram(
-              epgChannelId: 'mdep.es',
-              normalizedChannelKey: 'mdeportes',
-              title: 'DIRECTO Torneo amistoso: Equipo A - Equipo B',
-              category: 'Sports',
-              startUtcMs: nowUtc
-                  .add(const Duration(hours: 1))
-                  .millisecondsSinceEpoch,
-              endUtcMs: nowUtc
-                  .add(const Duration(hours: 3))
-                  .millisecondsSinceEpoch,
-            ),
-          ],
-          'euro2.es': [
-            // Minor noise sport (Snooker / Darts) -> MUST be filtered out!
-            EpgProgram(
-              epgChannelId: 'euro2.es',
-              normalizedChannelKey: 'eurosport2',
-              title: 'DIRECTO Snooker: UK Championship',
-              category: 'Sports',
-              startUtcMs: nowUtc
-                  .add(const Duration(hours: 1))
-                  .millisecondsSinceEpoch,
-              endUtcMs: nowUtc
-                  .add(const Duration(hours: 3))
-                  .millisecondsSinceEpoch,
-            ),
-            // Unknown league generic match -> MUST be filtered out!
-            EpgProgram(
-              epgChannelId: 'euro2.es',
-              normalizedChannelKey: 'eurosport2',
-              title: 'DIRECTO Club Local - Visitante FC',
-              category: 'Sports',
-              startUtcMs: nowUtc
-                  .add(const Duration(hours: 2))
-                  .millisecondsSinceEpoch,
-              endUtcMs: nowUtc
-                  .add(const Duration(hours: 4))
-                  .millisecondsSinceEpoch,
-            ),
-          ],
-        };
-
-        final snap = await service.loadEvents(
-          channels: channels,
-          sportsEpgWindowMap: epgMap,
-        );
-
-        expect(snap.events, hasLength(1));
-        final padel = snap.events.first;
-        expect(padel.sport, SportKind.padel);
-        expect(padel.competition, 'Premier Padel');
-        expect(padel.homeTeam, 'Coello / Tapia');
-        expect(padel.awayTeam, 'Galán / Chingotto');
-        expect(padel.homeAbbr, 'C/T');
-        expect(padel.awayAbbr, 'G/C');
-        expect(padel.matchesFilter(SportsFilter.padel), isTrue);
+        expect(snap.events, isEmpty);
       },
     );
 
@@ -618,10 +476,11 @@ void main() {
     );
 
     test(
-      'parses official EuroLeague v2 live games and enforces sport-filtered TheSportsDB fallback for unknown basketball clubs',
+      'parses official EuroLeague v2 + MotoGP PulseLive APIs, cross-references local EPG channels, and ignores unrelated EPG shows',
       () async {
         final nowUtc = DateTime.utc(2026, 12, 23, 19, 30);
         final elStart = DateTime.utc(2026, 12, 23, 19, 0);
+        final motoStart = DateTime.utc(2026, 12, 26, 13, 0);
 
         final mockHttp = MockClient((req) async {
           if (req.url.host.contains('euroleague.net')) {
@@ -641,7 +500,8 @@ void main() {
                         'abbreviatedName': 'FC Barcelona',
                         'tvCode': 'BAR',
                         'images': {
-                          'crest': 'https://media-cdn.incrowdsports.com/barca-basket.png',
+                          'crest':
+                              'https://media-cdn.incrowdsports.com/barca-basket.png',
                         },
                       },
                     },
@@ -652,7 +512,8 @@ void main() {
                         'abbreviatedName': 'Baskonia',
                         'tvCode': 'KBA',
                         'images': {
-                          'crest': 'https://media-cdn.cortextech.io/baskonia.png',
+                          'crest':
+                              'https://media-cdn.cortextech.io/baskonia.png',
                         },
                       },
                     },
@@ -662,23 +523,26 @@ void main() {
               200,
             );
           }
-          if (req.url.host.contains('thesportsdb.com')) {
+          if (req.url.host.contains('motogp.pulselive.com')) {
             return http.Response(
-              jsonEncode({
-                'teams': [
-                  {
-                    'strTeam': 'UCAM Murcia FC',
-                    'strSport': 'Soccer',
-                    'strBadge': 'https://r2.thesportsdb.com/wrong-soccer.png',
-                  },
-                  {
-                    'strTeam': 'UCAM Murcia CB',
-                    'strSport': 'Basketball',
-                    'strBadge': 'https://r2.thesportsdb.com/correct-basket.png',
-                    'strColour1': '#C8102E',
-                  },
-                ],
-              }),
+              jsonEncode([
+                {
+                  'id': 'mgp-test',
+                  'kind': 'TEST',
+                  'name': 'VALENCIA TEST',
+                  'date_start': motoStart.toIso8601String(),
+                },
+                {
+                  'id': 'mgp-gp-1',
+                  'kind': 'GP',
+                  'name': 'GRAN PREMIO DE ESPAÑA',
+                  'date_start': motoStart.toIso8601String(),
+                  'date_end': motoStart
+                      .add(const Duration(hours: 2))
+                      .toIso8601String(),
+                  'circuit': {'name': 'CIRCUITO DE JEREZ'},
+                },
+              ]),
               200,
             );
           }
@@ -688,24 +552,38 @@ void main() {
         final service = SportsEventsService(
           httpClient: mockHttp,
           clock: () => nowUtc,
-          enableDynamicLogoLookup: true,
         );
 
         final channels = [
-          _makeChannel(id: 50, name: 'M+ Deportes FHD', tvgId: 'mdep.es'),
+          _makeChannel(id: 50, name: 'M+ Deportes 4K', tvgId: 'mdep.es'),
+          _makeChannel(id: 51, name: 'M+ Deportes HD', tvgId: 'mdep.es'),
+          _makeChannel(id: 52, name: 'DAZN MotoGP FHD', tvgId: 'motogp.es'),
         ];
         final epgMap = {
           'mdep.es': [
+            // Matches the live EuroLeague API match -> links directly!
             EpgProgram(
               epgChannelId: 'mdep.es',
               normalizedChannelKey: 'mdeportes',
-              title: 'DIRECTO Liga Endesa ACB: UCAM Murcia - Unicaja',
+              title: 'DIRECTO Euroliga: Barça - Baskonia',
+              category: 'Sports',
+              startUtcMs: elStart
+                  .subtract(const Duration(minutes: 10))
+                  .millisecondsSinceEpoch,
+              endUtcMs:
+                  elStart.add(const Duration(hours: 2)).millisecondsSinceEpoch,
+            ),
+            // Unrelated EPG show -> MUST NOT create a standalone card!
+            EpgProgram(
+              epgChannelId: 'mdep.es',
+              normalizedChannelKey: 'mdeportes',
+              title: 'DIRECTO Torneo Random Regional: A - B',
               category: 'Sports',
               startUtcMs: nowUtc
-                  .add(const Duration(hours: 2))
+                  .add(const Duration(hours: 1))
                   .millisecondsSinceEpoch,
               endUtcMs: nowUtc
-                  .add(const Duration(hours: 4))
+                  .add(const Duration(hours: 3))
                   .millisecondsSinceEpoch,
             ),
           ],
@@ -716,18 +594,28 @@ void main() {
           sportsEpgWindowMap: epgMap,
         );
 
+        // Only the 2 API-verified events appear (EuroLeague + MotoGP GP; TEST & random EPG ignored)
+        expect(snap.events, hasLength(2));
+
         final elGame = snap.events.firstWhere((e) => e.competition == 'Euroliga');
         expect(elGame.isLive, isTrue);
+        expect(elGame.source, SportEventSource.hybrid);
         expect(elGame.homeScore, '48');
         expect(elGame.awayScore, '44');
         expect(elGame.venue, 'Palau Blaugrana');
-        expect(elGame.homeLogoUrl, 'https://media-cdn.incrowdsports.com/barca-basket.png');
+        expect(elGame.homeLogoUrl,
+            'https://media-cdn.incrowdsports.com/barca-basket.png');
         expect(elGame.awayLogoUrl, 'https://media-cdn.cortextech.io/baskonia.png');
+        expect(elGame.matchedChannels, hasLength(1));
+        expect(elGame.matchedChannels.first.isDirectEpgMatch, isTrue);
+        expect(elGame.matchedChannels.first.versionCount, 2);
 
-        final acbGame = snap.events.firstWhere((e) => e.competition == 'Liga Endesa ACB');
-        // Dynamic lookup filtered out the Soccer entry and resolved Basketball badge!
-        expect(acbGame.homeLogoUrl, 'https://r2.thesportsdb.com/correct-basket.png');
-        expect(acbGame.awayLogoUrl, isNotNull);
+        final motoGp = snap.events.firstWhere((e) => e.competition == 'MotoGP');
+        expect(motoGp.sport, SportKind.motorsport);
+        expect(motoGp.venue, 'Circuito De Jerez');
+        expect(motoGp.matchedChannels, hasLength(1));
+        expect(motoGp.matchedChannels.first.primaryChannel.name,
+            'DAZN MotoGP FHD');
       },
     );
 

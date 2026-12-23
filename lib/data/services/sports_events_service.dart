@@ -50,13 +50,15 @@ class _ChannelProgramEntry {
   });
 }
 
-/// Hybrid sports schedule engine:
-/// 1. Queries public ESPN scoreboard endpoints (no API key) with short timeout
-///    and in-memory caching, silently degrading when offline.
-/// 2. Cross-references live/upcoming matches against the user's local XMLTV EPG
-///    and IPTV channels using normalized team names, aliases, and time windows.
-/// 3. Appends local EPG `DIRECTO` sports events (excluding `Sports magazines`
-///    and studio/highlight shows) for competitions not covered by the API.
+/// API-first sports schedule engine:
+/// 1. Queries authoritative public sports APIs (ESPN scoreboards + calendars,
+///    EuroLeague v2 official basketball API, and MotoGP PulseLive API) for the
+///    active 7-day rolling schedule of major competitions.
+/// 2. Cross-references every API-verified match/event against the user's local
+///    XMLTV EPG and IPTV channels using normalized team/event aliases and time
+///    windows (falling back to competition-matched sports channels when EPG
+///    hasn't listed the event yet).
+/// 3. NEVER fabricates standalone event cards from random EPG entries.
 /// 4. Deduplicates multi-variant IPTV channels (e.g. DAZN 1 4K/FHD/HD/SD) into
 ///    a single logical channel entry per event.
 class SportsEventsService {
@@ -106,6 +108,21 @@ class SportsEventsService {
       label: 'Fórmula 1',
       sport: SportKind.motorsport,
     ),
+    EspnCompetitionConfig(
+      slug: 'tennis/atp',
+      label: 'Tenis',
+      sport: SportKind.other,
+    ),
+    EspnCompetitionConfig(
+      slug: 'tennis/wta',
+      label: 'WTA',
+      sport: SportKind.other,
+    ),
+    EspnCompetitionConfig(
+      slug: 'mma/ufc',
+      label: 'UFC',
+      sport: SportKind.other,
+    ),
   ];
 
   static const Duration defaultCacheTtl = Duration(minutes: 6);
@@ -121,8 +138,8 @@ class SportsEventsService {
   final Map<String, SportTeamBranding?> _dynamicLogoCache = {};
 
   /// Total primary schedule feeds queried in a single batch (ESPN leagues +
-  /// official EuroLeague v2 basketball feed).
-  static int get totalApiFeeds => competitions.length + 1;
+  /// official EuroLeague v2 + MotoGP PulseLive).
+  static int get totalApiFeeds => competitions.length + 2;
 
   SportsEventsService({
     this.httpClient,
@@ -186,6 +203,7 @@ class SportsEventsService {
       final results = await Future.wait<({List<SportEvent> events, bool ok})>([
         ...competitions.map((cfg) => _fetchSingleCompetition(client, cfg, nowUtc)),
         _fetchEuroLeagueGames(client, nowUtc),
+        _fetchMotoGpEvents(client, nowUtc),
       ]);
 
       final all = <SportEvent>[];
@@ -248,7 +266,7 @@ class SportsEventsService {
     final rawData = payload['data'];
     if (rawData is! List) return const [];
 
-    const maxFuture = Duration(days: 5);
+    const maxFuture = Duration(days: 7);
     const maxFinishedAge = Duration(hours: 6);
     const gameDuration = Duration(hours: 2, minutes: 15);
     final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('euroliga');
@@ -370,6 +388,102 @@ class SportsEventsService {
     return out;
   }
 
+  Future<({List<SportEvent> events, bool ok})> _fetchMotoGpEvents(
+    http.Client client,
+    DateTime nowUtc,
+  ) async {
+    final uri = Uri.parse(
+      'https://api.motogp.pulselive.com/motogp/v1/events?seasonYear=${nowUtc.year}',
+    );
+    try {
+      final resp = await client.get(
+        uri,
+        headers: const {'User-Agent': 'KromaTV/1.5'},
+      ).timeout(timeout);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final decoded = jsonDecode(resp.body);
+      if (decoded is! List) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final parsed = parseMotoGpEventsJson(decoded, nowUtc: nowUtc);
+      return (events: parsed, ok: true);
+    } catch (_) {
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  /// Parses MotoGP PulseLive `events` payload keeping only official Grands Prix
+  /// (`kind == 'GP'`) within the active 7-day rolling schedule window.
+  static List<SportEvent> parseMotoGpEventsJson(
+    List<dynamic> rawEvents, {
+    required DateTime nowUtc,
+  }) {
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+    final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('motogp');
+
+    final out = <SportEvent>[];
+    for (final raw in rawEvents) {
+      if (raw is! Map<String, dynamic>) continue;
+      final kind = (raw['kind'] as String? ?? '').toUpperCase();
+      if (kind != 'GP') continue;
+
+      final startUtc =
+          DateTime.tryParse((raw['date_start'] as String?) ?? '')?.toUtc();
+      final endUtc =
+          DateTime.tryParse((raw['date_end'] as String?) ?? '')?.toUtc();
+      if (startUtc == null) continue;
+      final effectiveEnd = endUtc ?? startUtc.add(const Duration(hours: 3));
+
+      SportEventStatus status;
+      if (nowUtc.isAfter(effectiveEnd)) {
+        status = SportEventStatus.finished;
+      } else if (!nowUtc.isBefore(startUtc) && !nowUtc.isAfter(effectiveEnd)) {
+        status = SportEventStatus.live;
+      } else {
+        status = SportEventStatus.upcoming;
+      }
+
+      if (status == SportEventStatus.finished &&
+          nowUtc.difference(effectiveEnd) > maxFinishedAge) {
+        continue;
+      }
+      if (status == SportEventStatus.upcoming &&
+          startUtc.difference(nowUtc) > maxFuture) {
+        continue;
+      }
+
+      final name = ((raw['name'] as String?) ??
+              (raw['additional_name'] as String?) ??
+              'MotoGP')
+          .trim();
+      final circuitMap = raw['circuit'] as Map<String, dynamic>?;
+      final venue = _formatVenueTitle((circuitMap?['name'] as String?)?.trim());
+
+      out.add(
+        SportEvent(
+          id: 'motogp_${raw['id'] ?? out.length}',
+          sport: SportKind.motorsport,
+          source: SportEventSource.espn,
+          competition: 'MotoGP',
+          competitionLogoUrl: compLogo,
+          title: _formatVenueTitle(name) ?? name,
+          statusDetail: status == SportEventStatus.live
+              ? 'En directo'
+              : (status == SportEventStatus.finished ? 'Final' : null),
+          venue: venue,
+          startTimeUtc: startUtc,
+          endTimeUtc: effectiveEnd,
+          status: status,
+          searchQuery: 'MotoGP',
+        ),
+      );
+    }
+    return out;
+  }
+
   static String? _formatVenueTitle(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     if (raw == raw.toUpperCase() && raw.length > 3) {
@@ -394,7 +508,7 @@ class SportsEventsService {
     void maybeQueue(String? team, String? logo, SportKind sport) {
       if (team == null || team.trim().isEmpty) return;
       if (logo != null && logo.trim().isNotEmpty) return;
-      if (sport == SportKind.motorsport || sport == SportKind.padel) return;
+      if (sport == SportKind.motorsport) return;
       final canon = canonicalTeamName(team);
       if (canon.isEmpty) return;
       final cacheKey = '${sport.name}|$canon';
@@ -505,7 +619,6 @@ class SportsEventsService {
       SportKind.basketball => tsdbSport == 'basketball',
       SportKind.football => tsdbSport == 'soccer' || tsdbSport == 'football',
       SportKind.motorsport => tsdbSport == 'motorsport',
-      SportKind.padel => tsdbSport == 'padel',
       SportKind.other =>
         tsdbSport != 'soccer' && tsdbSport != 'basketball',
     };
@@ -539,14 +652,13 @@ class SportsEventsService {
         nowUtc: nowUtc,
       );
 
-      // Discover upcoming matchdays from ESPN's league calendar so multi-day
-      // schedules (tomorrow, weekend, Boxing Day, NBA Christmas, etc.) load
-      // without polling empty dates.
+      // Discover upcoming matchdays from ESPN's league calendar for the full
+      // 7-day week without polling empty dates.
       final extraDateTokens = _extractUpcomingCalendarDates(
         decoded,
         nowUtc: nowUtc,
         existingEvents: initialParsed,
-        maxExtraDays: 3,
+        maxExtraDays: 5,
       );
       if (extraDateTokens.isEmpty) {
         return (events: initialParsed, ok: true);
@@ -623,7 +735,7 @@ class SportsEventsService {
       for (final e in existingEvents) _yyyyMmDd(e.startTimeUtc),
     };
     final todayUtc = DateTime.utc(nowUtc.year, nowUtc.month, nowUtc.day);
-    final windowEndUtc = todayUtc.add(const Duration(days: 5));
+    final windowEndUtc = todayUtc.add(const Duration(days: 7));
 
     final tokens = <String>[];
     for (final rawEntry in calendar) {
@@ -750,9 +862,7 @@ class SportsEventsService {
 
     final leagueLogoUrl = _extractLeagueDarkLogo(payload, competitionLabel);
     final out = <SportEvent>[];
-    final maxFuture = sport == SportKind.motorsport
-        ? const Duration(days: 7)
-        : const Duration(days: 5);
+    const maxFuture = Duration(days: 7);
     const maxFinishedAge = Duration(hours: 6);
 
     for (final raw in rawEvents) {
@@ -807,19 +917,28 @@ class SportsEventsService {
       final rawVenue = (venueMap?['fullName'] as String?)?.trim();
       final venue = (rawVenue != null && rawVenue.isNotEmpty) ? rawVenue : null;
 
-      if (sport == SportKind.motorsport) {
+      if (sport == SportKind.motorsport || sport == SportKind.other) {
         final rawName =
             ((raw['shortName'] as String?) ?? (raw['name'] as String?) ?? '')
                 .trim();
-        final sessionType =
-            ((selectedComp?['type'] as Map<String, dynamic>?)?['text']
+        final fullName = ((raw['name'] as String?) ?? rawName).trim();
+        final sessionType = sport == SportKind.motorsport
+            ? ((selectedComp?['type'] as Map<String, dynamic>?)?['text']
                     as String?)
-                ?.trim();
+                ?.trim()
+            : null;
+        final baseName = sport == SportKind.motorsport ? rawName : fullName;
         final title = (sessionType != null &&
                 sessionType.isNotEmpty &&
-                !rawName.toLowerCase().contains(sessionType.toLowerCase()))
-            ? '$rawName · $sessionType'
-            : (rawName.isNotEmpty ? rawName : competitionLabel);
+                !baseName.toLowerCase().contains(sessionType.toLowerCase()))
+            ? '$baseName · $sessionType'
+            : (baseName.isNotEmpty ? baseName : competitionLabel);
+        final queryHint = switch (slug) {
+          'racing/f1' => 'F1',
+          'mma/ufc' => 'UFC',
+          'tennis/atp' || 'tennis/wta' => 'Tenis',
+          _ => competitionLabel,
+        };
         out.add(
           SportEvent(
             id: id,
@@ -831,9 +950,9 @@ class SportsEventsService {
             statusDetail: statusDetail,
             venue: venue,
             startTimeUtc: startUtc,
-            endTimeUtc: startUtc.add(const Duration(hours: 2)),
+            endTimeUtc: startUtc.add(const Duration(hours: 3)),
             status: status,
-            searchQuery: 'F1',
+            searchQuery: queryHint,
           ),
         );
         continue;
@@ -1005,53 +1124,23 @@ class SportsEventsService {
   // HYBRID API <-> LOCAL EPG MATCHING & CHANNEL DEDUPLICATION
   // =========================================================================
 
-  /// Merges ESPN API events with local IPTV EPG programs and channels:
-  /// - Links API matches to local EPG channels (and falls back to competition
-  ///   channel suggestions when applicable).
-  /// - Appends unmatched local EPG `DIRECTO` sports events within 48h.
-  /// - Groups multi-version IPTV channels (e.g. DAZN 1 x5) into single entries.
+  /// Cross-references authoritative API events with local IPTV EPG programs
+  /// and channels:
+  /// - Links each API-verified event to exact local EPG channel matches (or
+  ///   falls back to competition-specific sports channels when EPG hasn't listed
+  ///   the fixture yet).
+  /// - Deduplicates multi-version IPTV channels (e.g. DAZN 1 4K/FHD/HD/SD) into
+  ///   a single logical channel entry per event.
+  /// - Strictly API-first: never fabricates standalone event cards from random
+  ///   EPG programs.
   static List<SportEvent> mergeApiAndEpgEvents({
     required List<SportEvent> apiEvents,
     required List<Channel> channels,
     required Map<String, List<EpgProgram>> sportsEpgWindowMap,
     required DateTime nowUtc,
   }) {
-    final nowMs = nowUtc.millisecondsSinceEpoch;
-    final maxEpgMs = nowUtc.add(const Duration(days: 5)).millisecondsSinceEpoch;
+    final maxEpgMs = nowUtc.add(const Duration(days: 7)).millisecondsSinceEpoch;
     final minEpgMs = nowUtc.subtract(const Duration(hours: 2)).millisecondsSinceEpoch;
-
-    // Harvest sport-scoped team branding learned from live API payloads so
-    // EPG-only events inherit exact crests for the SAME sport (never mixing
-    // football crests into basketball games).
-    final learnedBranding = <String, SportTeamBranding>{};
-    for (final ev in apiEvents) {
-      if (ev.homeTeam != null && ev.homeLogoUrl != null) {
-        final key = '${ev.sport.name}|${canonicalTeamName(ev.homeTeam!)}';
-        if (key.isNotEmpty) {
-          learnedBranding.putIfAbsent(
-            key,
-            () => SportTeamBranding(
-              logoUrl: ev.homeLogoUrl!,
-              abbr: ev.homeAbbr ?? SportsBrandingCatalog.buildMonogram(ev.homeTeam!),
-              colorHex: ev.homeColorHex ?? 'E2A83E',
-            ),
-          );
-        }
-      }
-      if (ev.awayTeam != null && ev.awayLogoUrl != null) {
-        final key = '${ev.sport.name}|${canonicalTeamName(ev.awayTeam!)}';
-        if (key.isNotEmpty) {
-          learnedBranding.putIfAbsent(
-            key,
-            () => SportTeamBranding(
-              logoUrl: ev.awayLogoUrl!,
-              abbr: ev.awayAbbr ?? SportsBrandingCatalog.buildMonogram(ev.awayTeam!),
-              colorHex: ev.awayColorHex ?? 'E2A83E',
-            ),
-          );
-        }
-      }
-    }
 
     // 1. Pre-index every channel -> candidate sports EPG programs
     final entries = <_ChannelProgramEntry>[];
@@ -1085,12 +1174,9 @@ class SportsEventsService {
       }
     }
 
-    // Track EPG programs already linked to an ESPN match so we never show
-    // duplicate cards for the same game.
-    final consumedProgramKeys = <String>{};
     final result = <SportEvent>[];
 
-    // 2. Cross-reference each API event with local EPG entries
+    // 2. Cross-reference each authoritative API event against local EPG entries
     for (final apiEvent in apiEvents) {
       final matchedByGroup = <String, List<_ChannelProgramEntry>>{};
 
@@ -1102,7 +1188,6 @@ class SportsEventsService {
                 () => <_ChannelProgramEntry>[],
               )
               .add(entry);
-          consumedProgramKeys.add(_programIdentity(entry.program));
         }
       }
 
@@ -1127,112 +1212,7 @@ class SportsEventsService {
       );
     }
 
-    // 3. Extract extra EPG-only DIRECTO Sports events not covered by the API
-    final epgBuckets = <String, List<_ChannelProgramEntry>>{};
-    for (final entry in entries) {
-      final p = entry.program;
-      if (p.endUtcMs <= nowMs) continue; // skip already finished EPG entries
-      if (consumedProgramKeys.contains(_programIdentity(p))) continue;
-      if (!isEpgDirectoSportsEvent(p)) continue;
-
-      final parsed = parseEpgSportsProgram(p);
-      if (parsed == null) continue;
-
-      // Also avoid duplicating an API event whose teams match in the same window
-      if (_matchesAnyApiEvent(parsed, p, apiEvents)) continue;
-
-      // Deduplicate the same event across multiple channels/variants by
-      // canonical title + 30-minute start bucket.
-      final timeBucket = (p.startUtcMs / (30 * 60 * 1000)).round();
-      final dedupeKey = '${parsed.dedupeKey}|$timeBucket';
-      epgBuckets
-          .putIfAbsent(dedupeKey, () => <_ChannelProgramEntry>[])
-          .add(entry);
-    }
-
-    for (final bucket in epgBuckets.entries) {
-      final bucketEntries = bucket.value;
-      // Pick the most descriptive program title in the bucket
-      bucketEntries.sort(
-        (a, b) => b.program.title.length.compareTo(a.program.title.length),
-      );
-      final rep = bucketEntries.first;
-      final parsed = parseEpgSportsProgram(rep.program)!;
-
-      final byChannelGroup = <String, List<_ChannelProgramEntry>>{};
-      for (final e in bucketEntries) {
-        byChannelGroup
-            .putIfAbsent(
-              e.normalizedChannelKey,
-              () => <_ChannelProgramEntry>[],
-            )
-            .add(e);
-      }
-      final groups = _buildChannelGroupsFromEntries(
-        byChannelGroup,
-        isDirectEpgMatch: true,
-      );
-
-      final startUtc = DateTime.fromMillisecondsSinceEpoch(
-        rep.program.startUtcMs,
-        isUtc: true,
-      );
-      final endUtc = DateTime.fromMillisecondsSinceEpoch(
-        rep.program.endUtcMs,
-        isUtc: true,
-      );
-      final isLive =
-          rep.program.startUtcMs <= nowMs && rep.program.endUtcMs > nowMs;
-
-      final homeCanon =
-          parsed.homeTeam != null ? canonicalTeamName(parsed.homeTeam!) : '';
-      final awayCanon =
-          parsed.awayTeam != null ? canonicalTeamName(parsed.awayTeam!) : '';
-      final homeBrand = homeCanon.isNotEmpty
-          ? (learnedBranding['${parsed.sport.name}|$homeCanon'] ??
-              SportsBrandingCatalog.lookupTeam(homeCanon, parsed.sport))
-          : null;
-      final awayBrand = awayCanon.isNotEmpty
-          ? (learnedBranding['${parsed.sport.name}|$awayCanon'] ??
-              SportsBrandingCatalog.lookupTeam(awayCanon, parsed.sport))
-          : null;
-      final compLogo = SportsBrandingCatalog.lookupCompetitionLogo(
-        normalizeSearchText(parsed.competition),
-      );
-
-      result.add(
-        SportEvent(
-          id: 'epg_${bucket.key.hashCode}',
-          sport: parsed.sport,
-          source: SportEventSource.epg,
-          competition: parsed.competition,
-          competitionLogoUrl: compLogo,
-          title: parsed.displayTitle,
-          homeTeam: parsed.homeTeam,
-          awayTeam: parsed.awayTeam,
-          homeAbbr: homeBrand?.abbr ??
-              (parsed.homeTeam != null
-                  ? SportsBrandingCatalog.buildMonogram(parsed.homeTeam!)
-                  : null),
-          awayAbbr: awayBrand?.abbr ??
-              (parsed.awayTeam != null
-                  ? SportsBrandingCatalog.buildMonogram(parsed.awayTeam!)
-                  : null),
-          homeLogoUrl: homeBrand?.logoUrl,
-          awayLogoUrl: awayBrand?.logoUrl,
-          homeColorHex: homeBrand?.colorHex,
-          awayColorHex: awayBrand?.colorHex,
-          statusDetail: isLive ? 'En directo' : null,
-          startTimeUtc: startUtc,
-          endTimeUtc: endUtc,
-          status: isLive ? SportEventStatus.live : SportEventStatus.upcoming,
-          matchedChannels: groups,
-          searchQuery: parsed.homeTeam ?? parsed.displayTitle,
-        ),
-      );
-    }
-
-    // 4. Deterministic ordering:
+    // 3. Deterministic ordering:
     // Live first (direct EPG match first, then hybrid/API, then earliest start),
     // then upcoming chronologically, then recently finished.
     result.sort((a, b) {
@@ -1260,9 +1240,6 @@ class SportsEventsService {
         SportEventStatus.upcoming => 1,
         SportEventStatus.finished => 2,
       };
-
-  static String _programIdentity(EpgProgram p) =>
-      '${p.epgChannelId}|${p.startUtcMs}|${p.title}';
 
   static String _channelGroupKey(Channel c) {
     final key = c.normalizedName.isNotEmpty
@@ -1359,6 +1336,9 @@ class SportsEventsService {
     if (comp.contains('premier')) {
       return const ['dazn1', 'dazn2', 'daznpremier', 'premier'];
     }
+    if (comp.contains('motogp')) {
+      return const ['daznmotogp', 'motogp', 'dazn1', 'dazn2'];
+    }
     if (comp.contains('formula 1') || event.sport == SportKind.motorsport) {
       return const ['daznf1', 'formula1', 'f1'];
     }
@@ -1368,11 +1348,11 @@ class SportsEventsService {
         comp.contains('acb')) {
       return const ['nba', 'movistardeportes', 'mdeportes', 'vamos'];
     }
-    if (comp.contains('padel') ||
-        comp.contains('hexagon') ||
-        comp.contains('fip') ||
-        event.sport == SportKind.padel) {
-      return const ['movistardeportes', 'mdeportes', 'vamos', 'redbull', 'dazn', 'eurosport'];
+    if (comp.contains('tenis') || comp.contains('wta') || comp.contains('atp')) {
+      return const ['eurosport', 'movistardeportes', 'mdeportes', 'vamos'];
+    }
+    if (comp.contains('ufc')) {
+      return const ['eurosport', 'ufc', 'dazn1', 'dazn2'];
     }
     if (comp.contains('serie a') ||
         comp.contains('bundesliga') ||
@@ -1572,26 +1552,53 @@ class SportsEventsService {
       return false;
     }
 
-    // 2. Motorsport (F1) matching
+    // 2. Motorsport (F1 / MotoGP) matching
     if (apiEvent.sport == SportKind.motorsport) {
       final text = entry.normalizedCombined;
-      final isF1 = text.contains('f1') ||
-          text.contains('formula 1') ||
-          text.contains('gran premio') ||
-          text.contains('grand prix');
-      if (!isF1) return false;
+      final isMotoGp = normalizeSearchText(apiEvent.competition).contains('motogp');
+      if (isMotoGp) {
+        final matchesMoto = text.contains('motogp') ||
+            text.contains('moto gp') ||
+            entry.normalizedChannelKey.contains('motogp');
+        if (!matchesMoto) return false;
+      } else {
+        final isF1 = text.contains('f1') ||
+            text.contains('formula 1') ||
+            text.contains('gran premio') ||
+            text.contains('grand prix');
+        if (!isF1) return false;
+      }
 
       final gpTokens = _significantTokens(apiEvent.title)
-          .where((t) => t != 'grand' && t != 'prix' && t != 'formula')
+          .where((t) => t != 'grand' && t != 'prix' && t != 'formula' && t != 'motogp')
           .toList();
       if (gpTokens.isEmpty) return true;
       return gpTokens.any(text.contains) ||
-          entry.normalizedChannelKey.contains('f1');
+          entry.normalizedChannelKey.contains(isMotoGp ? 'motogp' : 'f1');
     }
 
-    // 3. Team-vs-team matching using canonical aliases + normalized tokens
-    if (!apiEvent.hasMatchup) return false;
+    // 3. Single-entity events (UFC, ATP/WTA Tennis) matching
+    if (!apiEvent.hasMatchup) {
+      final compNorm = normalizeSearchText(apiEvent.competition);
+      final text = entry.normalizedCombined;
+      if (compNorm.contains('ufc')) {
+        return text.contains('ufc');
+      }
+      if (compNorm.contains('tenis') || compNorm.contains('wta')) {
+        final isTennis = text.contains('tenis') ||
+            text.contains('atp') ||
+            text.contains('wta') ||
+            text.contains('open') ||
+            text.contains('wimbledon') ||
+            text.contains('roland garros');
+        if (!isTennis) return false;
+        final tokens = _significantTokens(apiEvent.title);
+        return tokens.isEmpty || tokens.any(text.contains);
+      }
+      return false;
+    }
 
+    // 4. Team-vs-team matching using canonical aliases + normalized tokens
     final homeMatched = teamMatchesText(
       apiEvent.homeTeam!,
       entry.normalizedCombined,
@@ -1601,33 +1608,6 @@ class SportsEventsService {
       entry.normalizedCombined,
     );
     return homeMatched && awayMatched;
-  }
-
-  static bool _matchesAnyApiEvent(
-    ParsedEpgEvent parsed,
-    EpgProgram program,
-    List<SportEvent> apiEvents,
-  ) {
-    final normCombined = normalizeSearchText(
-      '${program.title} ${program.description ?? ''}',
-    );
-    for (final api in apiEvents) {
-      final winStartMs = api.startTimeUtc
-          .subtract(const Duration(minutes: 90))
-          .millisecondsSinceEpoch;
-      final winEndMs = api.startTimeUtc
-          .add(const Duration(minutes: 180))
-          .millisecondsSinceEpoch;
-      if (program.endUtcMs <= winStartMs || program.startUtcMs >= winEndMs) {
-        continue;
-      }
-      if (api.hasMatchup &&
-          teamMatchesText(api.homeTeam!, normCombined) &&
-          teamMatchesText(api.awayTeam!, normCombined)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /// Normalizes free text: lowercases, removes accents/diacritics, and collapses
@@ -2091,9 +2071,6 @@ class SportsEventsService {
   }
 
   static SportKind _detectSportKind(String norm) {
-    if (_isPadelText(norm)) {
-      return SportKind.padel;
-    }
     if (norm.contains('euroliga') ||
         norm.contains('euroleague') ||
         norm.contains('baloncesto') ||

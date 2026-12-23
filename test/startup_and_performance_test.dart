@@ -1486,5 +1486,162 @@ void main() {
         expect(find.byType(CircularProgressIndicator), findsOneWidget);
       },
     );
+
+    test(
+      'startup sync is a true no-op (zero DB writes, zero library reload) when cloud already matches local state, and selectGroup caches categories in memory',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final rawDb = await db.database;
+
+        final plId = await rawDb.insert('playlists', {
+          'name': 'Mi Lista',
+          'type': 'm3uUrl',
+          'url_or_path': 'https://iptv.example.com/list.m3u',
+          'user_agent': AppConstants.defaultUserAgent,
+          'epg_offset_minutes': 0,
+        });
+        await rawDb.insert('channels', {
+          'playlist_id': plId,
+          'channel_number': 1,
+          'name': 'DAZN 1',
+          'normalized_name': 'dazn1',
+          'stream_url': 'https://iptv.example.com/live/1.ts',
+          'group_name': 'Deportes',
+          'is_favorite': 1,
+          'is_hidden': 0,
+        });
+        await rawDb.insert('channels', {
+          'playlist_id': plId,
+          'channel_number': 2,
+          'name': 'Canal Cine',
+          'normalized_name': 'canalcine',
+          'stream_url': 'https://iptv.example.com/live/2.ts',
+          'group_name': 'Cine',
+          'is_favorite': 0,
+          'is_hidden': 0,
+        });
+
+        final localPayload = await db.exportCloudSyncPayload();
+        var upserts = 0;
+        final mock = MockClient((req) async {
+          if (req.url.path == '/auth/v1/user') {
+            return http.Response(jsonEncode({'id': 'uid-1'}), 200);
+          }
+          if (req.method == 'GET' &&
+              req.url.path == '/rest/v1/user_account_state') {
+            return http.Response(
+              jsonEncode([
+                {
+                  ...localPayload.toSupabaseRow('uid-1'),
+                  'sync_epoch': 'ep_synced',
+                },
+              ]),
+              200,
+            );
+          }
+          if (req.method == 'POST' &&
+              req.url.path == '/rest/v1/user_account_state') {
+            upserts++;
+            return http.Response('', 201);
+          }
+          return http.Response('unexpected', 500);
+        });
+
+        final sessionJson = jsonEncode({
+          'user_id': 'uid-1',
+          'email': 'test@kromatv.app',
+          'access_token': 'tok-1',
+          'refresh_token': 'ref-1',
+          'expires_at_utc': DateTime.now()
+              .toUtc()
+              .add(const Duration(hours: 1))
+              .toIso8601String(),
+        });
+        SharedPreferences.setMockInitialValues({
+          'kroma_supabase_url_override': 'https://example.supabase.co',
+          'kroma_supabase_anon_key_override': 'anon-key',
+          'kroma_account_session_v1': sessionJson,
+          'kroma_account_sync_epoch_v1': 'ep_synced',
+        });
+
+        var reloadCalls = 0;
+        final container = ProviderContainer(
+          overrides: [
+            accountSyncProvider.overrideWith(
+              () => AccountSyncNotifier(
+                client: SupabaseAccountClient(httpClient: mock),
+                db: db,
+                reloadLibraryWithOptions: ({
+                  required bool autoSelectFirstGroup,
+                  required bool silent,
+                }) async {
+                  reloadCalls++;
+                },
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final notifier = container.read(accountSyncProvider.notifier);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        final res = await notifier.syncNow(allowSeedEmptyCloud: false);
+        expect(res.appliedRemote, isFalse);
+        expect(reloadCalls, 0);
+        expect(upserts, 0);
+
+        // Verify selectGroup caches loaded categories in memory (0 extra DB queries on revisit).
+        var groupQueries = 0;
+        final countingRepo = _GroupCountingRepo(db, onQuery: () => groupQueries++);
+        final player = Player(platformPlayer: _FakePlatformPlayer());
+        addTearDown(player.dispose);
+
+        final ctrlContainer = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(countingRepo),
+            kromaControllerProvider.overrideWith(() {
+              final c = KromaController();
+              c.debugPlayerOverride = player;
+              c.debugWaitVideoPlatformOverride = () async {};
+              c.debugConfigureBaselineOverride = (_) async {};
+              c.debugDeferredLoadDelay = const Duration(milliseconds: 20);
+              return c;
+            }),
+          ],
+        );
+        addTearDown(ctrlContainer.dispose);
+        final ctrl = ctrlContainer.read(kromaControllerProvider.notifier);
+        await _waitUntil(() => !ctrlContainer.read(kromaControllerProvider).isLoadingData);
+
+        final queriesAfterBoot = groupQueries;
+        await ctrl.selectGroup('Deportes');
+        expect(groupQueries, queriesAfterBoot + 1);
+        await ctrl.selectGroup('Cine');
+        expect(groupQueries, queriesAfterBoot + 2);
+        // Revisiting Deportes & Cine hits the in-memory cache (0 SQLite queries!)
+        await ctrl.selectGroup('Deportes');
+        await ctrl.selectGroup('Cine');
+        expect(groupQueries, queriesAfterBoot + 2);
+        expect(
+          ctrlContainer.read(kromaControllerProvider).visibleChannels.single.name,
+          'Canal Cine',
+        );
+      },
+    );
   });
+}
+
+class _GroupCountingRepo extends IptvRepository {
+  final VoidCallback onQuery;
+  _GroupCountingRepo(AppDatabase db, {required this.onQuery}) : super(db: db);
+
+  @override
+  Future<List<Channel>> getChannelsForGroup(
+    String groupKey, {
+    int? playlistId,
+  }) {
+    onQuery();
+    return super.getChannelsForGroup(groupKey, playlistId: playlistId);
+  }
 }

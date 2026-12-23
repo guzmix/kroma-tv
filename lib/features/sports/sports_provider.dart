@@ -204,7 +204,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         repo.getChannelsForGroup(AppConstants.groupAll, playlistId: activePlId),
         repo.getSportsEpgWindowMap(
           nowUtc.subtract(const Duration(hours: 2)),
-          nowUtc.add(const Duration(days: 5)),
+          nowUtc.add(const Duration(days: 7)),
         ),
       ]);
       if (token != _loadToken) return;

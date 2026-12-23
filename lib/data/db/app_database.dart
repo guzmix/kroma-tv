@@ -103,6 +103,7 @@ class AppDatabase {
         await db.rawQuery('PRAGMA journal_mode = WAL');
         await db.execute('PRAGMA synchronous = NORMAL');
         await db.execute('PRAGMA temp_store = MEMORY');
+        await db.execute('PRAGMA cache_size = -16000');
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
@@ -249,10 +250,31 @@ class AppDatabase {
       'CREATE INDEX IF NOT EXISTS idx_ch_pl_hidden_group ON channels(playlist_id, is_hidden, group_name, channel_number)',
     );
     await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ch_pl_hidden_num ON channels(playlist_id, is_hidden, channel_number, name COLLATE NOCASE)',
+    );
+    await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_ch_pl_norm ON channels(playlist_id, normalized_name, is_hidden)',
     );
     await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ch_stream_url ON channels(stream_url)',
+    );
+    await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_epg_end_start ON epg_programs(end_utc_ms, start_utc_ms)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_stream_url ON vod_items(stream_url)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_norm ON vod_items(content_type, normalized_title)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_se ON vod_items(content_type, season_number, episode_number)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_fav_partial ON vod_items(is_favorite) WHERE is_favorite = 1',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_watched_partial ON vod_items(last_watched_ms DESC) WHERE last_watched_ms IS NOT NULL',
     );
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_vod_type_genre_rank ON vod_items(content_type, canonical_genre, rank_score DESC)',
@@ -342,6 +364,19 @@ class AppDatabase {
   }
 
   Future<int> _backfillXtreamSeriesIds(Database db) async {
+    // Fast read-only probe so normal app launches never acquire a write lock
+    // when there are no legacy Xtream series placeholders left to backfill.
+    final probe = await db.rawQuery(
+      '''
+      SELECT 1 FROM vod_items
+      WHERE content_type = 'series'
+        AND (xtream_series_id IS NULL OR xtream_series_id = '')
+        AND stream_url LIKE 'xtream-series://%'
+      LIMIT 1
+      ''',
+    );
+    if (probe.isEmpty) return 0;
+
     return db.rawUpdate(
       '''
       UPDATE vod_items
@@ -1100,13 +1135,44 @@ class AppDatabase {
           "LOWER(COALESCE(category, '')) LIKE '%futbol%' OR "
           "LOWER(COALESCE(category, '')) LIKE '%fútbol%' OR "
           "LOWER(COALESCE(category, '')) LIKE '%baloncesto%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%basket%' OR "
           "LOWER(COALESCE(category, '')) LIKE '%motor%' OR "
-          "LOWER(COALESCE(category, '')) LIKE '%padel%' OR "
-          "LOWER(COALESCE(category, '')) LIKE '%pádel%' OR "
-          "LOWER(title) LIKE '%premier padel%' OR "
-          "LOWER(title) LIKE '%pádel%' OR "
-          "LOWER(title) LIKE '%padel%' OR "
-          "LOWER(title) LIKE '%hexagon cup%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%tenis%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%tennis%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%mma%' OR "
+          "LOWER(COALESCE(category, '')) LIKE '%lucha%' OR "
+          "LOWER(normalized_channel_key) LIKE '%dazn%' OR "
+          "LOWER(normalized_channel_key) LIKE '%laliga%' OR "
+          "LOWER(normalized_channel_key) LIKE '%campeones%' OR "
+          "LOWER(normalized_channel_key) LIKE '%deport%' OR "
+          "LOWER(normalized_channel_key) LIKE '%vamos%' OR "
+          "LOWER(normalized_channel_key) LIKE '%eurosport%' OR "
+          "LOWER(normalized_channel_key) LIKE '%espn%' OR "
+          "LOWER(normalized_channel_key) LIKE '%sport%' OR "
+          "LOWER(normalized_channel_key) LIKE '%gol%' OR "
+          "LOWER(normalized_channel_key) LIKE '%teledeporte%' OR "
+          "LOWER(normalized_channel_key) LIKE '%tdp%' OR "
+          "LOWER(normalized_channel_key) LIKE '%f1%' OR "
+          "LOWER(normalized_channel_key) LIKE '%motogp%' OR "
+          "LOWER(normalized_channel_key) LIKE '%nba%' OR "
+          "LOWER(title) LIKE '%laliga%' OR "
+          "LOWER(title) LIKE '%la liga%' OR "
+          "LOWER(title) LIKE '%champions%' OR "
+          "LOWER(title) LIKE '%europa league%' OR "
+          "LOWER(title) LIKE '%copa del rey%' OR "
+          "LOWER(title) LIKE '%premier%' OR "
+          "LOWER(title) LIKE '%serie a%' OR "
+          "LOWER(title) LIKE '%bundesliga%' OR "
+          "LOWER(title) LIKE '%euroliga%' OR "
+          "LOWER(title) LIKE '%euroleague%' OR "
+          "LOWER(title) LIKE '%nba%' OR "
+          "LOWER(title) LIKE '%motogp%' OR "
+          "LOWER(title) LIKE '%fórmula 1%' OR "
+          "LOWER(title) LIKE '%formula 1%' OR "
+          "LOWER(title) LIKE '%ufc%' OR "
+          "LOWER(title) LIKE '%atp%' OR "
+          "LOWER(title) LIKE '%wta%' OR "
+          "LOWER(title) LIKE '% vs %' OR "
           "UPPER(title) LIKE '%DIRECTO%'"
           ')',
       whereArgs: [fromMs, toMs],
@@ -3637,21 +3703,26 @@ class AppDatabase {
   /// resume progress, watched flags, series audio prefs) onto existing local
   /// channels & VOD rows.
   ///
+  /// Returns `true` when at least one local row was modified, allowing startup
+  /// sync to skip redundant library reloads when the device is already in sync.
+  ///
   /// When [replaceLocal] is true, all local preferences/progress/watched flags
   /// are wiped first so the device becomes an exact mirror of [payload].
-  Future<void> applyCloudSyncPayload(
+  Future<bool> applyCloudSyncPayload(
     CloudSyncPayload payload, {
     bool replaceLocal = false,
   }) async {
     final db = await database;
+    var totalChanged = 0;
     await db.transaction((txn) async {
       if (replaceLocal) {
-        await txn.delete('hidden_groups');
-        await txn.update(
+        totalChanged += await txn.delete('hidden_groups');
+        totalChanged += await txn.update(
           'channels',
           {'is_favorite': 0, 'last_watched_ms': null},
+          where: 'is_favorite != 0 OR last_watched_ms IS NOT NULL',
         );
-        await txn.update(
+        totalChanged += await txn.update(
           'vod_items',
           {
             'is_favorite': 0,
@@ -3659,16 +3730,19 @@ class AppDatabase {
             'last_watched_ms': null,
             'is_watched': 0,
           },
+          where:
+              'is_favorite != 0 OR resume_position_sec != 0 OR last_watched_ms IS NOT NULL OR is_watched != 0',
         );
-        await txn.delete('series_audio_prefs');
+        totalChanged += await txn.delete('series_audio_prefs');
       }
       for (final group in payload.hiddenGroups) {
         if (group.trim().isEmpty) continue;
-        await txn.insert(
+        final inserted = await txn.insert(
           'hidden_groups',
           {'group_name': group},
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
+        if (inserted > 0) totalChanged++;
       }
 
       for (final ch in payload.favoriteChannels) {
@@ -3677,18 +3751,26 @@ class AppDatabase {
           updated = await txn.update(
             'channels',
             {'is_favorite': 1},
-            where: 'stream_url = ?',
+            where: 'stream_url = ? AND is_favorite = 0',
             whereArgs: [ch.streamUrl],
           );
+          if (updated == 0) {
+            final alreadyFav = await txn.rawQuery(
+              'SELECT 1 FROM channels WHERE stream_url = ? AND is_favorite = 1 LIMIT 1',
+              [ch.streamUrl],
+            );
+            if (alreadyFav.isNotEmpty) continue;
+          }
         }
         if (updated == 0 && ch.normalizedName.isNotEmpty) {
-          await txn.update(
+          updated = await txn.update(
             'channels',
             {'is_favorite': 1},
-            where: 'normalized_name = ?',
+            where: 'normalized_name = ? AND is_favorite = 0',
             whereArgs: [ch.normalizedName],
           );
         }
+        totalChanged += updated;
       }
 
       for (final ch in payload.recentChannels) {
@@ -3705,9 +3787,16 @@ class AppDatabase {
             ''',
             [ts, ch.streamUrl, ts],
           );
+          if (updated == 0) {
+            final exists = await txn.rawQuery(
+              'SELECT 1 FROM channels WHERE stream_url = ? LIMIT 1',
+              [ch.streamUrl],
+            );
+            if (exists.isNotEmpty) continue;
+          }
         }
         if (updated == 0 && ch.normalizedName.isNotEmpty) {
-          await txn.rawUpdate(
+          updated = await txn.rawUpdate(
             '''
             UPDATE channels
             SET last_watched_ms = ?
@@ -3717,6 +3806,7 @@ class AppDatabase {
             [ts, ch.normalizedName, ts],
           );
         }
+        totalChanged += updated;
       }
 
       for (final vod in payload.favoriteVods) {
@@ -3725,9 +3815,16 @@ class AppDatabase {
           updated = await txn.update(
             'vod_items',
             {'is_favorite': 1},
-            where: 'stream_url = ?',
+            where: 'stream_url = ? AND is_favorite = 0',
             whereArgs: [vod.streamUrl],
           );
+          if (updated == 0) {
+            final alreadyFav = await txn.rawQuery(
+              'SELECT 1 FROM vod_items WHERE stream_url = ? AND is_favorite = 1 LIMIT 1',
+              [vod.streamUrl],
+            );
+            if (alreadyFav.isNotEmpty) continue;
+          }
         }
         if (updated == 0 && vod.normalizedTitle.isNotEmpty) {
           if (vod.seasonNumber != null && vod.episodeNumber != null) {
@@ -3735,7 +3832,7 @@ class AppDatabase {
               'vod_items',
               {'is_favorite': 1},
               where:
-                  'content_type = ? AND normalized_title = ? AND season_number = ? AND episode_number = ?',
+                  'content_type = ? AND normalized_title = ? AND season_number = ? AND episode_number = ? AND is_favorite = 0',
               whereArgs: [
                 vod.contentType,
                 vod.normalizedTitle,
@@ -3747,15 +3844,11 @@ class AppDatabase {
             updated = await txn.update(
               'vod_items',
               {'is_favorite': 1},
-              where: 'content_type = ? AND normalized_title = ?',
+              where: 'content_type = ? AND normalized_title = ? AND is_favorite = 0',
               whereArgs: [vod.contentType, vod.normalizedTitle],
             );
           }
         }
-        // Xtream series on a second device often only have a placeholder row
-        // (episode_number = 0, stream_url = xtream-series://<id>) until opened.
-        // Mark the series row(s) as favorite immediately so Favorites mirrors
-        // across devices without needing to open the series first.
         if (updated == 0 && vod.contentType == 'series') {
           final seriesNorm = vod.normalizedTitle.trim().isNotEmpty
               ? vod.normalizedTitle.trim()
@@ -3764,22 +3857,24 @@ class AppDatabase {
             updated = await txn.update(
               'vod_items',
               {'is_favorite': 1},
-              where: "content_type = 'series' AND normalized_title = ?",
+              where:
+                  "content_type = 'series' AND normalized_title = ? AND is_favorite = 0",
               whereArgs: [seriesNorm],
             );
           }
           if (updated == 0 &&
               vod.seriesName != null &&
               vod.seriesName!.trim().isNotEmpty) {
-            await txn.update(
+            updated = await txn.update(
               'vod_items',
               {'is_favorite': 1},
               where:
-                  "content_type = 'series' AND LOWER(COALESCE(series_name, clean_title)) = ?",
+                  "content_type = 'series' AND LOWER(COALESCE(series_name, clean_title)) = ? AND is_favorite = 0",
               whereArgs: [vod.seriesName!.trim().toLowerCase()],
             );
           }
         }
+        totalChanged += updated;
       }
 
       final unmatchedProgress = <CloudVodProgress>[];
@@ -3812,6 +3907,13 @@ class AppDatabase {
         int updated = 0;
         if (prog.streamUrl.isNotEmpty) {
           updated = await updateProgress('stream_url = ?', [prog.streamUrl]);
+          if (updated == 0) {
+            final alreadyUpToDate = await txn.rawQuery(
+              'SELECT 1 FROM vod_items WHERE stream_url = ? AND last_watched_ms >= ? LIMIT 1',
+              [prog.streamUrl, prog.lastWatchedMs],
+            );
+            if (alreadyUpToDate.isNotEmpty) continue;
+          }
         }
         if (updated == 0 && prog.normalizedTitle.isNotEmpty) {
           if (prog.seasonNumber != null && prog.episodeNumber != null) {
@@ -3860,6 +3962,7 @@ class AppDatabase {
             }
           }
         }
+        totalChanged += updated;
         if (updated == 0 && prog.contentType == 'series') {
           unmatchedProgress.add(prog);
         }
@@ -3867,18 +3970,24 @@ class AppDatabase {
 
       if (replaceLocal) {
         await _writePendingCloudVodProgress(txn, unmatchedProgress);
+        if (unmatchedProgress.isNotEmpty) totalChanged++;
       } else if (unmatchedProgress.isNotEmpty) {
         final existingPending = await _readPendingCloudVodProgress(txn);
         final merged = <String, CloudVodProgress>{
           for (final p in existingPending) p.naturalKey: p,
         };
+        var pendingChanged = false;
         for (final p in unmatchedProgress) {
           final prev = merged[p.naturalKey];
           if (prev == null || p.lastWatchedMs > prev.lastWatchedMs) {
             merged[p.naturalKey] = p;
+            pendingChanged = true;
           }
         }
-        await _writePendingCloudVodProgress(txn, merged.values.toList());
+        if (pendingChanged) {
+          await _writePendingCloudVodProgress(txn, merged.values.toList());
+          totalChanged++;
+        }
       }
 
       for (final pref in payload.seriesAudioPrefs) {
@@ -3894,7 +4003,7 @@ class AppDatabase {
         final localTs = existing.isNotEmpty
             ? ((existing.first['updated_at_ms'] as num?)?.toInt() ?? 0)
             : -1;
-        if (pref.updatedAtMs >= localTs) {
+        if (existing.isEmpty || pref.updatedAtMs > localTs) {
           await txn.insert(
             'series_audio_prefs',
             {
@@ -3911,8 +4020,10 @@ class AppDatabase {
             },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
+          totalChanged++;
         }
       }
     });
+    return totalChanged > 0;
   }
 }

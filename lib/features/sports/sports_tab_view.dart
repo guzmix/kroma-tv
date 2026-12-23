@@ -375,7 +375,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   ) {
     final dayCount = schedule.availableDays.length;
     final subtitle = (!schedule.apiAvailable && schedule.lastUpdatedUtc != null)
-        ? '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos (solo EPG local)'
+        ? 'No se pudo consultar la agenda deportiva online'
         : dayCount > 1
             ? '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos en $dayCount días'
             : '${schedule.totalLiveCount} en directo, ${schedule.totalUpcomingCount} próximos';
@@ -555,7 +555,6 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
       (SportsFilter.live, 'En directo', Icons.sensors_rounded),
       (SportsFilter.football, 'Fútbol', Icons.sports_soccer_rounded),
       (SportsFilter.basketball, 'Baloncesto', Icons.sports_basketball_rounded),
-      (SportsFilter.padel, 'Pádel', Icons.sports_tennis_rounded),
       (SportsFilter.motorsport, 'Motor', Icons.sports_motorsports_rounded),
       (SportsFilter.other, 'Otros', Icons.emoji_events_outlined),
     ];
