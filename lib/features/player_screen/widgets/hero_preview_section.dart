@@ -34,7 +34,20 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final hero = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          highlightedChannel: s.highlightedChannel,
+          playingChannel: s.playingChannel,
+          selectedProgram: s.selectedProgram,
+          subtitleSettings: s.subtitleSettings,
+          isBuffering: s.isBuffering,
+          isMuted: s.isMuted,
+          resolutionBadge: s.streamMetrics.resolutionBadge,
+          fpsBadge: s.streamMetrics.fpsBadge,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
     ref.listen<SubtitleSettings>(
       kromaControllerProvider.select((s) => s.subtitleSettings),
@@ -45,8 +58,8 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
       },
     );
 
-    final channel = state.highlightedChannel ?? state.playingChannel;
-    final program = state.selectedProgram;
+    final channel = hero.highlightedChannel ?? hero.playingChannel;
+    final program = hero.selectedProgram;
 
     return Container(
       height: widget.height,
@@ -71,24 +84,24 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                   width: playerW,
                   height: playerH,
                   child: VolumeScrollListener(
-                    enabled: state.playingChannel != null,
+                    enabled: hero.playingChannel != null,
                     onVolumeDelta: ctrl.adjustVolume,
                     child: MouseRegion(
                       onEnter: (_) => setState(() => _hoveringPlayer = true),
                       onExit: (_) => setState(() => _hoveringPlayer = false),
                       child: GestureDetector(
                         onDoubleTap: () {
-                          if (state.playingChannel != null) {
+                          if (hero.playingChannel != null) {
                             widget.onEnterMonitorFullscreen();
                           }
                         },
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(8),
                           child: Container(
-                            color: state.playingChannel != null
+                            color: hero.playingChannel != null
                                 ? Colors.black
                                 : AppColors.surface,
-                            child: state.playingChannel == null
+                            child: hero.playingChannel == null
                                 ? const Center(
                                     child: Padding(
                                       padding: EdgeInsets.all(20),
@@ -125,11 +138,11 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                         controls: NoVideoControls,
                                         fill: Colors.black,
                                         fit: BoxFit.cover,
-                                        subtitleViewConfiguration: state
+                                        subtitleViewConfiguration: hero
                                             .subtitleSettings
                                             .toSubtitleViewConfiguration(),
                                       ),
-                                      if (state.isBuffering)
+                                      if (hero.isBuffering)
                                         const Center(
                                           child: CircularProgressIndicator(
                                             strokeWidth: 2,
@@ -144,12 +157,11 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                                           alignment: Alignment.bottomCenter,
                                           child: MiniPlayerControlBar(
                                             channelName:
-                                                state.playingChannel!.name,
-                                            resolutionBadge: state
-                                                .streamMetrics.resolutionBadge,
-                                            fpsBadge:
-                                                state.streamMetrics.fpsBadge,
-                                            isMuted: state.isMuted,
+                                                hero.playingChannel!.name,
+                                            resolutionBadge:
+                                                hero.resolutionBadge,
+                                            fpsBadge: hero.fpsBadge,
+                                            isMuted: hero.isMuted,
                                             onStop: () => ctrl.stopLivePlayback(
                                               showFeedback: true,
                                             ),
@@ -179,9 +191,9 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
                   channel: channel,
                   program: program,
                   isPlayingThisChannel:
-                      channel != null && state.playingChannel?.id == channel.id,
-                  liveResolutionBadge: state.streamMetrics.resolutionBadge,
-                  liveFpsBadge: state.streamMetrics.fpsBadge,
+                      channel != null && hero.playingChannel?.id == channel.id,
+                  liveResolutionBadge: hero.resolutionBadge,
+                  liveFpsBadge: hero.fpsBadge,
                   onToggleFavorite: channel != null
                       ? () => ctrl.toggleFavorite(channel)
                       : null,

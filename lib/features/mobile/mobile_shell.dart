@@ -46,8 +46,16 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       unawaited(ctrl.stopLivePlayback(showFeedback: false));
     }
 
+    ctrl.setMobileVodTabActive(
+      movies: tab == MobileNavTab.movies,
+      series: tab == MobileNavTab.series,
+    );
     if (tab == MobileNavTab.sports) {
       unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+    } else if (tab == MobileNavTab.movies) {
+      unawaited(ctrl.ensureMoviesLoaded(includeExplorerList: true));
+    } else if (tab == MobileNavTab.series) {
+      unawaited(ctrl.ensureSeriesLoaded(includeExplorerList: true));
     }
 
     setState(() => _activeTab = tab);
@@ -55,6 +63,7 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
 
   Future<void> _openLiveChannel(Channel channel) async {
     final ctrl = ref.read(kromaControllerProvider.notifier);
+    ctrl.setMobileVodTabActive(movies: false, series: false);
     setState(() => _activeTab = MobileNavTab.liveTv);
     _liveTvController.showPlayingChannel();
     await ctrl.playChannel(channel, keepGuideOpen: true);
@@ -135,10 +144,14 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final shellState = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (isLoadingData: s.isLoadingData, hasPlaylists: s.hasPlaylists),
+      ),
+    );
 
     // Show clean onboarding screen if user has no playlists configured yet
-    if (!state.isLoadingData && !state.hasPlaylists) {
+    if (!shellState.isLoadingData && !shellState.hasPlaylists) {
       return Scaffold(
         backgroundColor: MobileColors.canvas,
         body: SafeArea(
@@ -230,39 +243,8 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
               ],
             ),
 
-            // Status toast overlay
-            if (state.statusToast != null)
-              Positioned(
-                left: 20,
-                right: 20,
-                bottom: 14,
-                child: IgnorePointer(
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 9,
-                      ),
-                      decoration: BoxDecoration(
-                        color: MobileColors.surfaceRaised.withValues(
-                          alpha: 0.96,
-                        ),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: MobileColors.hairlineStrong),
-                      ),
-                      child: Text(
-                        state.statusToast!,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 12.5,
-                          color: MobileColors.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+            // Status toast overlay (isolated so toasts never rebuild the tab stack)
+            const _MobileStatusToastOverlay(),
           ],
         ),
         bottomNavigationBar: _MobileBottomNavBar(
@@ -395,6 +377,49 @@ class _NavItem extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileStatusToastOverlay extends ConsumerWidget {
+  const _MobileStatusToastOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final toast = ref.watch(
+      kromaControllerProvider.select((s) => s.statusToast),
+    );
+    if (toast == null) return const SizedBox.shrink();
+    return Positioned(
+      left: 20,
+      right: 20,
+      bottom: 14,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 9,
+            ),
+            decoration: BoxDecoration(
+              color: MobileColors.surfaceRaised.withValues(
+                alpha: 0.96,
+              ),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: MobileColors.hairlineStrong),
+            ),
+            child: Text(
+              toast,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12.5,
+                color: MobileColors.ink,
+              ),
+            ),
+          ),
         ),
       ),
     );

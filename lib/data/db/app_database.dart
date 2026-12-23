@@ -67,6 +67,7 @@ class AppDatabase {
         },
         onOpen: (db) async {
           final temp = AppDatabase._(db);
+          await temp._ensurePerformanceIndexes(db);
           await temp._backfillXtreamSeriesIds(db);
         },
       ),
@@ -108,6 +109,7 @@ class AppDatabase {
         await _createBaseSchema(db);
       },
       onOpen: (db) async {
+        await _ensurePerformanceIndexes(db);
         await _backfillXtreamSeriesIds(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
@@ -237,6 +239,33 @@ class AppDatabase {
     await db.execute('CREATE INDEX idx_epg_time_window ON epg_programs(start_utc_ms, end_utc_ms)');
 
     await _createVodSchema(db);
+    await _ensurePerformanceIndexes(db);
+  }
+
+  /// Idempotent non-destructive composite indexes applied safely on open
+  /// (keeps schema version 8 for downgrade safety).
+  Future<void> _ensurePerformanceIndexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ch_pl_hidden_group ON channels(playlist_id, is_hidden, group_name, channel_number)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_ch_pl_norm ON channels(playlist_id, normalized_name, is_hidden)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_epg_end_start ON epg_programs(end_utc_ms, start_utc_ms)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_genre_rank ON vod_items(content_type, canonical_genre, rank_score DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_pl_genre_rank ON vod_items(content_type, playlist_id, canonical_genre, rank_score DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_pl_platform_rank ON vod_items(content_type, playlist_id, platform, rank_score DESC)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_resume ON vod_items(content_type, is_watched, resume_position_sec, last_watched_ms DESC)',
+    );
   }
 
   Future<void> _backfillVodTaxonomy(Database db) async {
@@ -664,35 +693,57 @@ class AppDatabase {
     int? playlistId,
   }) async {
     final db = await database;
-    final hiddenRows = await db.query('hidden_groups');
-    final hiddenSet = hiddenRows.map((r) => r['group_name'] as String).toSet();
-
     final plWhere = playlistId != null ? ' AND playlist_id = ?' : '';
     final plArgs = playlistId != null ? <Object?>[playlistId] : const <Object?>[];
 
-    final favCount = Sqflite.firstIntValue(
-          await db.rawQuery(
-            'SELECT COUNT(*) FROM channels WHERE is_favorite = 1 AND is_hidden = 0$plWhere',
-            plArgs,
-          ),
-        ) ??
-        0;
-    final recentsCount = Sqflite.firstIntValue(
-          await db.rawQuery(
-            'SELECT COUNT(*) FROM channels WHERE last_watched_ms IS NOT NULL AND is_hidden = 0$plWhere',
-            plArgs,
-          ),
-        ) ??
-        0;
-    final totalCount = Sqflite.firstIntValue(
-          await db.rawQuery(
-            'SELECT COUNT(*) FROM channels WHERE is_hidden = 0$plWhere',
-            plArgs,
-          ),
-        ) ??
-        0;
+    // Combine hidden-group lookup and a single grouped scan of `channels`
+    // (replaces 4 separate table scans for favorites, recents, total, and groups).
+    final results = await Future.wait<List<Map<String, Object?>>>([
+      db.query('hidden_groups'),
+      db.rawQuery(
+        '''
+        SELECT
+          group_name,
+          COUNT(*) AS cnt,
+          SUM(CASE WHEN is_favorite = 1 THEN 1 ELSE 0 END) AS fav_cnt,
+          SUM(CASE WHEN last_watched_ms IS NOT NULL THEN 1 ELSE 0 END) AS rec_cnt
+        FROM channels
+        WHERE is_hidden = 0$plWhere
+        GROUP BY group_name
+        ORDER BY group_name COLLATE NOCASE ASC
+        ''',
+        plArgs,
+      ),
+    ]);
 
-    final groups = <ChannelGroupSummary>[
+    final hiddenSet =
+        results[0].map((r) => r['group_name'] as String).toSet();
+    final rows = results[1];
+
+    var favCount = 0;
+    var recentsCount = 0;
+    var totalCount = 0;
+    final realGroups = <ChannelGroupSummary>[];
+
+    for (final row in rows) {
+      final name = (row['group_name'] as String?) ?? 'General';
+      final cnt = (row['cnt'] as int?) ?? 0;
+      favCount += (row['fav_cnt'] as int?) ?? 0;
+      recentsCount += (row['rec_cnt'] as int?) ?? 0;
+      totalCount += cnt;
+      final isHidden = hiddenSet.contains(name);
+      if (!includeHidden && isHidden) continue;
+      realGroups.add(
+        ChannelGroupSummary(
+          key: name,
+          title: name,
+          channelCount: cnt,
+          isHidden: isHidden,
+        ),
+      );
+    }
+
+    return <ChannelGroupSummary>[
       ChannelGroupSummary(
         key: AppConstants.groupFavorites,
         title: 'Favoritos',
@@ -711,34 +762,8 @@ class AppDatabase {
         channelCount: totalCount,
         isVirtual: true,
       ),
+      ...realGroups,
     ];
-
-    final rows = await db.rawQuery(
-      '''
-      SELECT group_name, COUNT(*) AS cnt
-      FROM channels
-      WHERE is_hidden = 0$plWhere
-      GROUP BY group_name
-      ORDER BY group_name COLLATE NOCASE ASC
-      ''',
-      plArgs,
-    );
-
-    for (final row in rows) {
-      final name = (row['group_name'] as String?) ?? 'General';
-      final cnt = (row['cnt'] as int?) ?? 0;
-      final isHidden = hiddenSet.contains(name);
-      if (!includeHidden && isHidden) continue;
-      groups.add(
-        ChannelGroupSummary(
-          key: name,
-          title: name,
-          channelCount: cnt,
-          isHidden: isHidden,
-        ),
-      );
-    }
-    return groups;
   }
 
   Future<List<String>> getSampleChannelUrlsForPlaylist(int playlistId) async {
@@ -1682,58 +1707,98 @@ class AppDatabase {
     final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
     final plArgs = playlistId != null ? <Object?>[t, playlistId] : <Object?>[t];
 
-    final List<VodItem> continueWatching;
-    if (type == MediaContentType.series) {
-      continueWatching = await _loadSeriesContinueWatching(
-        db,
-        playlistId: playlistId,
-      );
-    } else {
-      final contRows = await db.query(
-        'vod_items',
-        where:
-            'content_type = ? AND is_watched = 0 AND resume_position_sec >= 10 AND (duration_sec <= 0 OR CAST(resume_position_sec AS REAL) / duration_sec < 0.94)$plClause',
-        whereArgs: plArgs,
-        orderBy: 'last_watched_ms DESC',
-        limit: 12,
-      );
-      continueWatching = contRows.map(VodItem.fromMap).toList();
-    }
-
     final countExpr = type == MediaContentType.series
         ? 'COUNT(DISTINCT COALESCE(series_name, clean_title))'
         : 'COUNT(DISTINCT normalized_title)';
-    final platRows = await db.rawQuery(
-      '''
-      SELECT platform, $countExpr AS cnt
-      FROM vod_items
-      WHERE content_type = ?$plClause
-      GROUP BY platform
-      ''',
-      plArgs,
-    );
+
+    final Future<List<VodItem>> continueFuture = type == MediaContentType.series
+        ? _loadSeriesContinueWatching(db, playlistId: playlistId)
+        : db
+            .query(
+              'vod_items',
+              where:
+                  'content_type = ? AND is_watched = 0 AND resume_position_sec >= 10 AND (duration_sec <= 0 OR CAST(resume_position_sec AS REAL) / duration_sec < 0.94)$plClause',
+              whereArgs: plArgs,
+              orderBy: 'last_watched_ms DESC',
+              limit: 12,
+            )
+            .then((rows) => rows.map(VodItem.fromMap).toList());
+
+    final baseResults = await Future.wait<dynamic>([
+      continueFuture,
+      db.rawQuery(
+        '''
+        SELECT platform, $countExpr AS cnt
+        FROM vod_items
+        WHERE content_type = ?$plClause
+        GROUP BY platform
+        ''',
+        plArgs,
+      ),
+      db.rawQuery(
+        '''
+        SELECT canonical_genre, $countExpr AS cnt,
+               MAX(CASE WHEN backdrop_url IS NOT NULL THEN backdrop_url ELSE poster_url END) AS preview_img
+        FROM vod_items
+        WHERE content_type = ? AND canonical_genre != 'Otros'$plClause
+        GROUP BY canonical_genre
+        ORDER BY cnt DESC
+        ''',
+        plArgs,
+      ),
+      db.rawQuery(
+        '''
+        SELECT
+          CASE
+            WHEN year >= 2020 AND year <= 2029 THEN '20s'
+            WHEN year >= 2010 AND year <= 2019 THEN '10s'
+            WHEN year >= 2000 AND year <= 2009 THEN '00s'
+            WHEN year >= 1990 AND year <= 1999 THEN '90s'
+            WHEN year >= 1980 AND year <= 1989 THEN '80s'
+            WHEN year >= 1900 AND year <= 1979 THEN 'classic'
+            ELSE NULL
+          END AS dec_id,
+          $countExpr AS cnt
+        FROM vod_items
+        WHERE content_type = ? AND year IS NOT NULL$plClause
+        GROUP BY dec_id
+        ''',
+        plArgs,
+      ),
+      queryPeopleShelves(type, playlistId: playlistId),
+      type == MediaContentType.movie
+          ? queryUnifiedMovies(
+              playlistId: playlistId,
+              sortMode: VodSortMode.acclaimed,
+              limit: 220,
+            )
+          : queryUnifiedSeries(
+              playlistId: playlistId,
+              sortMode: VodSortMode.acclaimed,
+              limit: 150,
+            ),
+    ]);
+
+    final continueWatching = baseResults[0] as List<VodItem>;
+    final platRows = baseResults[1] as List<Map<String, Object?>>;
+    final genreRowsRaw = baseResults[2] as List<Map<String, Object?>>;
+    final decadeRows = baseResults[3] as List<Map<String, Object?>>;
+    final people = baseResults[4]
+        as ({List<PersonShelfCard> directors, List<PersonShelfCard> actors});
+
     final platformCounts = <String, int>{};
     for (final r in platRows) {
       final pName = (r['platform'] as String?) ?? 'Otros';
       platformCounts[pName] = (r['cnt'] as int?) ?? 0;
     }
 
-    final genreRowsRaw = await db.rawQuery(
-      '''
-      SELECT canonical_genre, $countExpr AS cnt,
-             MAX(CASE WHEN backdrop_url IS NOT NULL THEN backdrop_url ELSE poster_url END) AS preview_img
-      FROM vod_items
-      WHERE content_type = ? AND canonical_genre != 'Otros'$plClause
-      GROUP BY canonical_genre
-      ORDER BY cnt DESC
-      ''',
-      plArgs,
-    );
     final genreCards = <GenreShelfCard>[];
+    final availableGenres = <String>{};
     for (final r in genreRowsRaw) {
       final g = (r['canonical_genre'] as String?) ?? 'Otros';
       final cnt = (r['cnt'] as int?) ?? 0;
       if (cnt <= 0) continue;
+      availableGenres.add(g);
       genreCards.add(
         GenreShelfCard(
           genre: g,
@@ -1744,41 +1809,16 @@ class AppDatabase {
     }
 
     final decadeCounts = <String, int>{};
-    final decadeRows = await db.rawQuery(
-      '''
-      SELECT
-        CASE
-          WHEN year >= 2020 AND year <= 2029 THEN '20s'
-          WHEN year >= 2010 AND year <= 2019 THEN '10s'
-          WHEN year >= 2000 AND year <= 2009 THEN '00s'
-          WHEN year >= 1990 AND year <= 1999 THEN '90s'
-          WHEN year >= 1980 AND year <= 1989 THEN '80s'
-          WHEN year >= 1900 AND year <= 1979 THEN 'classic'
-          ELSE NULL
-        END AS dec_id,
-        $countExpr AS cnt
-      FROM vod_items
-      WHERE content_type = ? AND year IS NOT NULL$plClause
-      GROUP BY dec_id
-      ''',
-      plArgs,
-    );
     for (final r in decadeRows) {
       final id = r['dec_id'] as String?;
       final cnt = (r['cnt'] as int?) ?? 0;
       if (id != null && cnt > 0) decadeCounts[id] = cnt;
     }
 
-    final people = await queryPeopleShelves(type, playlistId: playlistId);
-
     final today = DateTime.now();
 
     if (type == MediaContentType.movie) {
-      final acclaimedPool = await queryUnifiedMovies(
-        playlistId: playlistId,
-        sortMode: VodSortMode.acclaimed,
-        limit: 220,
-      );
+      final acclaimedPool = baseResults[5] as List<VodItem>;
       final top25 = VodTaxonomy.selectDailyTop<VodItem>(
         acclaimedPool,
         count: 25,
@@ -1803,15 +1843,23 @@ class AppDatabase {
         'Comedia',
         'Animación',
       ];
+      final activeShelfGenres =
+          shelfGenres.where(availableGenres.contains).toList();
+      final genreResults = await Future.wait(
+        activeShelfGenres.map(
+          (g) => queryUnifiedMovies(
+            playlistId: playlistId,
+            genre: g,
+            sortMode: VodSortMode.acclaimed,
+            limit: 18,
+          ),
+        ),
+      );
       final movieGenreRows = <String, List<VodItem>>{};
-      for (final g in shelfGenres) {
-        final items = await queryUnifiedMovies(
-          playlistId: playlistId,
-          genre: g,
-          sortMode: VodSortMode.acclaimed,
-          limit: 18,
-        );
-        if (items.isNotEmpty) movieGenreRows[g] = items;
+      for (var i = 0; i < activeShelfGenres.length; i++) {
+        if (genreResults[i].isNotEmpty) {
+          movieGenreRows[activeShelfGenres[i]] = genreResults[i];
+        }
       }
 
       final polishedGenreCards = genreCards.map((card) {
@@ -1844,11 +1892,7 @@ class AppDatabase {
         movieGenreRows: movieGenreRows,
       );
     } else {
-      final acclaimedPool = await queryUnifiedSeries(
-        playlistId: playlistId,
-        sortMode: VodSortMode.acclaimed,
-        limit: 150,
-      );
+      final acclaimedPool = baseResults[5] as List<SeriesSummary>;
       final top25 = VodTaxonomy.selectDailyTop<SeriesSummary>(
         acclaimedPool,
         count: 25,
@@ -1873,15 +1917,23 @@ class AppDatabase {
         'Comedia',
         'Animación',
       ];
+      final activeShelfGenres =
+          shelfGenres.where(availableGenres.contains).toList();
+      final genreResults = await Future.wait(
+        activeShelfGenres.map(
+          (g) => queryUnifiedSeries(
+            playlistId: playlistId,
+            genre: g,
+            sortMode: VodSortMode.acclaimed,
+            limit: 18,
+          ),
+        ),
+      );
       final seriesGenreRows = <String, List<SeriesSummary>>{};
-      for (final g in shelfGenres) {
-        final items = await queryUnifiedSeries(
-          playlistId: playlistId,
-          genre: g,
-          sortMode: VodSortMode.acclaimed,
-          limit: 18,
-        );
-        if (items.isNotEmpty) seriesGenreRows[g] = items;
+      for (var i = 0; i < activeShelfGenres.length; i++) {
+        if (genreResults[i].isNotEmpty) {
+          seriesGenreRows[activeShelfGenres[i]] = genreResults[i];
+        }
       }
 
       final polishedGenreCards = genreCards.map((card) {

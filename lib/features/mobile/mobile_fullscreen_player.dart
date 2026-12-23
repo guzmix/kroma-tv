@@ -100,15 +100,27 @@ class _MobileFullscreenPlayerScreenState
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final playerState = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          playingVod: s.playingVod,
+          playingChannel: s.playingChannel,
+          liveProgram: s.playingChannel != null
+              ? AppDatabase.lookupLiveProgram(
+                  s.playingChannel!,
+                  s.nowPlayingEpg,
+                )
+              : null,
+          isPlaying: s.isPlaying,
+          isMuted: s.isMuted,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
-    final isVod = state.playingVod != null;
-    final channel = state.playingChannel;
-    final vod = state.playingVod;
-
-    final liveProg = channel != null
-        ? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg)
-        : null;
+    final isVod = playerState.playingVod != null;
+    final channel = playerState.playingChannel;
+    final vod = playerState.playingVod;
+    final liveProg = playerState.liveProgram;
 
     final title = isVod
         ? (vod!.contentType == MediaContentType.series
@@ -119,31 +131,6 @@ class _MobileFullscreenPlayerScreenState
     final subtitle = isVod
         ? (vod!.contentType == MediaContentType.series ? vod.cleanTitle : null)
         : liveProg?.title;
-
-    final segments = state.activeEpisodeSegments;
-    final showSkipIntro = isVod &&
-        vod!.contentType == MediaContentType.series &&
-        !state.vodPlaybackCompleted &&
-        (segments?.shouldShowSkipIntro(state.playbackPosition) ?? false);
-    final showNextEpisode = isVod &&
-        vod!.contentType == MediaContentType.series &&
-        state.nextEpisode != null &&
-        (segments?.shouldShowNextEpisode(
-              state.playbackPosition,
-              duration: state.playbackDuration,
-              hasNextEpisode: true,
-              playbackCompleted: state.vodPlaybackCompleted,
-            ) ??
-            (state.vodPlaybackCompleted ||
-                (state.playbackDuration >= const Duration(minutes: 5) &&
-                    state.playbackPosition > Duration.zero &&
-                    (state.playbackDuration - state.playbackPosition) <=
-                        const Duration(seconds: 45))));
-
-    final totalSec = state.playbackDuration.inSeconds.toDouble();
-    final currentSec =
-        (_scrubValueSec ?? state.playbackPosition.inSeconds.toDouble())
-            .clamp(0.0, totalSec > 0 ? totalSec : 1.0);
 
     return PopScope(
       canPop: false,
@@ -163,29 +150,19 @@ class _MobileFullscreenPlayerScreenState
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Native libmpv video surface
+              // Native libmpv video surface (never rebuilds on 1s position ticks)
               Video(
                 controller: ctrl.videoController,
                 controls: NoVideoControls,
                 fill: Colors.black,
               ),
 
-              // Buffering indicator
-              if (state.isBuffering)
-                const Center(
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.5,
-                    color: MobileColors.ink,
-                  ),
-                ),
+              // Buffering indicator (isolated via ref.select)
+              const _MobileBufferingIndicator(),
 
-              // Skip Intro / Next Episode overlay for Series
+              // Skip Intro / Next Episode overlay for Series (isolated via ref.select)
               if (!_isLocked)
-                VodSegmentActionOverlay(
-                  showSkipIntro: showSkipIntro,
-                  showNextEpisode: showNextEpisode,
-                  nextEpisodeCode: state.nextEpisode?.episodeCode,
-                  nextEpisodeTitle: state.nextEpisode?.title,
+                _MobileVodSegmentLayer(
                   osdVisible: _osdVisible,
                   onSkipIntro: ctrl.skipIntro,
                   onNextEpisode: ctrl.playNextEpisode,
@@ -201,13 +178,12 @@ class _MobileFullscreenPlayerScreenState
                       ? _buildLockedOverlay()
                       : _buildControlsOverlay(
                           context: context,
-                          state: state,
                           ctrl: ctrl,
                           isVod: isVod,
+                          isPlaying: playerState.isPlaying,
+                          isMuted: playerState.isMuted,
                           title: title,
                           subtitle: subtitle,
-                          totalSec: totalSec,
-                          currentSec: currentSec,
                         ),
                 ),
               ),
@@ -243,13 +219,12 @@ class _MobileFullscreenPlayerScreenState
 
   Widget _buildControlsOverlay({
     required BuildContext context,
-    required KromaAppState state,
     required KromaController ctrl,
     required bool isVod,
+    required bool isPlaying,
+    required bool isMuted,
     required String title,
     required String? subtitle,
-    required double totalSec,
-    required double currentSec,
   }) {
     return Container(
       decoration: const BoxDecoration(
@@ -312,28 +287,7 @@ class _MobileFullscreenPlayerScreenState
                       ],
                     ),
                   ),
-                  if (state.streamMetrics.resolutionBadge.isNotEmpty)
-                    Container(
-                      margin: const EdgeInsets.only(right: 8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(5),
-                        border: Border.all(color: MobileColors.hairlineStrong),
-                      ),
-                      child: Text(
-                        state.streamMetrics.resolutionBadge,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: MobileColors.ink,
-                        ),
-                      ),
-                    ),
+                  const _MobileResolutionPill(),
                   Consumer(
                     builder: (_, ref, _) {
                       final castConnected = ref.watch(
@@ -342,17 +296,18 @@ class _MobileFullscreenPlayerScreenState
                       return IconButton(
                         onPressed: () {
                           _kickOsdTimer();
-                          final media = isVod && state.playingVod != null
+                          final s = ref.read(kromaControllerProvider);
+                          final media = isVod && s.playingVod != null
                               ? CastController.fromVod(
-                                  state.playingVod!,
-                                  position: state.playbackPosition,
+                                  s.playingVod!,
+                                  position: s.playbackPosition,
                                 )
-                              : (state.playingChannel != null
+                              : (s.playingChannel != null
                                   ? CastController.fromChannel(
-                                      state.playingChannel!,
+                                      s.playingChannel!,
                                       program: AppDatabase.lookupLiveProgram(
-                                        state.playingChannel!,
-                                        state.nowPlayingEpg,
+                                        s.playingChannel!,
+                                        s.nowPlayingEpg,
                                       ),
                                     )
                                   : null);
@@ -422,7 +377,7 @@ class _MobileFullscreenPlayerScreenState
                     ),
                   const SizedBox(width: 28),
                   _CenterCircleBtn(
-                    icon: state.isPlaying
+                    icon: isPlaying
                         ? Icons.pause_rounded
                         : Icons.play_arrow_rounded,
                     large: true,
@@ -454,60 +409,18 @@ class _MobileFullscreenPlayerScreenState
               const Spacer(),
 
               // Bottom bar (VOD scrub bar OR Live TV status bar)
-              if (isVod && totalSec > 0)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        activeTrackColor: MobileColors.accent,
-                        inactiveTrackColor: Colors.white24,
-                        thumbColor: MobileColors.ink,
-                        trackHeight: 3.5,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 7,
-                        ),
-                      ),
-                      child: Slider(
-                        value: currentSec,
-                        min: 0,
-                        max: totalSec,
-                        onChanged: (v) {
-                          setState(() => _scrubValueSec = v);
-                          _kickOsdTimer();
-                        },
-                        onChangeEnd: (v) {
-                          setState(() => _scrubValueSec = null);
-                          ctrl.seekTo(Duration(seconds: v.round()));
-                          _kickOsdTimer();
-                        },
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      child: Row(
-                        children: [
-                          Text(
-                            _fmt(Duration(seconds: currentSec.round())),
-                            style: const TextStyle(
-                              fontFamily: AppFonts.sans,
-                              fontSize: 12,
-                              color: MobileColors.ink,
-                            ),
-                          ),
-                          const Spacer(),
-                          Text(
-                            _fmt(state.playbackDuration),
-                            style: const TextStyle(
-                              fontFamily: AppFonts.sans,
-                              fontSize: 12,
-                              color: MobileColors.inkSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+              if (isVod)
+                _MobileVodScrubBar(
+                  scrubValueSec: _scrubValueSec,
+                  onScrubChanged: (v) {
+                    setState(() => _scrubValueSec = v);
+                    _kickOsdTimer();
+                  },
+                  onScrubEnd: (v) {
+                    setState(() => _scrubValueSec = null);
+                    ctrl.seekTo(Duration(seconds: v.round()));
+                    _kickOsdTimer();
+                  },
                 )
               else
                 Row(
@@ -537,7 +450,7 @@ class _MobileFullscreenPlayerScreenState
                         _kickOsdTimer();
                       },
                       icon: Icon(
-                        state.isMuted
+                        isMuted
                             ? Icons.volume_off_rounded
                             : Icons.volume_up_rounded,
                         color: MobileColors.ink,
@@ -557,6 +470,195 @@ class _MobileFullscreenPlayerScreenState
           ),
         ),
       ),
+    );
+  }
+}
+
+class _MobileBufferingIndicator extends ConsumerWidget {
+  const _MobileBufferingIndicator();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isBuffering = ref.watch(
+      kromaControllerProvider.select((s) => s.isBuffering),
+    );
+    if (!isBuffering) return const SizedBox.shrink();
+    return const Center(
+      child: CircularProgressIndicator(
+        strokeWidth: 2.5,
+        color: MobileColors.ink,
+      ),
+    );
+  }
+}
+
+class _MobileResolutionPill extends ConsumerWidget {
+  const _MobileResolutionPill();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final badge = ref.watch(
+      kromaControllerProvider.select((s) => s.streamMetrics.resolutionBadge),
+    );
+    if (badge.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.symmetric(
+        horizontal: 7,
+        vertical: 3,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.black54,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: MobileColors.hairlineStrong),
+      ),
+      child: Text(
+        badge,
+        style: const TextStyle(
+          fontFamily: AppFonts.sans,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: MobileColors.ink,
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileVodSegmentLayer extends ConsumerWidget {
+  final bool osdVisible;
+  final VoidCallback onSkipIntro;
+  final VoidCallback onNextEpisode;
+
+  const _MobileVodSegmentLayer({
+    required this.osdVisible,
+    required this.onSkipIntro,
+    required this.onNextEpisode,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final seg = ref.watch(
+      kromaControllerProvider.select((s) {
+        final vod = s.playingVod;
+        if (vod == null || vod.contentType != MediaContentType.series) {
+          return (
+            showSkipIntro: false,
+            showNextEpisode: false,
+            nextCode: null as String?,
+            nextTitle: null as String?,
+          );
+        }
+        final segments = s.activeEpisodeSegments;
+        final nextEp = s.nextEpisode;
+        final showSkip = !s.vodPlaybackCompleted &&
+            (segments?.shouldShowSkipIntro(s.playbackPosition) ?? false);
+        final showNext = nextEp != null &&
+            (segments?.shouldShowNextEpisode(
+                  s.playbackPosition,
+                  duration: s.playbackDuration,
+                  hasNextEpisode: true,
+                  playbackCompleted: s.vodPlaybackCompleted,
+                ) ??
+                (s.vodPlaybackCompleted ||
+                    (s.playbackDuration >= const Duration(minutes: 5) &&
+                        s.playbackPosition > Duration.zero &&
+                        (s.playbackDuration - s.playbackPosition) <=
+                            const Duration(seconds: 45))));
+        return (
+          showSkipIntro: showSkip,
+          showNextEpisode: showNext,
+          nextCode: nextEp?.episodeCode,
+          nextTitle: nextEp?.title,
+        );
+      }),
+    );
+
+    return VodSegmentActionOverlay(
+      showSkipIntro: seg.showSkipIntro,
+      showNextEpisode: seg.showNextEpisode,
+      nextEpisodeCode: seg.nextCode,
+      nextEpisodeTitle: seg.nextTitle,
+      osdVisible: osdVisible,
+      onSkipIntro: onSkipIntro,
+      onNextEpisode: onNextEpisode,
+    );
+  }
+}
+
+class _MobileVodScrubBar extends ConsumerWidget {
+  final double? scrubValueSec;
+  final ValueChanged<double> onScrubChanged;
+  final ValueChanged<double> onScrubEnd;
+
+  const _MobileVodScrubBar({
+    required this.scrubValueSec,
+    required this.onScrubChanged,
+    required this.onScrubEnd,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final timing = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          position: s.playbackPosition,
+          duration: s.playbackDuration,
+        ),
+      ),
+    );
+    final totalSec = timing.duration.inSeconds.toDouble();
+    if (totalSec <= 0) return const SizedBox.shrink();
+    final currentSec =
+        (scrubValueSec ?? timing.position.inSeconds.toDouble())
+            .clamp(0.0, totalSec);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            activeTrackColor: MobileColors.accent,
+            inactiveTrackColor: Colors.white24,
+            thumbColor: MobileColors.ink,
+            trackHeight: 3.5,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 7,
+            ),
+          ),
+          child: Slider(
+            value: currentSec,
+            min: 0,
+            max: totalSec,
+            onChanged: onScrubChanged,
+            onChangeEnd: onScrubEnd,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(
+            children: [
+              Text(
+                _fmt(Duration(seconds: currentSec.round())),
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  color: MobileColors.ink,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                _fmt(timing.duration),
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  color: MobileColors.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

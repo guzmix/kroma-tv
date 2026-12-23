@@ -76,6 +76,43 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool _wasNextEpisodeVisible = false;
   DateTime? _lastBackPressAt;
 
+  void _handleVodSegmentVisibilityChanged({
+    required bool showSkipIntro,
+    required bool showNextEpisode,
+  }) {
+    final skipIntroAppeared = showSkipIntro && !_wasSkipIntroVisible;
+    final nextEpAppeared = showNextEpisode && !_wasNextEpisodeVisible;
+    final overlayDisappeared =
+        (_wasSkipIntroVisible && !showSkipIntro) ||
+            (_wasNextEpisodeVisible && !showNextEpisode);
+    _wasSkipIntroVisible = showSkipIntro;
+    _wasNextEpisodeVisible = showNextEpisode;
+
+    if (skipIntroAppeared || nextEpAppeared || overlayDisappeared) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || ref.read(kromaControllerProvider).isGuideOpen) return;
+        final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+        if (!isCurrent) return;
+        if (nextEpAppeared &&
+            !_osdBarNode.hasFocus &&
+            _nextEpisodeFocusNode.canRequestFocus) {
+          _nextEpisodeFocusNode.requestFocus();
+        } else if (skipIntroAppeared &&
+            !_osdBarNode.hasFocus &&
+            _skipIntroFocusNode.canRequestFocus) {
+          _skipIntroFocusNode.requestFocus();
+        } else if (overlayDisappeared &&
+            !showSkipIntro &&
+            !showNextEpisode &&
+            !_osdBarNode.hasFocus &&
+            !_videoSurfaceNode.hasFocus &&
+            _videoSurfaceNode.canRequestFocus) {
+          _videoSurfaceNode.requestFocus();
+        }
+      });
+    }
+  }
+
   static bool _isSelectKey(LogicalKeyboardKey key) =>
       key == LogicalKeyboardKey.enter ||
       key == LogicalKeyboardKey.numpadEnter ||
@@ -1106,78 +1143,47 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final layout = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          hasPlaylists: s.hasPlaylists,
+          isGuideOpen: s.isGuideOpen,
+          isLoadingData: s.isLoadingData,
+          activeSection: s.activeSection,
+          isSearchOpen: s.isSearchOpen,
+          pendingSearchQuery: s.pendingSearchQuery,
+          pendingSearchLiveOnly: s.pendingSearchLiveOnly,
+          hasActivePlayback: s.hasActivePlayback,
+          subtitleSettings: s.subtitleSettings,
+        ),
+      ),
+    );
     final ctrl = ref.read(kromaControllerProvider.notifier);
-    ref.listen(kromaControllerProvider, (previous, next) {
-      if (previous?.subtitleSettings.padding != next.subtitleSettings.padding) {
-        _videoKey.currentState
-            ?.setSubtitleViewPadding(next.subtitleSettings.padding);
-      }
-      final enteredVideoMode = next.hasActivePlayback &&
-          !next.isGuideOpen &&
-          (previous == null ||
-              !previous.hasActivePlayback ||
-              previous.isGuideOpen);
-      if (enteredVideoMode) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
-          _openAndFocusOsd();
-        });
-      }
-    });
 
-    final segments = state.activeEpisodeSegments;
-    final showSkipIntro = !state.isGuideOpen &&
-        state.playingVod != null &&
-        state.playingVod!.contentType == MediaContentType.series &&
-        !state.vodPlaybackCompleted &&
-        (segments?.shouldShowSkipIntro(state.playbackPosition) ?? false);
-    final showNextEpisode = !state.isGuideOpen &&
-        state.playingVod != null &&
-        state.playingVod!.contentType == MediaContentType.series &&
-        state.nextEpisode != null &&
-        (segments?.shouldShowNextEpisode(
-              state.playbackPosition,
-              duration: state.playbackDuration,
-              hasNextEpisode: true,
-              playbackCompleted: state.vodPlaybackCompleted,
-            ) ??
-            ((state.vodPlaybackCompleted) ||
-                (state.playbackDuration >= const Duration(minutes: 5) &&
-                    state.playbackPosition > Duration.zero &&
-                    (state.playbackDuration - state.playbackPosition) <=
-                        const Duration(seconds: 45))));
-
-    final skipIntroAppeared = showSkipIntro && !_wasSkipIntroVisible;
-    final nextEpAppeared = showNextEpisode && !_wasNextEpisodeVisible;
-    final overlayDisappeared =
-        (_wasSkipIntroVisible && !showSkipIntro) ||
-            (_wasNextEpisodeVisible && !showNextEpisode);
-    _wasSkipIntroVisible = showSkipIntro;
-    _wasNextEpisodeVisible = showNextEpisode;
-
-    if (skipIntroAppeared || nextEpAppeared || overlayDisappeared) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || state.isGuideOpen) return;
-        final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
-        if (!isCurrent) return;
-        if (nextEpAppeared &&
-            !_osdBarNode.hasFocus &&
-            _nextEpisodeFocusNode.canRequestFocus) {
-          _nextEpisodeFocusNode.requestFocus();
-        } else if (skipIntroAppeared &&
-            !_osdBarNode.hasFocus &&
-            _skipIntroFocusNode.canRequestFocus) {
-          _skipIntroFocusNode.requestFocus();
-        } else if (overlayDisappeared &&
-            !showSkipIntro &&
-            !showNextEpisode &&
-            !_osdBarNode.hasFocus &&
-            !_videoSurfaceNode.hasFocus &&
-            _videoSurfaceNode.canRequestFocus) {
-          _videoSurfaceNode.requestFocus();
+    ref.listen<EdgeInsets>(
+      kromaControllerProvider.select((s) => s.subtitleSettings.padding),
+      (previous, next) {
+        if (previous != next) {
+          _videoKey.currentState?.setSubtitleViewPadding(next);
         }
-      });
+      },
+    );
+    ref.listen<bool>(
+      kromaControllerProvider
+          .select((s) => s.hasActivePlayback && !s.isGuideOpen),
+      (previous, isVideoMode) {
+        if (isVideoMode && previous != true) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
+            _openAndFocusOsd();
+          });
+        }
+      },
+    );
+
+    if (layout.isGuideOpen && (_wasSkipIntroVisible || _wasNextEpisodeVisible)) {
+      _wasSkipIntroVisible = false;
+      _wasNextEpisodeVisible = false;
     }
 
     return PopScope(
@@ -1197,7 +1203,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         fit: StackFit.expand,
         children: [
           // MODE A: Full Dashboard (Live TV Guide | Movies Catalog | Series Catalog)
-          if (state.hasPlaylists && state.isGuideOpen)
+          if (layout.hasPlaylists && layout.isGuideOpen)
             Column(
               children: [
                 TopHeaderBar(
@@ -1219,7 +1225,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onToggleOsFullscreen: _toggleOsFullscreen,
                 ),
                 Expanded(
-                  child: switch (state.activeSection) {
+                  child: switch (layout.activeSection) {
                     AppSection.live => Focus(
                         focusNode: _liveGuideNode,
                         autofocus: true,
@@ -1299,13 +1305,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
 
           // MODE B: Video Only (Windowed Theater OR OS Monitor Fullscreen)
-          if (state.hasPlaylists && !state.isGuideOpen)
+          if (layout.hasPlaylists && !layout.isGuideOpen)
             Focus(
               focusNode: _videoSurfaceNode,
               autofocus: true,
               onKeyEvent: _handleVideoKeyEvent,
               child: VolumeScrollListener(
-                enabled: state.hasActivePlayback && !state.isSearchOpen,
+                enabled: layout.hasActivePlayback && !layout.isSearchOpen,
                 onVolumeDelta: (delta) {
                   ctrl.adjustVolume(delta);
                   _kickOsdTimer();
@@ -1320,127 +1326,28 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     onDoubleTap: _toggleOsFullscreen,
                     child: Container(
                       color: Colors.black,
-                      child: state.hasActivePlayback
+                      child: layout.hasActivePlayback
                           ? Video(
                               key: _videoKey,
                               controller: ctrl.videoController,
                               controls: NoVideoControls,
                               fill: Colors.black,
-                              subtitleViewConfiguration: state.subtitleSettings
+                              subtitleViewConfiguration: layout.subtitleSettings
                                   .toSubtitleViewConfiguration(),
                             )
                           : const SizedBox.shrink(),
                     ),
                   ),
-                  if (state.isBuffering && state.hasActivePlayback)
-                    ...[
-                      const Positioned.fill(
-                        child: ColoredBox(color: Colors.black),
-                      ),
-                      Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 11,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.canvas.withValues(alpha: 0.84),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Text(
-                                'Cargando ${state.playingVod?.cleanTitle ?? state.playingChannel?.name ?? ""}...',
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w500,
-                                  color: AppColors.ink,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  if (state.errorMessage != null)
-                    Positioned(
-                      top: 24,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.surface.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(
-                              color: AppColors.onAirRed.withValues(alpha: 0.55),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.wifi_off_rounded,
-                                color: AppColors.onAirRed,
-                                size: 17,
-                              ),
-                              const SizedBox(width: 10),
-                              ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 460),
-                                child: Text(
-                                  state.errorMessage!,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 12.5,
-                                    color: AppColors.ink,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              TextButton(
-                                onPressed: () {
-                                  if (state.playingVod != null) {
-                                    ctrl.retryCurrentVod();
-                                  } else if (state.playingChannel != null) {
-                                    ctrl.playChannel(state.playingChannel!);
-                                  }
-                                },
-                                style: TextButton.styleFrom(
-                                  foregroundColor: AppColors.ink,
-                                ),
-                                child: const Text('Reintentar'),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  VodSegmentActionOverlay(
-                    showSkipIntro: showSkipIntro,
-                    showNextEpisode: showNextEpisode,
-                    nextEpisodeCode: state.nextEpisode?.episodeCode,
-                    nextEpisodeTitle: state.nextEpisode?.title,
+                  const _PlayerBufferingOverlay(),
+                  const _PlayerErrorBanner(),
+                  _PlayerVodSegmentLayer(
                     osdVisible: _osdVisible,
                     skipIntroFocusNode: _skipIntroFocusNode,
                     nextEpisodeFocusNode: _nextEpisodeFocusNode,
                     onSkipIntro: ctrl.skipIntro,
                     onNextEpisode: ctrl.playNextEpisode,
                     onMoveDownToOsd: _openAndFocusOsd,
+                    onVisibilityChanged: _handleVodSegmentVisibilityChanged,
                   ),
                   Positioned(
                     left: 0,
@@ -1474,16 +1381,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             ),
 
           // Global Search Overlay
-          if (state.isSearchOpen)
+          if (layout.isSearchOpen)
             QuickSearchOverlay(
-              initialQuery: state.pendingSearchQuery,
-              initialLiveTab: state.pendingSearchLiveOnly,
+              initialQuery: layout.pendingSearchQuery,
+              initialLiveTab: layout.pendingSearchLiveOnly,
               onOpenMovieDetail: _openMovieDetail,
               onOpenSeriesDetail: _openSeriesDetail,
             ),
 
           // First-run Onboarding when no playlists exist
-          if (!state.isLoadingData && !state.hasPlaylists)
+          if (!layout.isLoadingData && !layout.hasPlaylists)
             Container(
               color: AppColors.canvas,
               alignment: Alignment.center,
@@ -1491,45 +1398,269 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
               child: const PlaylistSetupDialog(isFirstRun: true),
             ),
 
-          // Non-intrusive Status Toast
-          if (state.statusToast != null)
-            Positioned(
-              top: 62,
-              left: 0,
-              right: 0,
-              child: IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 9,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceElevated.withValues(alpha: 0.96),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.hairlineStrong),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.5),
-                          blurRadius: 16,
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      state.statusToast!,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: AppColors.ink,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          // Non-intrusive Status Toast (isolated via ref.select)
+          const _PlayerStatusToast(),
         ],
       ),
       ),
+      ),
+    );
+  }
+}
+
+class _PlayerBufferingOverlay extends ConsumerWidget {
+  const _PlayerBufferingOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final buf = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          show: s.isBuffering && s.hasActivePlayback,
+          label: s.playingVod?.cleanTitle ?? s.playingChannel?.name ?? '',
+        ),
+      ),
+    );
+    if (!buf.show) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: Colors.black),
+          Center(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 18,
+                vertical: 11,
+              ),
+              decoration: BoxDecoration(
+                color: AppColors.canvas.withValues(alpha: 0.84),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    'Cargando ${buf.label}...',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: AppColors.ink,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlayerErrorBanner extends ConsumerWidget {
+  const _PlayerErrorBanner();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final err = ref.watch(
+      kromaControllerProvider.select((s) => s.errorMessage),
+    );
+    if (err == null) return const SizedBox.shrink();
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    return Positioned(
+      top: 24,
+      left: 0,
+      right: 0,
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 10,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.surface.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: AppColors.onAirRed.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.wifi_off_rounded,
+                color: AppColors.onAirRed,
+                size: 17,
+              ),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: Text(
+                  err,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: AppColors.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              TextButton(
+                onPressed: () {
+                  final s = ref.read(kromaControllerProvider);
+                  if (s.playingVod != null) {
+                    ctrl.retryCurrentVod();
+                  } else if (s.playingChannel != null) {
+                    ctrl.playChannel(s.playingChannel!);
+                  }
+                },
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.ink,
+                ),
+                child: const Text('Reintentar'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerVodSegmentLayer extends ConsumerWidget {
+  final bool osdVisible;
+  final FocusNode skipIntroFocusNode;
+  final FocusNode nextEpisodeFocusNode;
+  final VoidCallback onSkipIntro;
+  final VoidCallback onNextEpisode;
+  final VoidCallback onMoveDownToOsd;
+  final void Function({
+    required bool showSkipIntro,
+    required bool showNextEpisode,
+  }) onVisibilityChanged;
+
+  const _PlayerVodSegmentLayer({
+    required this.osdVisible,
+    required this.skipIntroFocusNode,
+    required this.nextEpisodeFocusNode,
+    required this.onSkipIntro,
+    required this.onNextEpisode,
+    required this.onMoveDownToOsd,
+    required this.onVisibilityChanged,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final seg = ref.watch(
+      kromaControllerProvider.select((s) {
+        final isSeriesVod = !s.isGuideOpen &&
+            s.playingVod != null &&
+            s.playingVod!.contentType == MediaContentType.series;
+        if (!isSeriesVod) {
+          return (
+            showSkipIntro: false,
+            showNextEpisode: false,
+            nextCode: null as String?,
+            nextTitle: null as String?,
+          );
+        }
+        final segments = s.activeEpisodeSegments;
+        final nextEp = s.nextEpisode;
+        final showSkip = !s.vodPlaybackCompleted &&
+            (segments?.shouldShowSkipIntro(s.playbackPosition) ?? false);
+        final showNext = nextEp != null &&
+            (segments?.shouldShowNextEpisode(
+                  s.playbackPosition,
+                  duration: s.playbackDuration,
+                  hasNextEpisode: true,
+                  playbackCompleted: s.vodPlaybackCompleted,
+                ) ??
+                (s.vodPlaybackCompleted ||
+                    (s.playbackDuration >= const Duration(minutes: 5) &&
+                        s.playbackPosition > Duration.zero &&
+                        (s.playbackDuration - s.playbackPosition) <=
+                            const Duration(seconds: 45))));
+        return (
+          showSkipIntro: showSkip,
+          showNextEpisode: showNext,
+          nextCode: nextEp?.episodeCode,
+          nextTitle: nextEp?.title,
+        );
+      }),
+    );
+
+    onVisibilityChanged(
+      showSkipIntro: seg.showSkipIntro,
+      showNextEpisode: seg.showNextEpisode,
+    );
+
+    return VodSegmentActionOverlay(
+      showSkipIntro: seg.showSkipIntro,
+      showNextEpisode: seg.showNextEpisode,
+      nextEpisodeCode: seg.nextCode,
+      nextEpisodeTitle: seg.nextTitle,
+      osdVisible: osdVisible,
+      skipIntroFocusNode: skipIntroFocusNode,
+      nextEpisodeFocusNode: nextEpisodeFocusNode,
+      onSkipIntro: onSkipIntro,
+      onNextEpisode: onNextEpisode,
+      onMoveDownToOsd: onMoveDownToOsd,
+    );
+  }
+}
+
+class _PlayerStatusToast extends ConsumerWidget {
+  const _PlayerStatusToast();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final toast = ref.watch(
+      kromaControllerProvider.select((s) => s.statusToast),
+    );
+    if (toast == null) return const SizedBox.shrink();
+    return Positioned(
+      top: 62,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 9,
+            ),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceElevated.withValues(alpha: 0.96),
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: AppColors.hairlineStrong),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.5),
+                  blurRadius: 16,
+                ),
+              ],
+            ),
+            child: Text(
+              toast,
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: AppColors.ink,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
