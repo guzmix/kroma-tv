@@ -109,7 +109,7 @@ class SportsEventsService {
     EspnCompetitionConfig(
       slug: 'football/nfl',
       label: 'NFL',
-      sport: SportKind.other,
+      sport: SportKind.americanFootball,
     ),
     EspnCompetitionConfig(
       slug: 'racing/f1',
@@ -119,12 +119,12 @@ class SportsEventsService {
     EspnCompetitionConfig(
       slug: 'tennis/atp',
       label: 'Tenis',
-      sport: SportKind.other,
+      sport: SportKind.tennis,
     ),
     EspnCompetitionConfig(
       slug: 'tennis/wta',
       label: 'WTA',
-      sport: SportKind.other,
+      sport: SportKind.tennis,
     ),
     EspnCompetitionConfig(
       slug: 'mma/ufc',
@@ -912,9 +912,17 @@ class SportsEventsService {
     return switch (kind) {
       SportKind.basketball => tsdbSport == 'basketball',
       SportKind.football => tsdbSport == 'soccer' || tsdbSport == 'football',
+      SportKind.americanFootball =>
+        tsdbSport == 'american football' || tsdbSport == 'american_football',
+      SportKind.tennis => tsdbSport == 'tennis',
+      SportKind.padel => tsdbSport == 'padel',
       SportKind.motorsport => tsdbSport == 'motorsport',
       SportKind.other =>
-        tsdbSport != 'soccer' && tsdbSport != 'basketball',
+        tsdbSport != 'soccer' &&
+            tsdbSport != 'basketball' &&
+            tsdbSport != 'american football' &&
+            tsdbSport != 'tennis' &&
+            tsdbSport != 'padel',
     };
   }
 
@@ -1742,10 +1750,16 @@ class SportsEventsService {
         comp.contains('eurocup')) {
       return const ['nba', 'movistardeportes', 'mdeportes', 'vamos'];
     }
-    if (comp.contains('nfl')) {
+    if (comp.contains('nfl') || event.sport == SportKind.americanFootball) {
       return const ['nfl', 'movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
     }
-    if (comp.contains('tenis') || comp.contains('wta') || comp.contains('atp')) {
+    if (comp.contains('padel') || event.sport == SportKind.padel) {
+      return const ['padel', 'redbull', 'movistardeportes', 'mdeportes', 'vamos'];
+    }
+    if (comp.contains('tenis') ||
+        comp.contains('wta') ||
+        comp.contains('atp') ||
+        event.sport == SportKind.tennis) {
       return const ['eurosport', 'movistardeportes', 'mdeportes', 'vamos'];
     }
     if (comp.contains('ufc')) {
@@ -1781,23 +1795,27 @@ class SportsEventsService {
         combined.contains('acb');
   }
 
-  /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) when multiple
-  /// variants of the same logical channel are grouped under one title.
+  /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) and empty
+  /// brackets (`()`, `[]`, `{}`) when displaying a logical channel title.
   static String cleanLogicalChannelName(String rawName, int variantCount) {
     final cleaned = ChannelNameNormalizer.cleanDisplayName(rawName);
-    if (variantCount <= 1) return cleaned;
-    final stripped = cleaned
-        .replaceAll(
-          RegExp(
-            r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(RegExp(r'\s{2,}'), ' ')
+    var result = cleaned;
+    if (variantCount > 1) {
+      result = result.replaceAll(
+        RegExp(
+          r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
+          caseSensitive: false,
+        ),
+        '',
+      );
+    }
+    final sanitized = result
+        .replaceAll(RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]'), ' ')
+        .replaceAll(RegExp(r'^[\|\-:\s]+'), '')
         .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
+        .replaceAll(RegExp(r'\s{2,}'), ' ')
         .trim();
-    return stripped.isNotEmpty ? stripped : cleaned;
+    return sanitized.isNotEmpty ? sanitized : cleaned;
   }
 
   // =========================================================================
@@ -2519,6 +2537,15 @@ class SportsEventsService {
   }
 
   static SportKind _detectSportKind(String norm) {
+    if (_isPadelText(norm)) {
+      return SportKind.padel;
+    }
+    if (norm.contains('nfl') ||
+        norm.contains('super bowl') ||
+        norm.contains('futbol americano') ||
+        norm.contains('american football')) {
+      return SportKind.americanFootball;
+    }
     if (norm.contains('euroliga') ||
         norm.contains('euroleague') ||
         norm.contains('baloncesto') ||
@@ -2546,12 +2573,14 @@ class SportsEventsService {
         norm.contains('australian open') ||
         norm.contains('open de australia') ||
         norm.contains('copa davis') ||
-        norm.contains('ufc') ||
+        norm.contains('masters 1000')) {
+      return SportKind.tennis;
+    }
+    if (norm.contains('ufc') ||
         norm.contains('boxeo') ||
         norm.contains('tour de francia') ||
         norm.contains('vuelta a espana') ||
-        norm.contains('giro de italia') ||
-        norm.contains('nfl')) {
+        norm.contains('giro de italia')) {
       return SportKind.other;
     }
     if (norm.contains('futbol') ||
