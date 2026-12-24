@@ -10,6 +10,7 @@ import '../../../core/utils/app_log.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/stremio_addon.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/person_photo_resolver.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../addons/stremio_streams_dialog.dart';
 import '../vod_detail_logic.dart';
@@ -489,6 +490,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
       });
       _focusNodeSoon(_retryFocusNode);
     }
+    unawaited(PersonPhotoResolver.instance.prefetchSeriesCast(_series.seriesName));
     final needsCast = !_series.metadataFetched ||
         _series.castNames == null ||
         _series.castNames!.isEmpty;

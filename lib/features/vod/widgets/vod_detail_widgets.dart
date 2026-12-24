@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -9,6 +10,7 @@ import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/person_photo_resolver.dart';
 import '../../mobile/mobile_theme.dart';
 import '../vod_detail_logic.dart';
 
@@ -879,6 +881,7 @@ class VodCastRail extends StatelessWidget {
   final List<String> cast;
   final VodDetailPalette palette;
   final ValueChanged<String> onSelectPerson;
+  final PersonPhotoResolver? photoResolver;
 
   const VodCastRail({
     super.key,
@@ -886,6 +889,7 @@ class VodCastRail extends StatelessWidget {
     required this.cast,
     required this.palette,
     required this.onSelectPerson,
+    this.photoResolver,
   });
 
   @override
@@ -939,18 +943,10 @@ class VodCastRail extends StatelessWidget {
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        CircleAvatar(
-                          radius: 20,
-                          backgroundColor: palette.surfaceElevated,
-                          child: Text(
-                            _initials(person.name),
-                            style: TextStyle(
-                              fontFamily: AppFonts.display,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: palette.ink,
-                            ),
-                          ),
+                        VodPersonAvatar(
+                          name: person.name,
+                          palette: palette,
+                          resolver: photoResolver,
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -999,14 +995,128 @@ class VodCastRail extends StatelessWidget {
     );
   }
 
-  String _initials(String name) {
-    final parts =
-        name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    if (parts.isEmpty) return '?';
-    if (parts.length == 1) {
-      return parts.first.substring(0, 1).toUpperCase();
+}
+
+String vodPersonInitials(String name) {
+  final parts =
+      name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return '?';
+  if (parts.length == 1) {
+    return parts.first.substring(0, 1).toUpperCase();
+  }
+  return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+}
+
+/// Circular cast/crew avatar that resolves a headshot lazily and falls back
+/// to initials while loading, when no photo exists, or if the image fails.
+class VodPersonAvatar extends StatefulWidget {
+  final String name;
+  final VodDetailPalette palette;
+  final PersonPhotoResolver? resolver;
+  final double radius;
+
+  const VodPersonAvatar({
+    super.key,
+    required this.name,
+    required this.palette,
+    this.resolver,
+    this.radius = 20,
+  });
+
+  @override
+  State<VodPersonAvatar> createState() => _VodPersonAvatarState();
+}
+
+class _VodPersonAvatarState extends State<VodPersonAvatar> {
+  String? _url;
+  bool _imageFailed = false;
+
+  PersonPhotoResolver get _resolver =>
+      widget.resolver ?? PersonPhotoResolver.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _url = _resolver.cachedUrl(widget.name);
+    unawaited(_resolve());
+  }
+
+  @override
+  void didUpdateWidget(covariant VodPersonAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.name != widget.name) {
+      _imageFailed = false;
+      _url = _resolver.cachedUrl(widget.name);
+      unawaited(_resolve());
     }
-    return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+  }
+
+  Future<void> _resolve() async {
+    final url = await _resolver.resolve(widget.name);
+    if (!mounted) return;
+    if (url != _url) {
+      setState(() => _url = url);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initials = vodPersonInitials(widget.name);
+    final fallback = CircleAvatar(
+      radius: widget.radius,
+      backgroundColor: widget.palette.surfaceElevated,
+      child: Text(
+        initials,
+        style: TextStyle(
+          fontFamily: AppFonts.display,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          color: widget.palette.ink,
+        ),
+      ),
+    );
+
+    final url = _url?.trim() ?? '';
+    if (_imageFailed || url.isEmpty) return fallback;
+
+    Widget image;
+    if (url.startsWith('file://')) {
+      final file = File(url.substring(7));
+      if (!file.existsSync()) return fallback;
+      image = Image.memory(
+        file.readAsBytesSync(),
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -0.35),
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _imageFailed = true);
+          });
+          return fallback;
+        },
+      );
+    } else {
+      image = CachedNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -0.35),
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        fadeInDuration: const Duration(milliseconds: 120),
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
+      );
+    }
+
+    return ClipOval(
+      child: SizedBox(
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        child: image,
+      ),
+    );
   }
 }
 

@@ -1,10 +1,15 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
+import 'package:kroma_tv/data/services/person_photo_resolver.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_detail_widgets.dart';
 import 'package:kroma_tv/features/mobile/mobile_vod_detail.dart';
 import 'package:kroma_tv/features/vod/vod_detail_logic.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_detail_dialogs.dart';
@@ -616,4 +621,77 @@ void main() {
     expect(find.text('Temporada 1'), findsOneWidget);
     expect(find.byKey(const ValueKey('mobile_series_episodes_list')), findsOneWidget);
   });
+
+  testWidgets('cast rail renders resolved photos and falls back to initials',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 720));
+    final resolver = _FakePhotoResolver({
+      'Zendaya': 'https://images.test/zendaya.jpg',
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: VodCastRail(
+            directors: const ['Denis Villeneuve'],
+            cast: const ['Zendaya', 'Timothée Chalamet'],
+            palette: VodDetailPalette.tv,
+            photoResolver: resolver,
+            onSelectPerson: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.byType(VodPersonAvatar), findsNWidgets(3));
+    expect(find.text('DV'), findsOneWidget);
+    expect(find.text('TC'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is CachedNetworkImage &&
+            widget.imageUrl == 'https://images.test/zendaya.jpg',
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('mobile cast rail keeps initials when no photo is available',
+      (tester) async {
+    await _setSurface(tester, const Size(412, 915));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark(),
+        home: Scaffold(
+          body: VodCastRail(
+            directors: const [],
+            cast: const ['Bryan Cranston'],
+            palette: VodDetailPalette.mobile,
+            photoResolver: _FakePhotoResolver(const {}),
+            onSelectPerson: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('BC'), findsOneWidget);
+    expect(find.byType(CachedNetworkImage), findsNothing);
+  });
+}
+
+class _FakePhotoResolver extends PersonPhotoResolver {
+  final Map<String, String> photos;
+
+  _FakePhotoResolver(this.photos)
+      : super(httpClient: MockClient((_) async => http.Response('[]', 200)));
+
+  @override
+  Future<String?> resolve(String name) async => photos[name];
+
+  @override
+  String? cachedUrl(String name) => photos[name];
 }

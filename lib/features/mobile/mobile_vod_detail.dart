@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/utils/app_log.dart';
 import '../../data/models/stremio_addon.dart';
 import '../../data/models/vod_item.dart';
+import '../../data/services/person_photo_resolver.dart';
 import '../../player/iptv_player_controller.dart';
 import '../addons/stremio_streams_dialog.dart';
 import '../vod/vod_detail_logic.dart';
@@ -431,6 +432,7 @@ class _MobileSeriesDetailSheetState
       final pref = await loadVodAntiSpoilerPref();
       if (mounted) setState(() => _antiSpoiler = pref);
     }());
+    unawaited(PersonPhotoResolver.instance.prefetchSeriesCast(_series.seriesName));
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final repo = ref.read(iptvRepositoryProvider);
     final enrichedFuture = ctrl.enrichSeriesIfNeeded(_series);
