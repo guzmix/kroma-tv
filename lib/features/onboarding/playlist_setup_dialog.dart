@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/app_log.dart';
 import '../../core/widgets/tv_focusable.dart';
+import '../../data/models/epg_update_status.dart';
 import '../../data/models/playlist_source.dart';
 import '../../data/services/account_sync_service.dart';
 import '../../player/iptv_player_controller.dart';
@@ -43,6 +45,22 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
   bool _isBusy = false;
   String? _progressText;
   String? _errorText;
+  EpgUpdateStatus _epgStatus = const EpgUpdateStatus.never();
+
+  @override
+  void initState() {
+    super.initState();
+    _loadEpgStatus();
+  }
+
+  Future<void> _loadEpgStatus() async {
+    try {
+      final status = await ref.read(iptvRepositoryProvider).getEpgUpdateStatus();
+      if (mounted) setState(() => _epgStatus = status);
+    } catch (e, st) {
+      AppLog.swallowed('Failed to load EPG update status', e, st);
+    }
+  }
 
   @override
   void dispose() {
@@ -77,10 +95,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
             .reloadLibrary(autoSelectFirstGroup: true);
       }
       ref.read(accountSyncProvider.notifier).scheduleBackgroundPush();
+      await _loadEpgStatus();
       if (mounted && !widget.isFirstRun) {
         Navigator.of(context).pop(true);
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppLog.swallowed('Playlist import failed', e, st);
       if (mounted) {
         setState(() {
           _errorText = e.toString().replaceFirst('Exception: ', '');
@@ -515,7 +535,7 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
           TvTextField(
             controller: _m3uEpgCtrl,
             enabled: !_isBusy,
-            labelText: 'URL EPG XMLTV (opcional)',
+            labelText: 'URL EPG XMLTV (opcional, varias separadas por coma)',
             hintText: 'https://ejemplo.com/epg.xml.gz',
           ),
           const SizedBox(height: 10),
@@ -654,6 +674,78 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
     );
   }
 
+  Future<void> _editPlaylistEpg(PlaylistSource playlist) async {
+    final ctrl = TextEditingController(text: playlist.epgUrl ?? '');
+    final next = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text(
+            'URL de la guía EPG',
+            style: TextStyle(color: AppColors.ink, fontSize: 16),
+          ),
+          content: SizedBox(
+            width: 420,
+            child: TvTextField(
+              controller: ctrl,
+              labelText: 'XMLTV (varias URLs separadas por coma o espacio)',
+              hintText: 'https://www.dropbox.com/s/.../epg.xml?dl=1',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
+              child: const Text('Guardar'),
+            ),
+          ],
+        );
+      },
+    );
+    ctrl.dispose();
+    if (next == null || playlist.id == null) return;
+    try {
+      await ref.read(iptvRepositoryProvider).updatePlaylistEpgUrl(
+            playlist,
+            next.isEmpty ? '' : next,
+          );
+      await ref.read(kromaControllerProvider.notifier).reloadLibrary();
+      if (next.isNotEmpty) {
+        setState(() {
+          _isBusy = true;
+          _errorText = null;
+          _progressText = 'Actualizando guía EPG...';
+        });
+        try {
+          await ref.read(iptvRepositoryProvider).syncEpgUrl(
+                next,
+                userAgent: playlist.userAgent,
+                offsetMinutes: playlist.epgOffsetMinutes,
+                playlistId: playlist.id,
+                onProgress: (p) {
+                  if (mounted) setState(() => _progressText = p.message);
+                },
+              );
+          await ref.read(kromaControllerProvider.notifier).reloadLibrary();
+        } finally {
+          if (mounted) setState(() => _isBusy = false);
+        }
+      }
+      await _loadEpgStatus();
+    } catch (e, st) {
+      AppLog.swallowed('Failed to update playlist EPG URL', e, st);
+      if (mounted) {
+        setState(() {
+          _errorText = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
+    }
+  }
+
   Widget _buildPlaylistsTab(List<PlaylistSource> playlists) {
     final activeId = ref.watch(kromaControllerProvider).activePlaylistId;
     if (playlists.isEmpty) {
@@ -664,7 +756,46 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
         ),
       );
     }
-    return ListView.separated(
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: AppColors.surfaceElevated,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Última actualización EPG',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _epgStatus.displayLine,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: _epgStatus.success || _epgStatus.lastUpdatedMs == null
+                        ? AppColors.inkSecondary
+                        : AppColors.onAirRed,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView.separated(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       itemCount: playlists.length,
       separatorBuilder: (_, _) => const Divider(
@@ -745,6 +876,17 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                                 color: AppColors.inkMuted,
                               ),
                             ),
+                            Text(
+                              (pl.epgUrl != null && pl.epgUrl!.isNotEmpty)
+                                  ? 'EPG: ${pl.epgUrl}'
+                                  : 'EPG: se detectará desde url-tvg / x-tvg-url',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppColors.inkMuted,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -752,6 +894,12 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
                   ),
                 ),
               ),
+            ),
+            IconButton(
+              tooltip: 'Editar URL EPG',
+              icon: const Icon(Icons.live_tv_outlined, size: 19),
+              color: AppColors.inkSecondary,
+              onPressed: _isBusy ? null : () => _editPlaylistEpg(pl),
             ),
             IconButton(
               tooltip: 'Actualizar lista y EPG',
@@ -796,6 +944,9 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
           ],
         );
       },
+          ),
+        ),
+      ],
     );
   }
 }

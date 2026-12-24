@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 
 import '../../core/utils/channel_name_normalizer.dart';
+import '../../core/utils/epg_url_utils.dart';
 import '../models/channel.dart';
 import '../models/vod_item.dart';
 import '../services/vod_taxonomy.dart';
@@ -130,21 +131,10 @@ class M3uParser {
       if (line.isEmpty) continue;
 
       if (line.startsWith('#EXTM3U')) {
-        for (final match in _attrRegex.allMatches(line)) {
-          final key = match.group(1)?.toLowerCase() ?? '';
-          final val = (match.group(2) ?? match.group(3) ?? '').trim();
-          if ((key == 'url-tvg' || key == 'x-tvg-url' || key == 'tvg-url') &&
-              val.isNotEmpty) {
-            for (final u in val.split(',')) {
-              final clean = u.trim();
-              if (clean.startsWith('http://') || clean.startsWith('https://')) {
-                if (!detectedEpgUrls.contains(clean)) {
-                  detectedEpgUrls.add(clean);
-                }
-              }
-            }
-          }
-        }
+        EpgUrlUtils.addAll(
+          detectedEpgUrls,
+          EpgUrlUtils.extractFromExtM3uLine(line),
+        );
         continue;
       }
 

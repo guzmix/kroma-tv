@@ -9,6 +9,7 @@ import '../../core/utils/platform_capabilities.dart';
 import '../db/app_database.dart';
 import '../models/channel.dart';
 import '../models/epg_program.dart';
+import '../models/epg_update_status.dart';
 import '../models/playlist_source.dart';
 import '../models/subtitle_settings.dart';
 import '../models/vod_audio_subtitle_pref.dart';
@@ -17,9 +18,12 @@ import '../services/episode_segments_service.dart';
 import '../parsers/m3u_parser.dart';
 import '../parsers/xmltv_parser.dart';
 import '../parsers/xtream_client.dart';
+import '../services/epg_http_client.dart';
 import '../services/media_metadata_service.dart';
 import '../services/vod_taxonomy.dart';
 import '../../core/utils/app_log.dart';
+import '../../core/utils/epg_channel_matcher.dart';
+import '../../core/utils/epg_url_utils.dart';
 
 class ImportProgress {
   final String message;
@@ -36,6 +40,7 @@ class ImportProgress {
 class IptvRepository {
   final AppDatabase _db;
   final http.Client? xtreamHttpClient;
+  final http.Client? epgHttpClient;
   final Duration xtreamTimeout;
   final Duration xtreamRetryBackoff;
   final int xtreamMaxAttempts;
@@ -43,6 +48,7 @@ class IptvRepository {
   IptvRepository({
     AppDatabase? db,
     this.xtreamHttpClient,
+    this.epgHttpClient,
     this.xtreamTimeout = const Duration(seconds: 20),
     this.xtreamRetryBackoff = const Duration(milliseconds: 500),
     this.xtreamMaxAttempts = 3,
@@ -115,6 +121,19 @@ class IptvRepository {
   Future<void> deletePlaylist(int playlistId) => _db.deletePlaylist(playlistId);
 
   Future<int> getEpgProgramCount() => _db.getEpgProgramCount();
+
+  Future<EpgUpdateStatus> getEpgUpdateStatus() => _db.getEpgUpdateStatus();
+
+  Future<void> saveEpgUpdateStatus(EpgUpdateStatus status) =>
+      _db.saveEpgUpdateStatus(status);
+
+  Future<List<Channel>> getAllLiveChannels({int? playlistId}) =>
+      _db.getAllLiveChannels(playlistId: playlistId);
+
+  Future<void> updatePlaylistEpgUrl(PlaylistSource source, String? epgUrl) async {
+    final saved = source.copyWith(epgUrl: epgUrl);
+    await _db.updatePlaylist(saved);
+  }
 
   Future<List<Channel>> getChannelVariants(Channel channel) =>
       _db.getChannelVariants(channel);
@@ -753,16 +772,21 @@ class IptvRepository {
 
     if (saved.type == PlaylistType.m3uUrl) {
       onProgress?.call(const ImportProgress('Descargando lista M3U...'));
-      final resp = await http
-          .get(
-            Uri.parse(saved.urlOrPath),
-            headers: {'User-Agent': saved.userAgent},
-          )
-          .timeout(AppConstants.playlistFetchTimeout);
-      if (resp.statusCode != 200) {
-        throw Exception('No se pudo descargar la lista M3U (HTTP ${resp.statusCode}).');
+      final downloader = EpgHttpClient(
+        client: epgHttpClient,
+        timeout: AppConstants.playlistFetchTimeout,
+      );
+      late final List<int> m3uBytes;
+      try {
+        final downloaded = await downloader.download(
+          saved.urlOrPath,
+          userAgent: saved.userAgent,
+        );
+        m3uBytes = downloaded.bytes;
+      } finally {
+        if (epgHttpClient == null) downloader.close();
       }
-      final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      final body = _decodeUtf8(m3uBytes);
       onProgress?.call(
         const ImportProgress('Analizando TV, Películas y Series en segundo plano...'),
       );
@@ -775,7 +799,7 @@ class IptvRepository {
       parsedVod = parsed.vodItems;
       if ((detectedEpgUrl == null || detectedEpgUrl.isEmpty) &&
           parsed.detectedEpgUrls.isNotEmpty) {
-        detectedEpgUrl = parsed.detectedEpgUrls.first;
+        detectedEpgUrl = EpgUrlUtils.joinUrls(parsed.detectedEpgUrls);
       }
 
       // Auto-detect Xtream Codes credentials embedded in playlist URL or channel stream URLs
@@ -810,7 +834,7 @@ class IptvRepository {
         throw Exception('El archivo local no existe: ${saved.urlOrPath}');
       }
       final bytes = await file.readAsBytes();
-      final body = utf8.decode(bytes, allowMalformed: true);
+      final body = _decodeUtf8(bytes);
       onProgress?.call(
         const ImportProgress('Analizando TV, Películas y Series en segundo plano...'),
       );
@@ -823,7 +847,7 @@ class IptvRepository {
       parsedVod = parsed.vodItems;
       if ((detectedEpgUrl == null || detectedEpgUrl.isEmpty) &&
           parsed.detectedEpgUrls.isNotEmpty) {
-        detectedEpgUrl = parsed.detectedEpgUrls.first;
+        detectedEpgUrl = EpgUrlUtils.joinUrls(parsed.detectedEpgUrls);
       }
 
       detectedXtream = XtreamClient.detectCredentials(
@@ -892,10 +916,11 @@ class IptvRepository {
           detectedEpgUrl,
           userAgent: saved.userAgent,
           offsetMinutes: saved.epgOffsetMinutes,
+          playlistId: playlistId,
           onProgress: onProgress,
         );
       } catch (e, st) {
-        AppLog.swallowed('lib/data/repositories/iptv_repository.dart: swallowed error', e, st);
+        AppLog.swallowed('Remote EPG sync failed after playlist import', e, st);
         // Keep channels usable even if remote EPG temporarily fails
         onProgress?.call(
           ImportProgress(
@@ -913,32 +938,152 @@ class IptvRepository {
     String epgUrl, {
     String userAgent = AppConstants.defaultUserAgent,
     int offsetMinutes = 0,
+    int? playlistId,
+    void Function(ImportProgress progress)? onProgress,
+  }) {
+    return syncEpgUrls(
+      EpgUrlUtils.splitUrls(epgUrl),
+      userAgent: userAgent,
+      offsetMinutes: offsetMinutes,
+      playlistId: playlistId,
+      onProgress: onProgress,
+    );
+  }
+
+  Future<int> syncEpgUrls(
+    List<String> epgUrls, {
+    String userAgent = AppConstants.defaultUserAgent,
+    int offsetMinutes = 0,
+    int? playlistId,
     void Function(ImportProgress progress)? onProgress,
   }) async {
-    onProgress?.call(const ImportProgress('Descargando guía EPG XMLTV...'));
-    final resp = await http
-        .get(Uri.parse(epgUrl), headers: {'User-Agent': userAgent})
-        .timeout(AppConstants.epgFetchTimeout);
-    if (resp.statusCode != 200) {
-      throw Exception('Error descargando EPG (HTTP ${resp.statusCode}).');
+    final urls = <String>[];
+    EpgUrlUtils.addAll(urls, epgUrls.expand(EpgUrlUtils.splitUrls));
+    if (urls.isEmpty) {
+      throw Exception('No hay ninguna URL XMLTV válida para actualizar.');
     }
 
-    onProgress?.call(
-      const ImportProgress('Descomprimiendo y analizando programas EPG...'),
-    );
-    final parsed = await XmltvParser.parseBytesAsync(
-      resp.bodyBytes,
-      offsetMinutes: offsetMinutes,
+    // Keep programmes for every loaded playlist so a single-list refresh
+    // cannot wipe EPG rows that other lists still need.
+    final channels = await _db.getAllLiveChannels();
+    final hints = channels
+        .map(
+          (c) => EpgPlaylistChannelHint(
+            tvgId: c.tvgId,
+            displayName: c.name,
+          ),
+        )
+        .toList(growable: false);
+
+    final downloader = EpgHttpClient(
+      client: epgHttpClient,
+      timeout: AppConstants.epgFetchTimeout,
     );
 
-    onProgress?.call(
-      ImportProgress(
-        'Guardando ${parsed.programs.length} programas en guía local...',
-        epgProgramsCount: parsed.programs.length,
-      ),
+    final mergedPrograms = <EpgProgram>[];
+    final mergedAliases = <String, String>{};
+    Object? lastError;
+    var successCount = 0;
+
+    try {
+      for (var i = 0; i < urls.length; i++) {
+        final url = urls[i];
+        onProgress?.call(
+          ImportProgress(
+            urls.length == 1
+                ? 'Descargando guía EPG XMLTV...'
+                : 'Descargando guía EPG XMLTV (${i + 1}/${urls.length})...',
+          ),
+        );
+        try {
+          final downloaded = await downloader.download(
+            url,
+            userAgent: userAgent,
+          );
+          onProgress?.call(
+            const ImportProgress('Descomprimiendo y analizando programas EPG...'),
+          );
+          final parsed = await XmltvParser.parseBytesAsync(
+            downloaded.bytes,
+            offsetMinutes: offsetMinutes,
+            playlistChannels: hints.isEmpty ? null : hints,
+          );
+          mergedPrograms.addAll(parsed.programs);
+          parsed.normalizedToChannelId.forEach((key, value) {
+            mergedAliases.putIfAbsent(key, () => value);
+          });
+          successCount++;
+        } catch (e, st) {
+          lastError = e;
+          AppLog.swallowed('EPG download/parse failed for $url', e, st);
+        }
+      }
+
+      if (successCount == 0) {
+        final message = lastError?.toString().replaceFirst('Exception: ', '') ??
+            'No se pudo actualizar la guía EPG.';
+        await _db.saveEpgUpdateStatus(
+          EpgUpdateStatus(
+            lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
+            success: false,
+            summary: message,
+            errorMessage: message,
+            urlCount: urls.length,
+          ),
+        );
+        throw Exception(message);
+      }
+
+      onProgress?.call(
+        ImportProgress(
+          'Guardando ${mergedPrograms.length} programas en guía local...',
+          epgProgramsCount: mergedPrograms.length,
+        ),
+      );
+      await _db.replaceEpgData(mergedPrograms, mergedAliases);
+      final summary =
+          '${mergedPrograms.length} programas · ${channels.length} canales · $successCount/${urls.length} fuentes';
+      await _db.saveEpgUpdateStatus(
+        EpgUpdateStatus(
+          lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
+          success: true,
+          summary: summary,
+          programCount: mergedPrograms.length,
+          urlCount: urls.length,
+        ),
+      );
+      return mergedPrograms.length;
+    } catch (e, st) {
+      if (successCount == 0) rethrow;
+      AppLog.swallowed('EPG SQLite persist failed', e, st);
+      final message = e.toString().replaceFirst('Exception: ', '');
+      await _db.saveEpgUpdateStatus(
+        EpgUpdateStatus(
+          lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
+          success: false,
+          summary: message,
+          errorMessage: message,
+          urlCount: urls.length,
+        ),
+      );
+      rethrow;
+    } finally {
+      if (epgHttpClient == null) downloader.close();
+    }
+  }
+
+  static String _decodeUtf8(List<int> bytes) {
+    var start = 0;
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xEF &&
+        bytes[1] == 0xBB &&
+        bytes[2] == 0xBF) {
+      start = 3;
+    }
+    return utf8.decode(
+      start == 0 ? bytes : bytes.sublist(start),
+      allowMalformed: true,
     );
-    await _db.replaceEpgData(parsed.programs, parsed.normalizedToChannelId);
-    return parsed.programs.length;
   }
 
   Future<PlaylistSource> installPublicSpanishTestPlaylist({

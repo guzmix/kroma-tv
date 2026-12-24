@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -5,8 +6,11 @@ import 'dart:typed_data';
 
 import 'package:xml/xml_events.dart';
 
+import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
+import '../../core/utils/epg_channel_matcher.dart';
 import '../models/epg_program.dart';
+import '../services/epg_http_client.dart';
 
 class ParsedXmltvResult {
   final List<EpgProgram> programs;
@@ -19,158 +23,453 @@ class ParsedXmltvResult {
 }
 
 class XmltvParser {
+  static const Duration keepPast = Duration(hours: 2);
+  static const Duration keepFuture = Duration(days: 3);
+
   /// Decompresses (if gzipped) and streams XMLTV events inside a background isolate.
   /// Keeps memory footprint low even for large multi-day European EPG files.
   static Future<ParsedXmltvResult> parseBytesAsync(
     Uint8List rawBytes, {
     int offsetMinutes = 0,
+    List<EpgPlaylistChannelHint>? playlistChannels,
+    DateTime? nowUtc,
   }) {
+    final hints = playlistChannels;
+    final clock = nowUtc?.toUtc().millisecondsSinceEpoch;
     return Isolate.run(
-      () => parseBytesSync(rawBytes, offsetMinutes: offsetMinutes),
+      () => parseByteStream(
+        Stream<List<int>>.value(rawBytes),
+        offsetMinutes: offsetMinutes,
+        playlistChannels: hints,
+        nowUtcMs: clock,
+      ),
     );
   }
 
+  static Future<ParsedXmltvResult> parseFileAsync(
+    String path, {
+    int offsetMinutes = 0,
+    List<EpgPlaylistChannelHint>? playlistChannels,
+    DateTime? nowUtc,
+  }) {
+    final hints = playlistChannels;
+    final clock = nowUtc?.toUtc().millisecondsSinceEpoch;
+    return Isolate.run(
+      () => parseFile(
+        path,
+        offsetMinutes: offsetMinutes,
+        playlistChannels: hints,
+        nowUtcMs: clock,
+      ),
+    );
+  }
+
+  /// Synchronous helper kept for small fixtures and existing unit tests.
+  /// Production refresh uses [parseBytesAsync] / [parseFileAsync] streaming.
   static ParsedXmltvResult parseBytesSync(
     Uint8List rawBytes, {
     int offsetMinutes = 0,
+    List<EpgPlaylistChannelHint>? playlistChannels,
+    DateTime? nowUtc,
   }) {
     List<int> decodedBytes = rawBytes;
-    // Detect gzip magic bytes 0x1F 0x8B
-    if (rawBytes.length >= 2 && rawBytes[0] == 0x1F && rawBytes[1] == 0x8B) {
+    if (EpgHttpClient.isGzipMagic(rawBytes)) {
       decodedBytes = GZipCodec().decode(rawBytes);
     }
-
     final xmlString = utf8.decode(decodedBytes, allowMalformed: true);
-    final nowUtcMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final minKeepMs = nowUtcMs - const Duration(hours: 4).inMilliseconds;
-    final maxKeepMs = nowUtcMs + const Duration(hours: 60).inMilliseconds;
-    final offsetMs = offsetMinutes * 60 * 1000;
-
-    final channelPrimaryNorm = <String, String>{};
-    final normalizedToChannelId = <String, String>{};
-    final programs = <EpgProgram>[];
-
-    String? currentChannelId;
-    bool inDisplayName = false;
-    final textBuffer = StringBuffer();
-
-    bool inProgramme = false;
-    String? progChannelId;
-    int? progStartMs;
-    int? progEndMs;
-    String? progTitle;
-    String? progDesc;
-    String? progCategory;
-    String? activeProgTag;
-
+    final consumer = _XmltvConsumer(
+      offsetMinutes: offsetMinutes,
+      playlistChannels: playlistChannels,
+      nowUtcMs: (nowUtc ?? DateTime.now().toUtc()).millisecondsSinceEpoch,
+    );
     for (final event in parseEvents(xmlString)) {
-      if (event is XmlStartElementEvent) {
-        final name = event.name;
-        if (name == 'channel') {
-          currentChannelId = _attrValue(event, 'id');
-          if (currentChannelId != null && currentChannelId.isNotEmpty) {
-            final normId = ChannelNameNormalizer.normalize(currentChannelId);
-            if (normId.isNotEmpty) {
-              normalizedToChannelId.putIfAbsent(normId, () => currentChannelId!);
-              channelPrimaryNorm.putIfAbsent(currentChannelId, () => normId);
-            }
-          }
-        } else if (currentChannelId != null && name == 'display-name') {
-          inDisplayName = true;
-          textBuffer.clear();
-        } else if (name == 'programme') {
-          final ch = _attrValue(event, 'channel');
-          final startRaw = _attrValue(event, 'start');
-          final stopRaw = _attrValue(event, 'stop');
-          final sMs = _parseXmltvTimestamp(startRaw);
-          final eMs = _parseXmltvTimestamp(stopRaw);
+      consumer.add(event);
+    }
+    return consumer.finish();
+  }
 
-          if (ch != null && sMs != null && eMs != null) {
-            final adjStart = sMs + offsetMs;
-            final adjEnd = eMs + offsetMs;
-            // Filter strictly to relevant rolling window to keep SQLite blazingly fast
-            if (adjEnd >= minKeepMs && adjStart <= maxKeepMs && adjEnd > adjStart) {
-              inProgramme = true;
-              progChannelId = ch;
-              progStartMs = adjStart;
-              progEndMs = adjEnd;
-              progTitle = null;
-              progDesc = null;
-              progCategory = null;
-              activeProgTag = null;
-            }
-          }
-        } else if (inProgramme &&
-            (name == 'title' || name == 'desc' || name == 'category')) {
-          activeProgTag = name;
-          textBuffer.clear();
+  static Future<ParsedXmltvResult> parseFile(
+    String path, {
+    int offsetMinutes = 0,
+    List<EpgPlaylistChannelHint>? playlistChannels,
+    int? nowUtcMs,
+  }) async {
+    final file = File(path);
+    final raf = await file.open();
+    List<int> magic;
+    try {
+      magic = await raf.read(2);
+    } finally {
+      await raf.close();
+    }
+
+    Stream<List<int>> bytes = file.openRead();
+    if (EpgHttpClient.isGzipMagic(magic)) {
+      bytes = bytes.transform(gzip.decoder);
+    }
+    return parseByteStream(
+      bytes,
+      offsetMinutes: offsetMinutes,
+      playlistChannels: playlistChannels,
+      nowUtcMs: nowUtcMs,
+    );
+  }
+
+  /// Streaming gzip-aware XMLTV parse. Does not build a DOM or hold the full
+  /// uncompressed document as a single string.
+  static Future<ParsedXmltvResult> parseByteStream(
+    Stream<List<int>> rawBytes, {
+    int offsetMinutes = 0,
+    List<EpgPlaylistChannelHint>? playlistChannels,
+    int? nowUtcMs,
+  }) async {
+    final peeked = await _peekAndReplay(rawBytes);
+    Stream<List<int>> bytes = peeked.stream;
+    if (EpgHttpClient.isGzipMagic(peeked.header)) {
+      bytes = bytes.transform(gzip.decoder);
+    }
+
+    final consumer = _XmltvConsumer(
+      offsetMinutes: offsetMinutes,
+      playlistChannels: playlistChannels,
+      nowUtcMs: nowUtcMs ?? DateTime.now().toUtc().millisecondsSinceEpoch,
+    );
+
+    try {
+      await for (final batch in bytes.toXmlEvents(defaultEncoding: utf8)) {
+        for (final event in batch) {
+          consumer.add(event);
         }
-      } else if (event is XmlTextEvent) {
-        if (inDisplayName || activeProgTag != null) {
-          textBuffer.write(event.value);
-        }
-      } else if (event is XmlCDATAEvent) {
-        if (inDisplayName || activeProgTag != null) {
-          textBuffer.write(event.value);
-        }
-      } else if (event is XmlEndElementEvent) {
-        final name = event.name;
-        if (name == 'display-name' && inDisplayName) {
-          inDisplayName = false;
-          final txt = textBuffer.toString().trim();
-          final cid = currentChannelId;
-          if (txt.isNotEmpty && cid != null) {
-            final norm = ChannelNameNormalizer.normalize(txt);
-            if (norm.isNotEmpty) {
-              normalizedToChannelId.putIfAbsent(norm, () => cid);
-              // Prefer human display-name normalization as canonical channel key
-              channelPrimaryNorm[cid] = norm;
-            }
-          }
-          textBuffer.clear();
-        } else if (name == 'channel') {
-          currentChannelId = null;
-          inDisplayName = false;
-        } else if (inProgramme && activeProgTag == name) {
-          final txt = textBuffer.toString().trim();
-          if (txt.isNotEmpty) {
-            if (name == 'title' && progTitle == null) {
-              progTitle = txt;
-            } else if (name == 'desc' && progDesc == null) {
-              progDesc = txt;
-            } else if (name == 'category' && progCategory == null) {
-              progCategory = txt;
-            }
-          }
-          activeProgTag = null;
-          textBuffer.clear();
-        } else if (name == 'programme' && inProgramme) {
-          if (progChannelId != null &&
-              progTitle != null &&
-              progTitle.isNotEmpty &&
-              progStartMs != null &&
-              progEndMs != null) {
-            final normKey = channelPrimaryNorm[progChannelId] ??
-                ChannelNameNormalizer.normalize(progChannelId);
-            programs.add(
-              EpgProgram(
-                epgChannelId: progChannelId,
-                normalizedChannelKey: normKey,
-                title: progTitle,
-                description: progDesc,
-                category: progCategory,
-                startUtcMs: progStartMs,
-                endUtcMs: progEndMs,
-              ),
-            );
-          }
-          inProgramme = false;
-          progChannelId = null;
-          activeProgTag = null;
-        }
+      }
+    } catch (e, st) {
+      AppLog.swallowed('XMLTV streaming parse failed', e, st);
+      rethrow;
+    }
+    return consumer.finish();
+  }
+
+  /// Parses XMLTV timestamps like `20261224124500 +0100` or `20261224124500`.
+  /// Offset-less and `UTC`/`Z` values are treated as UTC. Returns epoch millis.
+  static int? parseXmltvTimestamp(String? raw) {
+    if (raw == null) return null;
+    final s = raw.trim();
+    if (s.length < 12) return null;
+
+    final year = int.tryParse(s.substring(0, 4));
+    final month = int.tryParse(s.substring(4, 6));
+    final day = int.tryParse(s.substring(6, 8));
+    final hour = int.tryParse(s.substring(8, 10));
+    final minute = int.tryParse(s.substring(10, 12));
+    final second = s.length >= 14
+        ? (int.tryParse(s.substring(12, 14)) ?? 0)
+        : 0;
+
+    if (year == null ||
+        month == null ||
+        day == null ||
+        hour == null ||
+        minute == null) {
+      return null;
+    }
+
+    var utc = DateTime.utc(year, month, day, hour, minute, second);
+    final rest = s.length > 14 ? s.substring(14).trim() : '';
+    if (rest.isEmpty ||
+        rest.toUpperCase() == 'UTC' ||
+        rest.toUpperCase() == 'Z') {
+      return utc.millisecondsSinceEpoch;
+    }
+
+    final tzMatch = RegExp(r'^([+-])(\d{2}):?(\d{2})$').firstMatch(rest);
+    if (tzMatch != null) {
+      final sign = tzMatch.group(1) == '+' ? 1 : -1;
+      final tzH = int.tryParse(tzMatch.group(2)!) ?? 0;
+      final tzM = int.tryParse(tzMatch.group(3)!) ?? 0;
+      final offset = Duration(hours: tzH, minutes: tzM);
+      utc = sign > 0 ? utc.subtract(offset) : utc.add(offset);
+    }
+
+    return utc.millisecondsSinceEpoch;
+  }
+
+  /// Converts an XMLTV timestamp to the device local timezone.
+  static DateTime? parseXmltvTimestampToLocal(String? raw) {
+    final ms = parseXmltvTimestamp(raw);
+    if (ms == null) return null;
+    return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toLocal();
+  }
+
+  static Future<({List<int> header, Stream<List<int>> stream})> _peekAndReplay(
+    Stream<List<int>> input,
+  ) async {
+    final iterator = StreamIterator(input);
+    final buffered = <List<int>>[];
+    final header = <int>[];
+    while (header.length < 2 && await iterator.moveNext()) {
+      buffered.add(iterator.current);
+      header.addAll(iterator.current);
+    }
+
+    Stream<List<int>> replay() async* {
+      for (final chunk in buffered) {
+        yield chunk;
+      }
+      while (await iterator.moveNext()) {
+        yield iterator.current;
       }
     }
 
+    return (header: header, stream: replay());
+  }
+}
+
+class _XmltvConsumer {
+  final int offsetMinutes;
+  final List<EpgPlaylistChannelHint>? playlistChannels;
+  final int nowUtcMs;
+
+  final Map<String, String> normalizedToChannelId = {};
+  final Map<String, String> channelPrimaryNorm = {};
+  final Map<String, List<String>> channelDisplayNames = {};
+  final Set<String> keptXmltvChannelIds = {};
+  final List<EpgProgram> programs = [];
+
+  late final int minEndMs;
+  late final int maxStartMs;
+  late final int offsetMs;
+  late final bool filterPlaylist;
+  late final Set<String> exactTvgIds;
+  late final Set<String> normalizedTvgIds;
+  late final Set<String> normalizedDisplayNames;
+  late final Set<String> legacyKeys;
+
+  String? currentChannelId;
+  bool inDisplayName = false;
+  final StringBuffer textBuffer = StringBuffer();
+
+  bool inProgramme = false;
+  bool skipProgramme = false;
+  String? progChannelId;
+  int? progStartMs;
+  int? progEndMs;
+  String? progTitle;
+  String? progDesc;
+  String? progCategory;
+  String? activeProgTag;
+
+  _XmltvConsumer({
+    required this.offsetMinutes,
+    required this.playlistChannels,
+    required this.nowUtcMs,
+  }) {
+    minEndMs = nowUtcMs - XmltvParser.keepPast.inMilliseconds;
+    maxStartMs = nowUtcMs + XmltvParser.keepFuture.inMilliseconds;
+    offsetMs = offsetMinutes * 60 * 1000;
+    filterPlaylist = playlistChannels != null && playlistChannels!.isNotEmpty;
+    exactTvgIds = {};
+    normalizedTvgIds = {};
+    normalizedDisplayNames = {};
+    legacyKeys = {};
+    if (filterPlaylist) {
+      for (final hint in playlistChannels!) {
+        final tvg = hint.tvgId?.trim();
+        if (tvg != null && tvg.isNotEmpty) {
+          exactTvgIds.add(tvg);
+          final n = EpgChannelMatcher.normalize(tvg);
+          if (n.isNotEmpty) normalizedTvgIds.add(n);
+          final legacy = ChannelNameNormalizer.normalize(tvg);
+          if (legacy.isNotEmpty) legacyKeys.add(legacy);
+        }
+        final display = hint.displayName.trim();
+        if (display.isNotEmpty) {
+          final n = EpgChannelMatcher.normalize(display);
+          if (n.isNotEmpty) normalizedDisplayNames.add(n);
+          final legacy = ChannelNameNormalizer.normalize(display);
+          if (legacy.isNotEmpty) legacyKeys.add(legacy);
+        }
+      }
+    }
+  }
+
+  void add(XmlEvent event) {
+    if (event is XmlStartElementEvent) {
+      _onStart(event);
+    } else if (event is XmlTextEvent) {
+      if (inDisplayName || activeProgTag != null) {
+        textBuffer.write(event.value);
+      }
+    } else if (event is XmlCDATAEvent) {
+      if (inDisplayName || activeProgTag != null) {
+        textBuffer.write(event.value);
+      }
+    } else if (event is XmlEndElementEvent) {
+      _onEnd(event);
+    }
+  }
+
+  void _onStart(XmlStartElementEvent event) {
+    final name = event.name;
+    if (name == 'channel') {
+      currentChannelId = _attrValue(event, 'id');
+      if (currentChannelId != null && currentChannelId!.isNotEmpty) {
+        channelDisplayNames.putIfAbsent(currentChannelId!, () => <String>[]);
+        _indexChannelId(currentChannelId!);
+      }
+    } else if (currentChannelId != null && name == 'display-name') {
+      inDisplayName = true;
+      textBuffer.clear();
+    } else if (name == 'programme') {
+      final ch = _attrValue(event, 'channel');
+      final startRaw = _attrValue(event, 'start');
+      final stopRaw = _attrValue(event, 'stop');
+      final sMs = XmltvParser.parseXmltvTimestamp(startRaw);
+      final eMs = XmltvParser.parseXmltvTimestamp(stopRaw);
+
+      inProgramme = false;
+      skipProgramme = true;
+      if (ch != null && sMs != null && eMs != null) {
+        final adjStart = sMs + offsetMs;
+        final adjEnd = eMs + offsetMs;
+        final inWindow =
+            adjEnd >= minEndMs && adjStart <= maxStartMs && adjEnd > adjStart;
+        final channelOk = _keepProgrammeChannel(ch);
+        if (inWindow && channelOk) {
+          inProgramme = true;
+          skipProgramme = false;
+          progChannelId = ch;
+          progStartMs = adjStart;
+          progEndMs = adjEnd;
+          progTitle = null;
+          progDesc = null;
+          progCategory = null;
+          activeProgTag = null;
+        }
+      }
+    } else if (inProgramme &&
+        (name == 'title' || name == 'desc' || name == 'category')) {
+      activeProgTag = name;
+      textBuffer.clear();
+    }
+  }
+
+  void _onEnd(XmlEndElementEvent event) {
+    final name = event.name;
+    if (name == 'display-name' && inDisplayName) {
+      inDisplayName = false;
+      final txt = textBuffer.toString().trim();
+      final cid = currentChannelId;
+      if (txt.isNotEmpty && cid != null) {
+        channelDisplayNames.putIfAbsent(cid, () => <String>[]).add(txt);
+        _indexDisplayName(cid, txt);
+      }
+      textBuffer.clear();
+    } else if (name == 'channel') {
+      final cid = currentChannelId;
+      if (cid != null) {
+        _finalizeChannelKeep(cid);
+      }
+      currentChannelId = null;
+      inDisplayName = false;
+    } else if (inProgramme && activeProgTag == name) {
+      final txt = textBuffer.toString().trim();
+      if (txt.isNotEmpty) {
+        if (name == 'title' && progTitle == null) {
+          progTitle = txt;
+        } else if (name == 'desc' && progDesc == null) {
+          progDesc = txt;
+        } else if (name == 'category' && progCategory == null) {
+          progCategory = txt;
+        }
+      }
+      activeProgTag = null;
+      textBuffer.clear();
+    } else if (name == 'programme') {
+      if (inProgramme &&
+          progChannelId != null &&
+          progTitle != null &&
+          progTitle!.isNotEmpty &&
+          progStartMs != null &&
+          progEndMs != null) {
+        final normKey =
+            channelPrimaryNorm[progChannelId] ??
+            ChannelNameNormalizer.normalize(progChannelId!);
+        programs.add(
+          EpgProgram(
+            epgChannelId: progChannelId!,
+            normalizedChannelKey: normKey,
+            title: progTitle!,
+            description: progDesc,
+            category: progCategory,
+            startUtcMs: progStartMs!,
+            endUtcMs: progEndMs!,
+          ),
+        );
+      }
+      inProgramme = false;
+      skipProgramme = false;
+      progChannelId = null;
+      activeProgTag = null;
+    }
+  }
+
+  void _indexChannelId(String channelId) {
+    final light = EpgChannelMatcher.normalize(channelId);
+    if (light.isNotEmpty) {
+      normalizedToChannelId.putIfAbsent(light, () => channelId);
+    }
+    final legacy = ChannelNameNormalizer.normalize(channelId);
+    if (legacy.isNotEmpty) {
+      normalizedToChannelId.putIfAbsent(legacy, () => channelId);
+      channelPrimaryNorm.putIfAbsent(channelId, () => legacy);
+    }
+  }
+
+  void _indexDisplayName(String channelId, String displayName) {
+    final light = EpgChannelMatcher.normalize(displayName);
+    if (light.isNotEmpty) {
+      normalizedToChannelId.putIfAbsent(light, () => channelId);
+    }
+    final legacy = ChannelNameNormalizer.normalize(displayName);
+    if (legacy.isNotEmpty) {
+      normalizedToChannelId.putIfAbsent(legacy, () => channelId);
+      channelPrimaryNorm[channelId] = legacy;
+    }
+  }
+
+  void _finalizeChannelKeep(String channelId) {
+    if (!filterPlaylist) {
+      keptXmltvChannelIds.add(channelId);
+      return;
+    }
+    final names = channelDisplayNames[channelId] ?? const <String>[];
+    if (EpgChannelMatcher.xmltvChannelMatchesPlaylist(
+      channelId: channelId,
+      displayNames: names,
+      exactTvgIds: exactTvgIds,
+      normalizedTvgIds: normalizedTvgIds,
+      normalizedDisplayNames: normalizedDisplayNames,
+      legacyKeys: legacyKeys,
+    )) {
+      keptXmltvChannelIds.add(channelId);
+    }
+  }
+
+  bool _keepProgrammeChannel(String channelId) {
+    if (!filterPlaylist) return true;
+    if (keptXmltvChannelIds.contains(channelId)) return true;
+    // Programme may appear before its <channel> block; match the id directly.
+    if (exactTvgIds.contains(channelId)) return true;
+    final light = EpgChannelMatcher.normalize(channelId);
+    if (light.isNotEmpty &&
+        (normalizedTvgIds.contains(light) ||
+            normalizedDisplayNames.contains(light))) {
+      return true;
+    }
+    final legacy = ChannelNameNormalizer.normalize(channelId);
+    return legacy.isNotEmpty && legacyKeys.contains(legacy);
+  }
+
+  ParsedXmltvResult finish() {
     return ParsedXmltvResult(
       programs: programs,
       normalizedToChannelId: normalizedToChannelId,
@@ -182,41 +481,5 @@ class XmltvParser {
       if (a.name == name) return a.value;
     }
     return null;
-  }
-
-  /// Parses XMLTV timestamps like `20261212183000 +0100` or `20261212183000`.
-  static int? _parseXmltvTimestamp(String? raw) {
-    if (raw == null) return null;
-    final s = raw.trim();
-    if (s.length < 12) return null;
-
-    final year = int.tryParse(s.substring(0, 4));
-    final month = int.tryParse(s.substring(4, 6));
-    final day = int.tryParse(s.substring(6, 8));
-    final hour = int.tryParse(s.substring(8, 10));
-    final minute = int.tryParse(s.substring(10, 12));
-    final second = s.length >= 14 ? (int.tryParse(s.substring(12, 14)) ?? 0) : 0;
-
-    if (year == null ||
-        month == null ||
-        day == null ||
-        hour == null ||
-        minute == null) {
-      return null;
-    }
-
-    var utc = DateTime.utc(year, month, day, hour, minute, second);
-
-    // Handle timezone offset (+0100, -0500, +02:00)
-    final tzMatch = RegExp(r'([+-])(\d{2}):?(\d{2})').firstMatch(s.substring(12));
-    if (tzMatch != null) {
-      final sign = tzMatch.group(1) == '+' ? 1 : -1;
-      final tzH = int.tryParse(tzMatch.group(2)!) ?? 0;
-      final tzM = int.tryParse(tzMatch.group(3)!) ?? 0;
-      final offset = Duration(hours: tzH, minutes: tzM);
-      utc = sign > 0 ? utc.subtract(offset) : utc.add(offset);
-    }
-
-    return utc.millisecondsSinceEpoch;
   }
 }

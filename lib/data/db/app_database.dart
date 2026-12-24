@@ -9,11 +9,13 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
+import '../../core/utils/epg_channel_matcher.dart';
 import '../../core/utils/secret_box.dart';
 import '../../core/utils/xtream_credential_codec.dart';
 import '../models/channel.dart';
 import '../models/cloud_sync_payload.dart';
 import '../models/epg_program.dart';
+import '../models/epg_update_status.dart';
 import '../models/playlist_source.dart';
 import '../models/subtitle_settings.dart';
 import '../models/vod_audio_subtitle_pref.dart';
@@ -1047,6 +1049,28 @@ class AppDatabase {
     }
   }
 
+  Future<List<Channel>> getAllLiveChannels({int? playlistId}) async {
+    final db = await database;
+    final rows = playlistId == null
+        ? await db.query('channels', orderBy: 'channel_number ASC')
+        : await db.query(
+            'channels',
+            where: 'playlist_id = ?',
+            whereArgs: [playlistId],
+            orderBy: 'channel_number ASC',
+          );
+    return rows.map(Channel.fromMap).toList();
+  }
+
+  Future<EpgUpdateStatus> getEpgUpdateStatus() async {
+    final raw = await getSetting(EpgUpdateStatus.storageKey);
+    return EpgUpdateStatus.fromJsonString(raw);
+  }
+
+  Future<void> saveEpgUpdateStatus(EpgUpdateStatus status) {
+    return setSetting(EpgUpdateStatus.storageKey, status.toJsonString());
+  }
+
   Future<List<Channel>> getChannelsForGroup(
     String groupKey, {
     int? playlistId,
@@ -1184,6 +1208,18 @@ class AppDatabase {
 
   /// Resolves the best matching XMLTV channel ID for a Channel (exact tvg-id -> alias -> normalized name).
   Future<String?> _resolveEpgChannelId(Database db, Channel channel) async {
+    Future<String?> aliasFor(String key) async {
+      if (key.isEmpty) return null;
+      final alias = await db.query(
+        'epg_channel_aliases',
+        where: 'normalized_name = ?',
+        whereArgs: [key],
+        limit: 1,
+      );
+      if (alias.isEmpty) return null;
+      return alias.first['epg_channel_id'] as String;
+    }
+
     if (channel.tvgId != null && channel.tvgId!.isNotEmpty) {
       final exact = await db.rawQuery(
         'SELECT epg_channel_id FROM epg_programs WHERE epg_channel_id = ? LIMIT 1',
@@ -1191,26 +1227,22 @@ class AppDatabase {
       );
       if (exact.isNotEmpty) return exact.first['epg_channel_id'] as String;
 
+      final lightTvg = EpgChannelMatcher.normalize(channel.tvgId!);
+      final byLight = await aliasFor(lightTvg);
+      if (byLight != null) return byLight;
+
       final normTvg = ChannelNameNormalizer.normalize(channel.tvgId!);
-      if (normTvg.isNotEmpty) {
-        final alias = await db.query(
-          'epg_channel_aliases',
-          where: 'normalized_name = ?',
-          whereArgs: [normTvg],
-          limit: 1,
-        );
-        if (alias.isNotEmpty) return alias.first['epg_channel_id'] as String;
-      }
+      final byLegacy = await aliasFor(normTvg);
+      if (byLegacy != null) return byLegacy;
     }
 
+    final lightName = EpgChannelMatcher.normalize(channel.name);
+    final byDisplay = await aliasFor(lightName);
+    if (byDisplay != null) return byDisplay;
+
     if (channel.normalizedName.isNotEmpty) {
-      final alias = await db.query(
-        'epg_channel_aliases',
-        where: 'normalized_name = ?',
-        whereArgs: [channel.normalizedName],
-        limit: 1,
-      );
-      if (alias.isNotEmpty) return alias.first['epg_channel_id'] as String;
+      final byLegacyName = await aliasFor(channel.normalizedName);
+      if (byLegacyName != null) return byLegacyName;
 
       final byNorm = await db.rawQuery(
         'SELECT epg_channel_id FROM epg_programs WHERE normalized_channel_key = ? LIMIT 1',
@@ -1260,6 +1292,10 @@ class AppDatabase {
       if (prog.normalizedChannelKey.isNotEmpty) {
         result.putIfAbsent('norm:${prog.normalizedChannelKey}', () => prog);
       }
+      final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
+      if (lightId.isNotEmpty) {
+        result.putIfAbsent('norm:$lightId', () => prog);
+      }
     }
 
     // Also attach aliases so channels matched via normalized display names find their live show in O(1)
@@ -1308,6 +1344,10 @@ class AppDatabase {
               () => <EpgProgram>[],
             )
             .add(prog);
+      }
+      final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
+      if (lightId.isNotEmpty) {
+        result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
       }
     }
 
@@ -1415,6 +1455,10 @@ class AppDatabase {
             )
             .add(prog);
       }
+      final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
+      if (lightId.isNotEmpty) {
+        result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
+      }
     }
 
     byId.forEach((cid, list) {
@@ -1443,10 +1487,16 @@ class AppDatabase {
     if (channel.tvgId != null && channel.tvgId!.isNotEmpty) {
       final exact = windowMap[channel.tvgId];
       if (exact != null && exact.isNotEmpty) return exact;
+      final lightTvg = EpgChannelMatcher.normalize(channel.tvgId!);
+      final byLightTvg = windowMap['norm:$lightTvg'];
+      if (byLightTvg != null && byLightTvg.isNotEmpty) return byLightTvg;
       final normTvg = ChannelNameNormalizer.normalize(channel.tvgId!);
       final byTvgNorm = windowMap['norm:$normTvg'];
       if (byTvgNorm != null && byTvgNorm.isNotEmpty) return byTvgNorm;
     }
+    final lightName = EpgChannelMatcher.normalize(channel.name);
+    final byLightName = windowMap['norm:$lightName'];
+    if (byLightName != null && byLightName.isNotEmpty) return byLightName;
     if (channel.normalizedName.isNotEmpty) {
       final byNorm = windowMap['norm:${channel.normalizedName}'];
       if (byNorm != null && byNorm.isNotEmpty) return byNorm;
@@ -1610,10 +1660,16 @@ class AppDatabase {
     if (channel.tvgId != null && channel.tvgId!.isNotEmpty) {
       final exact = nowMap[channel.tvgId];
       if (exact != null) return exact;
+      final lightTvg = EpgChannelMatcher.normalize(channel.tvgId!);
+      final byLightTvg = nowMap['norm:$lightTvg'];
+      if (byLightTvg != null) return byLightTvg;
       final normTvg = ChannelNameNormalizer.normalize(channel.tvgId!);
       final byTvgNorm = nowMap['norm:$normTvg'];
       if (byTvgNorm != null) return byTvgNorm;
     }
+    final lightName = EpgChannelMatcher.normalize(channel.name);
+    final byLightName = nowMap['norm:$lightName'];
+    if (byLightName != null) return byLightName;
     if (channel.normalizedName.isNotEmpty) {
       return nowMap['norm:${channel.normalizedName}'];
     }
