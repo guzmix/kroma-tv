@@ -181,4 +181,173 @@ void main() {
     );
     expect(await resolver.resolve('Aaron Paul'), resolver.cachedUrl('Aaron Paul'));
   });
+
+  test('TVMaze ignores a top-score hit whose name does not match exactly',
+      () async {
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        if (req.url.host == 'api.tvmaze.com') {
+          return http.Response(
+            jsonEncode([
+              {
+                'score': 0.99,
+                'person': {
+                  'name': 'Bryan Cranston Jr',
+                  'image': {'medium': 'https://static.tvmaze.com/wrong.jpg'},
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+
+    expect(await resolver.resolve('Bryan Cranston'), isNull);
+    expect(resolver.hasResolved('Bryan Cranston'), isTrue);
+  });
+
+  test('rejects non-https photo URLs from TVMaze and Wikipedia', () async {
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        if (req.url.host == 'api.tvmaze.com') {
+          return http.Response(
+            jsonEncode([
+              {
+                'score': 1,
+                'person': {
+                  'name': 'Zendaya',
+                  'image': {'medium': 'http://static.tvmaze.com/zendaya.jpg'},
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'thumbnail': {'source': 'http://upload.wikimedia.org/zendaya.jpg'},
+          }),
+          200,
+        );
+      }),
+    );
+
+    expect(await resolver.resolve('Zendaya'), isNull);
+  });
+
+  test('does not overwrite a prefetched photo with a later confirmed miss',
+      () async {
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/singlesearch/shows') {
+          return http.Response(
+            jsonEncode({
+              '_embedded': {
+                'cast': [
+                  {
+                    'person': {
+                      'name': 'Aaron Paul',
+                      'image': {
+                        'medium': 'https://static.tvmaze.com/aaron.jpg',
+                      },
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'api.tvmaze.com') {
+          return http.Response('[]', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+
+    await resolver.prefetchSeriesCast('Breaking Bad');
+    expect(
+      await resolver.resolve('Aaron Paul'),
+      'https://static.tvmaze.com/aaron.jpg',
+    );
+  });
+
+  test('an in-flight miss does not erase a photo seeded while the lookup ran',
+      () async {
+    final lookupStarted = Completer<void>();
+    final releaseLookup = Completer<void>();
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        if (req.url.path == '/singlesearch/shows') {
+          return http.Response(
+            jsonEncode({
+              '_embedded': {
+                'cast': [
+                  {
+                    'person': {
+                      'name': 'Aaron Paul',
+                      'image': {
+                        'medium': 'https://static.tvmaze.com/aaron.jpg',
+                      },
+                    },
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }
+        if (!lookupStarted.isCompleted) lookupStarted.complete();
+        await releaseLookup.future;
+        if (req.url.host == 'api.tvmaze.com') {
+          return http.Response('[]', 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+
+    final pending = resolver.resolve('Aaron Paul');
+    await lookupStarted.future;
+    await resolver.prefetchSeriesCast('Breaking Bad');
+    releaseLookup.complete();
+
+    expect(await pending, 'https://static.tvmaze.com/aaron.jpg');
+    expect(
+      resolver.cachedUrl('Aaron Paul'),
+      'https://static.tvmaze.com/aaron.jpg',
+    );
+  });
+
+  test('evicts the least recently used cache entries beyond the bound', () async {
+    final resolver = PersonPhotoResolver(
+      maxCacheEntries: 2,
+      httpClient: MockClient((req) async {
+        final name = req.url.queryParameters['q'] ?? 'Unknown';
+        return http.Response(
+          jsonEncode([
+            {
+              'score': 1,
+              'person': {
+                'name': name,
+                'image': {'medium': 'https://static.tvmaze.com/$name.jpg'},
+              },
+            },
+          ]),
+          200,
+        );
+      }),
+    );
+
+    await resolver.resolve('Actor A');
+    await resolver.resolve('Actor B');
+    resolver.cachedUrl('Actor A');
+    await resolver.resolve('Actor C');
+
+    expect(resolver.cacheLength, 2);
+    expect(resolver.hasResolved('Actor B'), isFalse);
+    expect(resolver.hasResolved('Actor A'), isTrue);
+    expect(resolver.hasResolved('Actor C'), isTrue);
+  });
 }

@@ -411,7 +411,6 @@ class _VodExpandableSynopsisState extends State<VodExpandableSynopsis> {
     if (widget.palette.tvFocus) {
       return TvFocusable(
         onTap: toggle,
-        ensureVisibleOnFocus: false,
         builder: (context, highlighted, focused) => AnimatedContainer(
           duration: AppMotion.duration(
             context,
@@ -447,6 +446,7 @@ class VodDetailActionButton extends StatelessWidget {
   final bool active;
   final bool autofocus;
   final bool ensureVisibleOnFocus;
+  final VoidCallback? onFocused;
   final FocusNode? focusNode;
   final Color? activeColor;
 
@@ -460,6 +460,7 @@ class VodDetailActionButton extends StatelessWidget {
     this.active = false,
     this.autofocus = false,
     this.ensureVisibleOnFocus = true,
+    this.onFocused,
     this.focusNode,
     this.activeColor,
   });
@@ -520,13 +521,22 @@ class VodDetailActionButton extends StatelessWidget {
     }
 
     if (palette.tvFocus) {
-      return TvFocusable(
+      final button = TvFocusable(
         autofocus: autofocus,
         focusNode: focusNode,
         ensureVisibleOnFocus: ensureVisibleOnFocus,
         onTap: onTap,
         builder: (context, highlighted, focused) =>
             buildFace(highlighted, focused),
+      );
+      if (onFocused == null) return button;
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (focused) onFocused!();
+        },
+        child: button,
       );
     }
 
@@ -1052,8 +1062,9 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
   }
 
   Future<void> _resolve() async {
-    final url = await _resolver.resolve(widget.name);
-    if (!mounted) return;
+    final requested = widget.name;
+    final url = await _resolver.resolve(requested);
+    if (!mounted || widget.name != requested) return;
     if (url != _url) {
       setState(() => _url = url);
     }
@@ -1077,7 +1088,7 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
     );
 
     final url = _url?.trim() ?? '';
-    if (_imageFailed || url.isEmpty) return fallback;
+    if (_imageFailed || url.isEmpty || !_isAllowedPhotoUrl(url)) return fallback;
 
     Widget image;
     if (url.startsWith('file://')) {
@@ -1118,6 +1129,12 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
       ),
     );
   }
+}
+
+bool _isAllowedPhotoUrl(String url) {
+  if (url.startsWith('file://')) return true;
+  final uri = Uri.tryParse(url);
+  return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
 }
 
 class VodSimilarRail extends StatelessWidget {

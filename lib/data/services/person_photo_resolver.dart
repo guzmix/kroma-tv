@@ -15,6 +15,7 @@ class PersonPhotoResolver {
   PersonPhotoResolver({
     http.Client? httpClient,
     this.maxConcurrent = 3,
+    this.maxCacheEntries = 300,
     this.timeout = const Duration(seconds: 4),
     this.userAgent = 'KromaTV/${AppConstants.appVersion} (https://github.com/guzmix/kroma-tv)',
   }) : _client = httpClient ?? http.Client(),
@@ -25,25 +26,35 @@ class PersonPhotoResolver {
   final http.Client _client;
   final bool _ownsClient;
   final int maxConcurrent;
+  final int maxCacheEntries;
   final Duration timeout;
   final String userAgent;
 
-  final Map<String, String?> _cache = <String, String?>{};
+  final LinkedHashMap<String, String?> _cache = LinkedHashMap<String, String?>();
   final Map<String, Future<String?>> _inFlight = <String, Future<String?>>{};
   final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
   int _active = 0;
   int peakActive = 0;
   int requestCount = 0;
 
+  int get cacheLength => _cache.length;
+
   static String cacheKey(String name) =>
       name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+
+  static bool isHttpsUrl(String? raw) {
+    final uri = Uri.tryParse((raw ?? '').trim());
+    return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+  }
 
   /// Returns a cached URL immediately when present. `null` means unknown or
   /// confirmed missing; callers should keep showing initials.
   String? cachedUrl(String name) {
     final key = cacheKey(name);
     if (key.isEmpty || !_cache.containsKey(key)) return null;
-    return _cache[key];
+    final value = _cache.remove(key);
+    _cache[key] = value;
+    return value;
   }
 
   bool hasResolved(String name) => _cache.containsKey(cacheKey(name));
@@ -51,7 +62,7 @@ class PersonPhotoResolver {
   Future<String?> resolve(String name) {
     final key = cacheKey(name);
     if (key.length < 2) return Future<String?>.value(null);
-    if (_cache.containsKey(key)) return Future<String?>.value(_cache[key]);
+    if (_cache.containsKey(key)) return Future<String?>.value(cachedUrl(name));
     final existing = _inFlight[key];
     if (existing != null) return existing;
 
@@ -89,7 +100,7 @@ class PersonPhotoResolver {
         final name = (person['name']?.toString() ?? '').trim();
         final url = _imageFromTvMaze(person['image']);
         if (name.length >= 2 && url != null) {
-          _cache[cacheKey(name)] = url;
+          _store(cacheKey(name), url);
         }
       }
     } catch (e, st) {
@@ -100,30 +111,31 @@ class PersonPhotoResolver {
   Future<String?> _resolveUncached(String name, String key) async {
     await _acquireSlot();
     try {
-      if (_cache.containsKey(key)) return _cache[key];
+      if (_cache.containsKey(key)) return cachedUrl(name);
 
       final tvMaze = await _lookupTvMaze(name);
       if (tvMaze.transientFailure) {
-        return null;
+        return _cache[key];
       }
       if (tvMaze.url != null) {
-        _cache[key] = tvMaze.url;
-        return tvMaze.url;
+        _store(key, tvMaze.url);
+        return _cache[key];
       }
 
       final wikiEn = await _lookupWikipedia(name, language: 'en');
-      if (wikiEn.transientFailure) return null;
+      if (wikiEn.transientFailure) return _cache[key];
       if (wikiEn.url != null) {
-        _cache[key] = wikiEn.url;
-        return wikiEn.url;
+        _store(key, wikiEn.url);
+        return _cache[key];
       }
 
       final wikiEs = await _lookupWikipedia(name, language: 'es');
-      if (wikiEs.transientFailure) return null;
+      if (wikiEs.transientFailure) return _cache[key];
 
-      // Confirmed miss across all sources: cache the empty result.
-      _cache[key] = wikiEs.url;
-      return wikiEs.url;
+      // Confirmed miss across all sources: cache the empty result unless a
+      // concurrent prefetch already stored a valid photo.
+      _store(key, wikiEs.url);
+      return _cache[key];
     } finally {
       _releaseSlot();
     }
@@ -146,23 +158,16 @@ class PersonPhotoResolver {
       if (decoded is! List || decoded.isEmpty) {
         return const _LookupResult.miss();
       }
-      Map<dynamic, dynamic>? bestPerson;
-      var bestScore = -1.0;
+      final wanted = cacheKey(name);
       for (final row in decoded) {
         if (row is! Map || row['person'] is! Map) continue;
         final person = row['person'] as Map;
-        final score = (row['score'] as num?)?.toDouble() ?? 0;
         final candidate = (person['name']?.toString() ?? '').trim();
-        if (candidate.isEmpty) continue;
-        final exact = cacheKey(candidate) == cacheKey(name);
-        final ranked = exact ? score + 10 : score;
-        if (ranked > bestScore) {
-          bestScore = ranked;
-          bestPerson = person;
-        }
+        if (candidate.isEmpty || cacheKey(candidate) != wanted) continue;
+        final url = _imageFromTvMaze(person['image']);
+        return url == null ? const _LookupResult.miss() : _LookupResult.hit(url);
       }
-      final url = _imageFromTvMaze(bestPerson?['image']);
-      return url == null ? const _LookupResult.miss() : _LookupResult.hit(url);
+      return const _LookupResult.miss();
     } catch (e, st) {
       AppLog.swallowed('PersonPhotoResolver: TVMaze people search', e, st);
       return const _LookupResult.transient();
@@ -199,8 +204,8 @@ class PersonPhotoResolver {
       if (decoded is! Map) return const _LookupResult.miss();
       final thumb = decoded['thumbnail'];
       final source = thumb is Map ? thumb['source']?.toString().trim() : null;
-      if (source != null && source.startsWith('http')) {
-        return _LookupResult.hit(source);
+      if (isHttpsUrl(source)) {
+        return _LookupResult.hit(source!);
       }
       return const _LookupResult.miss();
     } catch (e, st) {
@@ -212,10 +217,25 @@ class PersonPhotoResolver {
   String? _imageFromTvMaze(Object? image) {
     if (image is! Map) return null;
     final medium = image['medium']?.toString().trim();
-    if (medium != null && medium.startsWith('http')) return medium;
+    if (isHttpsUrl(medium)) return medium;
     final original = image['original']?.toString().trim();
-    if (original != null && original.startsWith('http')) return original;
+    if (isHttpsUrl(original)) return original;
     return null;
+  }
+
+  void _store(String key, String? url) {
+    final existing = _cache[key];
+    if (existing != null &&
+        existing.isNotEmpty &&
+        (url == null || url.isEmpty)) {
+      cachedUrl(key);
+      return;
+    }
+    _cache.remove(key);
+    _cache[key] = url;
+    while (_cache.length > maxCacheEntries) {
+      _cache.remove(_cache.keys.first);
+    }
   }
 
   Future<void> _acquireSlot() async {
@@ -227,15 +247,16 @@ class PersonPhotoResolver {
     final waiter = Completer<void>();
     _waiters.add(waiter);
     await waiter.future;
-    _active++;
     if (_active > peakActive) peakActive = _active;
   }
 
   void _releaseSlot() {
-    _active = (_active - 1).clamp(0, maxConcurrent);
     if (_waiters.isNotEmpty) {
+      // Hand the occupied slot directly to the next waiter.
       _waiters.removeFirst().complete();
+      return;
     }
+    _active = (_active - 1).clamp(0, maxConcurrent);
   }
 
   void dispose() {

@@ -622,6 +622,79 @@ void main() {
     expect(find.byKey(const ValueKey('mobile_series_episodes_list')), findsOneWidget);
   });
 
+  testWidgets('expanding a long movie synopsis at 1280x720 does not clip or overflow',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 720));
+    final movie = _movie(
+      plot:
+          'Paul Atreides llega a Arrakis con su familia y descubre una conspiración que amenaza el futuro de su casa. '
+          'La sinopsis continúa con suficientes detalles sobre el desierto, las especias, los Fremen y el destino del protagonista '
+          'como para superar el recorte inicial y obligar a expandir el texto completo dentro de la ficha cinematográfica. '
+          'Además se añaden más frases para que el bloque expandido ocupe varias líneas y pueda comprobarse que no queda cortado '
+          'por el contenedor de altura fija del hero ni provoca un overflow de layout en una pantalla 1280 por 720.',
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          iptvRepositoryProvider.overrideWithValue(_DetailRepo(movies: [movie])),
+          kromaControllerProvider.overrideWith(_DetailController.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(body: MovieDetailDialog(movie: movie)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Leer más'));
+    await tester.tap(find.text('Leer más'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Mostrar menos'), findsOneWidget);
+    expect(find.text('Mostrar menos').hitTestable(), findsOneWidget);
+    final synopsis = tester.getRect(find.textContaining('Paul Atreides llega'));
+    expect(synopsis.top, greaterThanOrEqualTo(0));
+    expect(synopsis.bottom, lessThanOrEqualTo(720));
+  });
+
+  testWidgets('moving focus back to the movie hero brings the CTA into view',
+      (tester) async {
+    await _setSurface(tester, const Size(1280, 720));
+    final movie = _movie();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          iptvRepositoryProvider.overrideWithValue(_DetailRepo(movies: [movie])),
+          kromaControllerProvider.overrideWith(_DetailController.new),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(body: MovieDetailDialog(movie: movie)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Timothée Chalamet'));
+    await tester.pumpAndSettle();
+    final castFocus = Focus.of(tester.element(find.text('Timothée Chalamet')));
+    castFocus.requestFocus();
+    await tester.pumpAndSettle();
+
+    final playFocus = Focus.of(tester.element(find.text('Reproducir')));
+    playFocus.requestFocus();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Reproducir').hitTestable(), findsOneWidget);
+    final playRect = tester.getRect(find.text('Reproducir'));
+    expect(playRect.top, greaterThanOrEqualTo(0));
+    expect(playRect.bottom, lessThanOrEqualTo(720));
+  });
+
   testWidgets('cast rail renders resolved photos and falls back to initials',
       (tester) async {
     await _setSurface(tester, const Size(1280, 720));

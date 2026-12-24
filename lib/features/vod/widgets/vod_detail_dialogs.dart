@@ -22,7 +22,12 @@ Future<bool> loadVodAntiSpoilerPref() async {
     final prefs = await SharedPreferences.getInstance()
         .timeout(const Duration(milliseconds: 400));
     return prefs.getBool(VodDetailLogic.antiSpoilerPrefKey) ?? false;
-  } catch (_) {
+  } catch (e, st) {
+    AppLog.swallowed(
+      'lib/features/vod/widgets/vod_detail_dialogs.dart: anti-spoiler load',
+      e,
+      st,
+    );
     return false;
   }
 }
@@ -32,7 +37,13 @@ Future<void> saveVodAntiSpoilerPref(bool value) async {
     final prefs = await SharedPreferences.getInstance()
         .timeout(const Duration(milliseconds: 400));
     await prefs.setBool(VodDetailLogic.antiSpoilerPrefKey, value);
-  } catch (_) {}
+  } catch (e, st) {
+    AppLog.swallowed(
+      'lib/features/vod/widgets/vod_detail_dialogs.dart: anti-spoiler save',
+      e,
+      st,
+    );
+  }
 }
 
 /// Full-screen cinematic movie detail for TV / desktop.
@@ -54,6 +65,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
   late VodItem _movie;
   List<VodItem> _similar = const [];
   final FocusNode _playFocus = FocusNode(debugLabel: 'MoviePrimaryPlay');
+  final ScrollController _scroll = ScrollController();
 
   @override
   void initState() {
@@ -65,7 +77,17 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
   @override
   void dispose() {
     _playFocus.dispose();
+    _scroll.dispose();
     super.dispose();
+  }
+
+  void _revealHero() {
+    if (!_scroll.hasClients || _scroll.offset <= 0) return;
+    _scroll.animateTo(
+      0,
+      duration: AppMotion.duration(context, const Duration(milliseconds: 140)),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Future<void> _bootstrap() async {
@@ -179,6 +201,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
           const SingleActivator(LogicalKeyboardKey.escape): _close,
         },
         child: CustomScrollView(
+          controller: _scroll,
           slivers: [
             SliverToBoxAdapter(
               child: SizedBox(
@@ -229,17 +252,6 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                             loading: !_movie.metadataFetched,
                             compact: compact,
                           ),
-                          const SizedBox(height: 10),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxWidth: compact ? 520 : 640,
-                            ),
-                            child: VodExpandableSynopsis(
-                              text: _movie.plot ?? '',
-                              palette: palette,
-                              collapsedLines: compact ? 2 : 3,
-                            ),
-                          ),
                           const SizedBox(height: 14),
                           Wrap(
                             spacing: 8,
@@ -252,6 +264,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                 primary: true,
                                 autofocus: true,
                                 ensureVisibleOnFocus: false,
+                                onFocused: _revealHero,
                                 focusNode: _playFocus,
                                 onTap: () => _play(),
                               ),
@@ -261,6 +274,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                   icon: Icons.replay_rounded,
                                   palette: palette,
                                   ensureVisibleOnFocus: false,
+                                  onFocused: _revealHero,
                                   onTap: () => _play(fromStart: true),
                                 ),
                               VodDetailActionButton(
@@ -273,6 +287,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                 palette: palette,
                                 active: _movie.isFavorite,
                                 ensureVisibleOnFocus: false,
+                                onFocused: _revealHero,
                                 activeColor: palette.onAirRed,
                                 onTap: () async {
                                   await ctrl.toggleVodFavorite(_movie);
@@ -293,6 +308,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                 palette: palette,
                                 active: _movie.isWatched,
                                 ensureVisibleOnFocus: false,
+                                onFocused: _revealHero,
                                 activeColor: palette.playingGreen,
                                 onTap: () async {
                                   final updated = await ctrl.toggleVodWatched(
@@ -307,6 +323,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                   icon: Icons.extension_rounded,
                                   palette: palette,
                                   ensureVisibleOnFocus: false,
+                                  onFocused: _revealHero,
                                   onTap: _openSources,
                                 ),
                             ],
@@ -315,6 +332,19 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                       ),
                     ),
                   ],
+                ),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(28, 16, 28, 4),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 720),
+                  child: VodExpandableSynopsis(
+                    text: _movie.plot ?? '',
+                    palette: palette,
+                    collapsedLines: compact ? 2 : 3,
+                  ),
                 ),
               ),
             ),
@@ -723,18 +753,6 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                         ),
                         palette: palette,
                       ),
-                      if (!compact) ...[
-                        const SizedBox(height: 8),
-                        ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 640),
-                          child: VodExpandableSynopsis(
-                            text: _series.plot ??
-                                'Elige una temporada y un episodio para reproducir.',
-                            palette: palette,
-                            collapsedLines: 2,
-                          ),
-                        ),
-                      ],
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -895,6 +913,16 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
             child: ListView(
               padding: EdgeInsets.zero,
               children: [
+                if (!compact)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(28, 8, 28, 4),
+                    child: VodExpandableSynopsis(
+                      text: _series.plot ??
+                          'Elige una temporada y un episodio para reproducir.',
+                      palette: palette,
+                      collapsedLines: 2,
+                    ),
+                  ),
                 VodCastRail(
                   directors: _series.directorList,
                   cast: _series.castList,
