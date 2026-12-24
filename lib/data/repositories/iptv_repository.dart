@@ -985,6 +985,7 @@ class IptvRepository {
     Object? lastError;
     var successCount = 0;
 
+    final tempFiles = <File>[];
     try {
       for (var i = 0; i < urls.length; i++) {
         final url = urls[i];
@@ -995,19 +996,32 @@ class IptvRepository {
                 : 'Descargando guía EPG XMLTV (${i + 1}/${urls.length})...',
           ),
         );
+        File? tempFile;
         try {
-          final downloaded = await downloader.download(
+          final downloaded = await downloader.downloadToTempFile(
             url,
             userAgent: userAgent,
           );
+          tempFile = downloaded.file;
+          tempFiles.add(tempFile);
           onProgress?.call(
             const ImportProgress('Descomprimiendo y analizando programas EPG...'),
           );
-          final parsed = await XmltvParser.parseBytesAsync(
-            downloaded.bytes,
+          final parsed = await XmltvParser.parseFileAsync(
+            tempFile.path,
             offsetMinutes: offsetMinutes,
             playlistChannels: hints.isEmpty ? null : hints,
           );
+          if (!parsed.sawTvRoot) {
+            throw Exception(
+              'La respuesta EPG no es XMLTV válido (falta el elemento raíz <tv>).',
+            );
+          }
+          if (parsed.programs.isEmpty) {
+            throw Exception(
+              'La guía EPG no contiene programas válidos en la ventana actual.',
+            );
+          }
           mergedPrograms.addAll(parsed.programs);
           parsed.normalizedToChannelId.forEach((key, value) {
             mergedAliases.putIfAbsent(key, () => value);
@@ -1016,12 +1030,41 @@ class IptvRepository {
         } catch (e, st) {
           lastError = e;
           AppLog.swallowed('EPG download/parse failed for $url', e, st);
+        } finally {
+          if (tempFile != null) {
+            try {
+              if (await tempFile.exists()) {
+                await tempFile.delete();
+              }
+            } catch (e, st) {
+              AppLog.swallowed('Failed to delete EPG temp file', e, st);
+            }
+            tempFiles.remove(tempFile);
+          }
         }
       }
 
-      if (successCount == 0) {
+      if (successCount < urls.length) {
         final message = lastError?.toString().replaceFirst('Exception: ', '') ??
             'No se pudo actualizar la guía EPG.';
+        final prefix = successCount == 0
+            ? message
+            : 'Actualización EPG parcial ($successCount/${urls.length}): $message';
+        await _db.saveEpgUpdateStatus(
+          EpgUpdateStatus(
+            lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
+            success: false,
+            summary: prefix,
+            errorMessage: message,
+            urlCount: urls.length,
+          ),
+        );
+        throw Exception(prefix);
+      }
+
+      if (mergedPrograms.isEmpty) {
+        const message =
+            'La guía EPG no contiene programas válidos en la ventana actual.';
         await _db.saveEpgUpdateStatus(
           EpgUpdateStatus(
             lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
@@ -1054,9 +1097,9 @@ class IptvRepository {
       );
       return mergedPrograms.length;
     } catch (e, st) {
-      if (successCount == 0) rethrow;
-      AppLog.swallowed('EPG SQLite persist failed', e, st);
       final message = e.toString().replaceFirst('Exception: ', '');
+      if (successCount < urls.length) rethrow;
+      AppLog.swallowed('EPG SQLite persist failed', e, st);
       await _db.saveEpgUpdateStatus(
         EpgUpdateStatus(
           lastUpdatedMs: DateTime.now().millisecondsSinceEpoch,
@@ -1068,6 +1111,13 @@ class IptvRepository {
       );
       rethrow;
     } finally {
+      for (final file in tempFiles) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (e, st) {
+          AppLog.swallowed('Failed to delete leftover EPG temp file', e, st);
+        }
+      }
       if (epgHttpClient == null) downloader.close();
     }
   }

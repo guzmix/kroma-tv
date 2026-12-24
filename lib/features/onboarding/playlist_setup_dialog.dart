@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_log.dart';
+import '../../core/utils/epg_url_utils.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/epg_update_status.dart';
 import '../../data/models/playlist_source.dart';
@@ -715,14 +716,25 @@ class _PlaylistSetupDialogState extends ConsumerState<PlaylistSetupDialog> {
           );
       await ref.read(kromaControllerProvider.notifier).reloadLibrary();
       if (next.isNotEmpty) {
+        if (!mounted) return;
         setState(() {
           _isBusy = true;
           _errorText = null;
           _progressText = 'Actualizando guía EPG...';
         });
         try {
-          await ref.read(iptvRepositoryProvider).syncEpgUrl(
-                next,
+          final playlists =
+              await ref.read(iptvRepositoryProvider).getPlaylists();
+          final urls = <String>[];
+          for (final pl in playlists) {
+            final raw = pl.id == playlist.id ? next : (pl.epgUrl ?? '');
+            EpgUrlUtils.addAll(urls, EpgUrlUtils.splitUrls(raw));
+          }
+          if (urls.isEmpty) {
+            EpgUrlUtils.addAll(urls, EpgUrlUtils.splitUrls(next));
+          }
+          await ref.read(iptvRepositoryProvider).syncEpgUrls(
+                urls,
                 userAgent: playlist.userAgent,
                 offsetMinutes: playlist.epgOffsetMinutes,
                 playlistId: playlist.id,

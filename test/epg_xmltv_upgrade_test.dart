@@ -513,4 +513,242 @@ https://stream.example/la1.m3u8
       );
     });
   });
+
+  group('7. Reviewer hardening: streaming files, cache safety, limits', () {
+    String liveXml({String title = 'Ahora'}) {
+      final now = DateTime.now().toUtc();
+      return '''
+<tv>
+  <channel id="La 1 HD"><display-name>La 1 HD</display-name></channel>
+  <programme start="${_xmltvStamp(now.subtract(const Duration(minutes: 10)))}" stop="${_xmltvStamp(now.add(const Duration(minutes: 50)))}" channel="La 1 HD">
+    <title>$title</title>
+  </programme>
+</tv>
+''';
+    }
+
+    Future<void> seedCache(AppDatabase db) async {
+      final now = DateTime.now().toUtc();
+      await db.replaceEpgData(
+        [
+          EpgProgram(
+            epgChannelId: 'La 1 HD',
+            normalizedChannelKey: 'la1',
+            title: 'Cache previa',
+            startUtcMs: now.millisecondsSinceEpoch - 60000,
+            endUtcMs: now.millisecondsSinceEpoch + 60000,
+          ),
+        ],
+        {'la 1 hd': 'La 1 HD'},
+      );
+    }
+
+    List<File> leftoverTempFiles() {
+      return Directory.systemTemp
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.uri.pathSegments.last.startsWith('kroma_epg_'))
+          .toList();
+    }
+
+    test('downloadToTempFile streams to disk and parseFileAsync reads it',
+        () async {
+      final before = leftoverTempFiles().map((f) => f.path).toSet();
+      final client = EpgHttpClient(
+        client: MockClient((request) async {
+          return http.Response.bytes(
+            _gzip(liveXml(title: 'Desde disco')),
+            200,
+            headers: {'content-type': 'application/binary'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+
+      final downloaded = await client.downloadToTempFile(
+        'https://www.dropbox.com/s/abc/guia?dl=1',
+      );
+      addTearDown(() async {
+        if (await downloaded.file.exists()) await downloaded.file.delete();
+      });
+
+      expect(downloaded.file.existsSync(), isTrue);
+      expect(downloaded.gzipDetected, isTrue);
+      expect(downloaded.byteCount, greaterThan(2));
+      final parsed = await XmltvParser.parseFileAsync(downloaded.file.path);
+      expect(parsed.sawTvRoot, isTrue);
+      expect(parsed.programs.single.title, 'Desde disco');
+
+      await downloaded.file.delete();
+      final after = leftoverTempFiles().map((f) => f.path).toSet();
+      expect(after.difference(before), isEmpty);
+    });
+
+    test('syncEpgUrl uses temp files and cleans them up', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      final before = leftoverTempFiles().map((f) => f.path).toSet();
+      final repo = IptvRepository(
+        db: db,
+        epgHttpClient: MockClient((request) async {
+          return http.Response(liveXml(title: 'Sync disco'), 200);
+        }),
+      );
+
+      final count = await repo.syncEpgUrl('https://epg.example/guide.xml');
+      expect(count, 1);
+      expect(await db.getEpgProgramCount(), 1);
+      final after = leftoverTempFiles().map((f) => f.path).toSet();
+      expect(after.difference(before), isEmpty);
+    });
+
+    test('partial multi-URL failure preserves cache and exact error', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await seedCache(db);
+      final repo = IptvRepository(
+        db: db,
+        epgHttpClient: MockClient((request) async {
+          if (request.url.path.contains('ok')) {
+            return http.Response(liveXml(title: 'Nueva'), 200);
+          }
+          return http.Response('nope', 503);
+        }),
+      );
+
+      await expectLater(
+        repo.syncEpgUrls(const [
+          'https://epg.example/ok.xml',
+          'https://epg.example/fail.xml',
+        ]),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('HTTP 503'),
+          ),
+        ),
+      );
+
+      expect(await db.getEpgProgramCount(), 1);
+      final status = await repo.getEpgUpdateStatus();
+      expect(status.success, isFalse);
+      expect(status.errorMessage, contains('HTTP 503'));
+    });
+
+    test('HTML / non-tv responses keep the existing SQLite cache', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await seedCache(db);
+      final repo = IptvRepository(
+        db: db,
+        epgHttpClient: MockClient((request) async {
+          return http.Response(
+            '<html><body>Dropbox preview</body></html>',
+            200,
+            headers: {'content-type': 'text/html'},
+          );
+        }),
+      );
+
+      await expectLater(
+        repo.syncEpgUrl('https://www.dropbox.com/s/abc/guia?dl=1'),
+        throwsA(isA<Exception>()),
+      );
+      expect(await db.getEpgProgramCount(), 1);
+      final status = await repo.getEpgUpdateStatus();
+      expect(status.success, isFalse);
+      expect(status.errorMessage, isNotEmpty);
+    });
+
+    test('zero valid programmes keep the existing SQLite cache', () async {
+      final db = await AppDatabase.openInMemoryForTesting();
+      addTearDown(db.closeForTesting);
+      await seedCache(db);
+      final repo = IptvRepository(
+        db: db,
+        epgHttpClient: MockClient((request) async {
+          return http.Response(
+            '<tv><channel id="La 1 HD"><display-name>La 1 HD</display-name></channel></tv>',
+            200,
+          );
+        }),
+      );
+
+      await expectLater(
+        repo.syncEpgUrl('https://epg.example/empty.xml'),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('programas válidos'),
+          ),
+        ),
+      );
+      expect(await db.getEpgProgramCount(), 1);
+    });
+
+    test('blocks non-HTTP redirect schemes', () async {
+      final client = EpgHttpClient(
+        client: MockClient((request) async {
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'file:///etc/passwd'},
+          );
+        }),
+      );
+      addTearDown(client.close);
+
+      await expectLater(
+        client.download('https://epg.example/guide.xml'),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('esquema no permitido'),
+          ),
+        ),
+      );
+    });
+
+    test('enforces download and decompressed size limits', () async {
+      final client = EpgHttpClient(
+        maxDownloadBytes: 16,
+        client: MockClient((request) async {
+          return http.Response('0123456789abcdefXXXX', 200);
+        }),
+      );
+      addTearDown(client.close);
+      await expectLater(
+        client.download('https://epg.example/huge.xml'),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('límite'),
+          ),
+        ),
+      );
+
+      final xml = '<tv>${'x' * 200}</tv>';
+      final file = File(
+        '${Directory.systemTemp.path}/kroma_epg_bomb_${DateTime.now().microsecondsSinceEpoch}.bin',
+      );
+      await file.writeAsBytes(_gzip(xml), flush: true);
+      addTearDown(() async {
+        if (await file.exists()) await file.delete();
+      });
+      await expectLater(
+        XmltvParser.parseFileAsync(file.path, maxDecompressedBytes: 32),
+        throwsA(
+          isA<Exception>().having(
+            (e) => e.toString(),
+            'message',
+            contains('descomprimido supera el límite'),
+          ),
+        ),
+      );
+    });
+  });
 }

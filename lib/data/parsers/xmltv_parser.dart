@@ -15,16 +15,19 @@ import '../services/epg_http_client.dart';
 class ParsedXmltvResult {
   final List<EpgProgram> programs;
   final Map<String, String> normalizedToChannelId;
+  final bool sawTvRoot;
 
   const ParsedXmltvResult({
     required this.programs,
     required this.normalizedToChannelId,
+    this.sawTvRoot = false,
   });
 }
 
 class XmltvParser {
   static const Duration keepPast = Duration(hours: 2);
   static const Duration keepFuture = Duration(days: 3);
+  static const int defaultMaxDecompressedBytes = 250 * 1024 * 1024;
 
   /// Decompresses (if gzipped) and streams XMLTV events inside a background isolate.
   /// Keeps memory footprint low even for large multi-day European EPG files.
@@ -51,15 +54,18 @@ class XmltvParser {
     int offsetMinutes = 0,
     List<EpgPlaylistChannelHint>? playlistChannels,
     DateTime? nowUtc,
+    int maxDecompressedBytes = defaultMaxDecompressedBytes,
   }) {
     final hints = playlistChannels;
     final clock = nowUtc?.toUtc().millisecondsSinceEpoch;
+    final cap = maxDecompressedBytes;
     return Isolate.run(
       () => parseFile(
         path,
         offsetMinutes: offsetMinutes,
         playlistChannels: hints,
         nowUtcMs: clock,
+        maxDecompressedBytes: cap,
       ),
     );
   }
@@ -75,6 +81,11 @@ class XmltvParser {
     List<int> decodedBytes = rawBytes;
     if (EpgHttpClient.isGzipMagic(rawBytes)) {
       decodedBytes = GZipCodec().decode(rawBytes);
+    }
+    if (decodedBytes.length > defaultMaxDecompressedBytes) {
+      throw Exception(
+        'El XMLTV descomprimido supera el límite de $defaultMaxDecompressedBytes bytes.',
+      );
     }
     final xmlString = utf8.decode(decodedBytes, allowMalformed: true);
     final consumer = _XmltvConsumer(
@@ -93,6 +104,7 @@ class XmltvParser {
     int offsetMinutes = 0,
     List<EpgPlaylistChannelHint>? playlistChannels,
     int? nowUtcMs,
+    int maxDecompressedBytes = defaultMaxDecompressedBytes,
   }) async {
     final file = File(path);
     final raf = await file.open();
@@ -107,11 +119,14 @@ class XmltvParser {
     if (EpgHttpClient.isGzipMagic(magic)) {
       bytes = bytes.transform(gzip.decoder);
     }
+    bytes = _limitBytes(bytes, maxDecompressedBytes);
     return parseByteStream(
       bytes,
       offsetMinutes: offsetMinutes,
       playlistChannels: playlistChannels,
       nowUtcMs: nowUtcMs,
+      alreadyDecoded: true,
+      maxDecompressedBytes: maxDecompressedBytes,
     );
   }
 
@@ -122,11 +137,17 @@ class XmltvParser {
     int offsetMinutes = 0,
     List<EpgPlaylistChannelHint>? playlistChannels,
     int? nowUtcMs,
+    bool alreadyDecoded = false,
+    int maxDecompressedBytes = defaultMaxDecompressedBytes,
   }) async {
-    final peeked = await _peekAndReplay(rawBytes);
-    Stream<List<int>> bytes = peeked.stream;
-    if (EpgHttpClient.isGzipMagic(peeked.header)) {
-      bytes = bytes.transform(gzip.decoder);
+    Stream<List<int>> bytes = rawBytes;
+    if (!alreadyDecoded) {
+      final peeked = await _peekAndReplay(rawBytes);
+      bytes = peeked.stream;
+      if (EpgHttpClient.isGzipMagic(peeked.header)) {
+        bytes = bytes.transform(gzip.decoder);
+      }
+      bytes = _limitBytes(bytes, maxDecompressedBytes);
     }
 
     final consumer = _XmltvConsumer(
@@ -146,6 +167,22 @@ class XmltvParser {
       rethrow;
     }
     return consumer.finish();
+  }
+
+  static Stream<List<int>> _limitBytes(
+    Stream<List<int>> input,
+    int maxBytes,
+  ) async* {
+    var total = 0;
+    await for (final chunk in input) {
+      total += chunk.length;
+      if (total > maxBytes) {
+        throw Exception(
+          'El XMLTV descomprimido supera el límite de $maxBytes bytes.',
+        );
+      }
+      yield chunk;
+    }
   }
 
   /// Parses XMLTV timestamps like `20261224124500 +0100` or `20261224124500`.
@@ -243,6 +280,7 @@ class _XmltvConsumer {
   late final Set<String> normalizedDisplayNames;
   late final Set<String> legacyKeys;
 
+  bool sawTvRoot = false;
   String? currentChannelId;
   bool inDisplayName = false;
   final StringBuffer textBuffer = StringBuffer();
@@ -309,7 +347,9 @@ class _XmltvConsumer {
 
   void _onStart(XmlStartElementEvent event) {
     final name = event.name;
-    if (name == 'channel') {
+    if (name == 'tv') {
+      sawTvRoot = true;
+    } else if (name == 'channel') {
       currentChannelId = _attrValue(event, 'id');
       if (currentChannelId != null && currentChannelId!.isNotEmpty) {
         channelDisplayNames.putIfAbsent(currentChannelId!, () => <String>[]);
@@ -470,9 +510,15 @@ class _XmltvConsumer {
   }
 
   ParsedXmltvResult finish() {
+    if (!sawTvRoot) {
+      throw Exception(
+        'La respuesta EPG no es XMLTV válido (falta el elemento raíz <tv>).',
+      );
+    }
     return ParsedXmltvResult(
       programs: programs,
       normalizedToChannelId: normalizedToChannelId,
+      sawTvRoot: sawTvRoot,
     );
   }
 
