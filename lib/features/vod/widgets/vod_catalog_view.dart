@@ -254,7 +254,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   void _openMovieDetail(VodItem movie) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.78),
+      barrierColor: AppColors.canvas,
       builder: (_) => MovieDetailDialog(movie: movie),
     );
   }
@@ -262,7 +262,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   void _openSeriesDetail(SeriesSummary series) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.78),
+      barrierColor: AppColors.canvas,
       builder: (_) => SeriesDetailDialog(series: series),
     );
   }

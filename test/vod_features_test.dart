@@ -772,7 +772,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Visto'), findsOneWidget);
-        expect(find.text('Siguiente: T01 · E02'), findsOneWidget);
+        expect(find.text('Continuar T01 · E02'), findsOneWidget);
       },
     );
 
@@ -916,7 +916,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Visto'), findsNothing);
-        expect(find.text('Reproducir T01 · E01'), findsOneWidget);
+        expect(find.text('Reproducir'), findsOneWidget);
 
         // 1. Right-click on episode 1 -> mark as watched
         await tester.tap(
@@ -933,7 +933,7 @@ void main() {
 
         expect(ctrl.playedVods, isEmpty);
         expect(find.text('Visto'), findsOneWidget);
-        expect(find.text('Siguiente: T01 · E02'), findsOneWidget);
+        expect(find.text('Continuar T01 · E02'), findsOneWidget);
 
         expect(repo.episodes[0].isWatched, isTrue);
         expect(repo.episodes[0].resumePositionSec, 0);
@@ -968,7 +968,7 @@ void main() {
 
         expect(ctrl.playedVods, isEmpty);
         expect(find.text('Visto'), findsNothing);
-        expect(find.text('Reproducir T01 · E01'), findsOneWidget);
+        expect(find.text('Reproducir'), findsOneWidget);
 
         expect(repo.episodes[0].isWatched, isFalse);
         expect(repo.episodes[0].resumePositionSec, 0);
@@ -1038,7 +1038,7 @@ void main() {
 
         // Both episodes in season 1 show "Visto", CTA jumps to T02 · E01
         expect(find.text('Visto'), findsNWidgets(2));
-        expect(find.text('Siguiente: T02 · E01'), findsOneWidget);
+        expect(find.text('Continuar T02 · E01'), findsOneWidget);
 
         // Live controller Continue Watching points to T02 · E01 at 0:00
         expect(ctrl.state.seriesHomeData.continueWatching.length, 1);
@@ -1099,7 +1099,7 @@ void main() {
 
         // Season 2 unmarked while Season 1 stays watched -> Continue Watching points back to T02 · E01
         expect(find.text('Visto'), findsNothing);
-        expect(find.text('Siguiente: T02 · E01'), findsOneWidget);
+        expect(find.text('Continuar T02 · E01'), findsOneWidget);
         expect(ctrl.state.seriesHomeData.continueWatching.length, 1);
         expect(
           ctrl.state.seriesHomeData.continueWatching.first.seasonNumber,
@@ -1589,6 +1589,34 @@ class _FakeSeriesRepository extends IptvRepository {
     SeriesSummary? seriesSummary,
   }) async =>
       [...episodes];
+
+  @override
+  Future<List<VodItem>> queryUnifiedMovies({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) async =>
+      const [];
+
+  @override
+  Future<List<SeriesSummary>> queryUnifiedSeries({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) async =>
+      const [];
 
   @override
   Future<int?> setEpisodesWatched(

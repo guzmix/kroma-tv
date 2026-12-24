@@ -413,7 +413,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _openMovieDetail(VodItem movie) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.78),
+      barrierColor: AppColors.canvas,
       builder: (_) => MovieDetailDialog(movie: movie),
     );
   }
@@ -421,7 +421,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _openSeriesDetail(SeriesSummary series) {
     showDialog<void>(
       context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.78),
+      barrierColor: AppColors.canvas,
       builder: (_) => SeriesDetailDialog(series: series),
     );
   }

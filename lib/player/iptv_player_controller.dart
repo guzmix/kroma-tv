@@ -2098,6 +2098,29 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  /// Toggles the watched flag for a movie (or any single VOD row) using the
+  /// existing local progress store. Does not change cloud schema.
+  Future<VodItem> toggleVodWatched(VodItem item) async {
+    final nextWatched = !item.isWatched;
+    await _repo.setEpisodesWatched([item], watched: nextWatched);
+    _scheduleCloudSync();
+    final updated = item.copyWith(
+      isWatched: nextWatched,
+      resumePositionSec: 0,
+      lastWatchedMs: DateTime.now().millisecondsSinceEpoch,
+      clearLastWatchedMs: !nextWatched,
+    );
+    if (item.contentType == MediaContentType.movie) {
+      state = state.copyWith(
+        movieHomeData: state.movieHomeData.replaceMovie(updated),
+        visibleMovies: state.visibleMovies
+            .map((m) => m.id == item.id ? updated : m)
+            .toList(),
+      );
+    }
+    return updated;
+  }
+
   Future<void> toggleVodFavorite(VodItem item) async {
     await _repo.toggleVodFavorite(item);
     _scheduleCloudSync();

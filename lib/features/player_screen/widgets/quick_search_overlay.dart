@@ -595,7 +595,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         _closeOverlay();
         showDialog<void>(
           context: navContext,
-          barrierColor: Colors.black.withValues(alpha: 0.78),
+          barrierColor: AppColors.canvas,
           builder: (_) => MovieDetailDialog(movie: movie),
         );
       }
@@ -612,7 +612,7 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
         _closeOverlay();
         showDialog<void>(
           context: navContext,
-          barrierColor: Colors.black.withValues(alpha: 0.78),
+          barrierColor: AppColors.canvas,
           builder: (_) => SeriesDetailDialog(series: series),
         );
       }
