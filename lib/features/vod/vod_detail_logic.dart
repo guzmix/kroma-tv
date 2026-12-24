@@ -1,0 +1,199 @@
+import '../../core/utils/channel_name_normalizer.dart';
+import '../../data/models/vod_item.dart';
+
+/// Pure helpers for the cinematic movie & series detail views.
+class VodDetailLogic {
+  static const String antiSpoilerPrefKey = 'kroma_vod_anti_spoiler';
+
+  static final RegExp _imdbId = RegExp(r'^tt\d+$');
+  static final RegExp _codecHevc = RegExp(
+    r'\b(hevc|h\.?265|x265)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _codecAvc = RegExp(
+    r'\b(h\.?264|x264|avc)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _audioHint = RegExp(
+    r'\b(atmos|truehd|dts(?:-hd)?|eac3|ac3|aac|5\.1|7\.1)\b',
+    caseSensitive: false,
+  );
+
+  static String moviePrimaryCta(VodItem movie) =>
+      movie.hasResume ? 'Continuar' : 'Reproducir';
+
+  static String seriesPrimaryCta(
+    VodItem? episode, {
+    required bool hasWatchProgress,
+  }) {
+    if (episode == null) return 'Reproducir';
+    if (episode.hasResume || (hasWatchProgress && !episode.isWatched)) {
+      return 'Continuar ${episode.episodeCode}';
+    }
+    return 'Reproducir';
+  }
+
+  static bool seriesHasWatchProgress(List<VodItem> episodes) =>
+      episodes.any((e) => e.hasResume || e.isWatched);
+
+  static List<int> seasonsOf(List<VodItem> episodes) {
+    final seasons = episodes.map((e) => e.effectiveSeasonNumber).toSet().toList()
+      ..sort();
+    return seasons;
+  }
+
+  static List<VodItem> episodesForSeason(List<VodItem> episodes, int season) {
+    return VodSeriesProgressHelper.sortEpisodes(episodes)
+        .where((e) => e.effectiveSeasonNumber == season)
+        .toList();
+  }
+
+  static int indexOfEpisode(List<VodItem> episodes, VodItem? target) {
+    if (target == null || episodes.isEmpty) return 0;
+    if (target.id != null) {
+      final byId = episodes.indexWhere((e) => e.id == target.id);
+      if (byId >= 0) return byId;
+    }
+    final byUrl = episodes.indexWhere((e) => e.streamUrl == target.streamUrl);
+    if (byUrl >= 0) return byUrl;
+    final targetId = target.resolvedEpisodeIdentity;
+    final byIdentity = episodes.indexWhere(
+      (e) => e.resolvedEpisodeIdentity == targetId,
+    );
+    return byIdentity >= 0 ? byIdentity : 0;
+  }
+
+  static bool hideEpisodeSpoilers(VodItem episode, bool antiSpoiler) =>
+      antiSpoiler && !episode.isWatched;
+
+  static String? titleLogoUrl(String? imdbId) {
+    final id = (imdbId ?? '').trim();
+    if (!_imdbId.hasMatch(id)) return null;
+    return 'https://images.metahub.space/logo/medium/$id/img';
+  }
+
+  static bool isValidImdbId(String? imdbId) =>
+      _imdbId.hasMatch((imdbId ?? '').trim());
+
+  static String formatClock(int sec) {
+    final d = Duration(seconds: sec < 0 ? 0 : sec);
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  static String? qualityBadge(String title) =>
+      ChannelNameNormalizer.extractBadgeFromName(title);
+
+  static String? codecBadge(String title) {
+    if (_codecHevc.hasMatch(title)) return 'HEVC';
+    if (_codecAvc.hasMatch(title)) return 'H.264';
+    return null;
+  }
+
+  static String? audioBadge(String title) {
+    final match = _audioHint.firstMatch(title);
+    if (match == null) return null;
+    return match.group(0)!.toUpperCase();
+  }
+
+  static String? containerBadge(String streamUrl) {
+    final path = streamUrl.split('?').first.toLowerCase();
+    for (final ext in const ['mkv', 'mp4', 'avi', 'm3u8', 'ts', 'mov']) {
+      if (path.endsWith('.$ext')) return ext.toUpperCase();
+    }
+    return null;
+  }
+
+  static List<String> movieMetaItems(VodItem movie) {
+    final badge = qualityBadge(movie.title);
+    return <String>[
+      if (movie.year != null) '${movie.year}',
+      if (movie.runtime != null && movie.runtime!.trim().isNotEmpty)
+        movie.runtime!.trim(),
+      if (movie.durationSec > 0 &&
+          (movie.runtime == null || movie.runtime!.trim().isEmpty))
+        formatClock(movie.durationSec),
+      if (movie.rating != null && movie.rating! > 0)
+        movie.rating!.toStringAsFixed(1),
+      ?badge,
+      if (movie.platform != 'Otros') movie.platform,
+      if (movie.genres != null && movie.genres!.trim().isNotEmpty)
+        movie.genres!.trim()
+      else if (movie.canonicalGenre != 'Otros')
+        movie.canonicalGenre,
+      'Película',
+    ];
+  }
+
+  static List<String> seriesMetaItems(
+    SeriesSummary series, {
+    required int seasonCount,
+    required int episodeCount,
+  }) {
+    final seasons = seasonCount > 0 ? seasonCount : series.seasonCount;
+    final episodes = episodeCount > 0 ? episodeCount : series.episodeCount;
+    return <String>[
+      if (series.year != null) '${series.year}',
+      if (seasons > 0)
+        '$seasons ${seasons == 1 ? 'temporada' : 'temporadas'}',
+      if (episodes > 0) '$episodes ep.',
+      if (series.rating != null && series.rating! > 0)
+        series.rating!.toStringAsFixed(1),
+      if (series.platform != 'Otros') series.platform,
+      if (series.genres != null && series.genres!.trim().isNotEmpty)
+        series.genres!.trim()
+      else if (series.canonicalGenre != 'Otros')
+        series.canonicalGenre,
+      'Serie',
+    ];
+  }
+
+  static List<String> technicalFooter({
+    required String title,
+    required String streamUrl,
+    String? runtime,
+    int durationSec = 0,
+    String? platform,
+    String? imdbId,
+  }) {
+    final quality = qualityBadge(title);
+    final codec = codecBadge(title);
+    final audio = audioBadge(title);
+    final container = containerBadge(streamUrl);
+    return <String>[
+      ?quality,
+      ?codec,
+      ?audio,
+      ?container,
+      if (runtime != null && runtime.trim().isNotEmpty) runtime.trim(),
+      if (durationSec > 0 && (runtime == null || runtime.trim().isEmpty))
+        formatClock(durationSec),
+      if (platform != null && platform != 'Otros') platform,
+      if (isValidImdbId(imdbId)) imdbId!.trim(),
+    ];
+  }
+
+  static List<VodItem> similarMovies(
+    List<VodItem> candidates, {
+    required VodItem current,
+    int limit = 12,
+  }) {
+    return candidates
+        .where((m) => m.id != current.id && m.cleanTitle != current.cleanTitle)
+        .take(limit)
+        .toList();
+  }
+
+  static List<SeriesSummary> similarSeries(
+    List<SeriesSummary> candidates, {
+    required SeriesSummary current,
+    int limit = 12,
+  }) {
+    return candidates
+        .where((s) => s.seriesName != current.seriesName)
+        .take(limit)
+        .toList();
+  }
+}

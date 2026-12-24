@@ -71,6 +71,20 @@ class _FlakySeriesRepository extends IptvRepository {
   int calls = 0;
 
   @override
+  Future<List<SeriesSummary>> queryUnifiedSeries({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) async =>
+      const [];
+
+  @override
   Future<List<VodItem>> getEpisodesForSeries(
     String seriesName, {
     int? playlistId,
@@ -101,6 +115,20 @@ class _StaticSeriesRepository extends IptvRepository {
     SeriesSummary? seriesSummary,
   }) async =>
       [...episodes];
+
+  @override
+  Future<List<SeriesSummary>> queryUnifiedSeries({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
+  }) async =>
+      const [];
 }
 
 class _StubKromaController extends KromaController {
@@ -920,6 +948,20 @@ class _EmptySeriesRepository extends IptvRepository {
     String seriesName, {
     int? playlistId,
     SeriesSummary? seriesSummary,
+  }) async =>
+      const [];
+
+  @override
+  Future<List<SeriesSummary>> queryUnifiedSeries({
+    int? playlistId,
+    String? platform,
+    String? genre,
+    String? decadeId,
+    String? person,
+    bool onlyFavorites = false,
+    String? searchQuery,
+    VodSortMode sortMode = VodSortMode.acclaimed,
+    int limit = 250,
   }) async =>
       const [];
 }

@@ -80,6 +80,15 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
         if (!mounted) return;
         await MobileFullscreenPlayerScreen.open(context, stopVodOnExit: true);
       },
+      onSelectPerson: (name) async {
+        final ctrl = ref.read(kromaControllerProvider.notifier);
+        await ctrl.updateMovieExplorerFilters(person: name);
+        if (!mounted) return;
+        _selectTab(MobileNavTab.movies);
+      },
+      onOpenSimilar: (item) {
+        unawaited(_openMovieDetail(item));
+      },
     );
   }
 
@@ -96,6 +105,15 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
         );
         if (!mounted) return;
         await MobileFullscreenPlayerScreen.open(context, stopVodOnExit: true);
+      },
+      onSelectPerson: (name) async {
+        final ctrl = ref.read(kromaControllerProvider.notifier);
+        await ctrl.updateSeriesExplorerFilters(person: name);
+        if (!mounted) return;
+        _selectTab(MobileNavTab.series);
+      },
+      onOpenSimilar: (item) {
+        unawaited(_openSeriesDetail(item));
       },
     );
   }

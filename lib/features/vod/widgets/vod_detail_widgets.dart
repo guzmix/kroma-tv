@@ -1,0 +1,1375 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui';
+
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/theme/app_theme.dart';
+import '../../../core/utils/platform_capabilities.dart';
+import '../../../core/widgets/tv_focusable.dart';
+import '../../../data/models/vod_item.dart';
+import '../../../data/services/person_photo_resolver.dart';
+import '../../mobile/mobile_theme.dart';
+import '../vod_detail_logic.dart';
+
+/// Shared cinematic tokens for TV/desktop vs mobile OLED detail views.
+class VodDetailPalette {
+  final Color canvas;
+  final Color surface;
+  final Color surfaceElevated;
+  final Color surfaceLift;
+  final Color ink;
+  final Color inkSecondary;
+  final Color inkMuted;
+  final Color accent;
+  final Color hairline;
+  final Color hairlineStrong;
+  final Color focusRing;
+  final Color playingGreen;
+  final Color onAirRed;
+  final bool tvFocus;
+
+  const VodDetailPalette({
+    required this.canvas,
+    required this.surface,
+    required this.surfaceElevated,
+    required this.surfaceLift,
+    required this.ink,
+    required this.inkSecondary,
+    required this.inkMuted,
+    required this.accent,
+    required this.hairline,
+    required this.hairlineStrong,
+    required this.focusRing,
+    required this.playingGreen,
+    required this.onAirRed,
+    required this.tvFocus,
+  });
+
+  static const tv = VodDetailPalette(
+    canvas: AppColors.canvas,
+    surface: AppColors.surface,
+    surfaceElevated: AppColors.surfaceElevated,
+    surfaceLift: AppColors.surfaceLift,
+    ink: AppColors.ink,
+    inkSecondary: AppColors.inkSecondary,
+    inkMuted: AppColors.inkMuted,
+    accent: AppColors.signalAmber,
+    hairline: AppColors.hairline,
+    hairlineStrong: AppColors.hairlineStrong,
+    focusRing: AppColors.focusRing,
+    playingGreen: AppColors.playingGreen,
+    onAirRed: AppColors.onAirRed,
+    tvFocus: true,
+  );
+
+  static const mobile = VodDetailPalette(
+    canvas: MobileColors.canvas,
+    surface: MobileColors.surface,
+    surfaceElevated: MobileColors.surfaceRaised,
+    surfaceLift: MobileColors.surfaceRaised,
+    ink: MobileColors.ink,
+    inkSecondary: MobileColors.inkSecondary,
+    inkMuted: MobileColors.inkMuted,
+    accent: MobileColors.accent,
+    hairline: MobileColors.hairline,
+    hairlineStrong: MobileColors.hairlineStrong,
+    focusRing: MobileColors.ink,
+    playingGreen: MobileColors.playingGreen,
+    onAirRed: MobileColors.liveRed,
+    tvFocus: false,
+  );
+}
+
+class VodDetailArtwork extends StatelessWidget {
+  final String? imageUrl;
+  final String fallbackTitle;
+  final BoxFit fit;
+  final VodDetailPalette palette;
+  final IconData fallbackIcon;
+
+  const VodDetailArtwork({
+    super.key,
+    required this.imageUrl,
+    required this.fallbackTitle,
+    required this.palette,
+    this.fit = BoxFit.cover,
+    this.fallbackIcon = Icons.movie_rounded,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final url = imageUrl?.trim() ?? '';
+    if (url.startsWith('file://')) {
+      final file = File(url.substring(7));
+      if (file.existsSync()) {
+        return Image.memory(
+          file.readAsBytesSync(),
+          fit: fit,
+          width: double.infinity,
+          height: double.infinity,
+          gaplessPlayback: true,
+        );
+      }
+    }
+    if (url.startsWith('http')) {
+      return CachedNetworkImage(
+        imageUrl: url,
+        fit: fit,
+        width: double.infinity,
+        height: double.infinity,
+        memCacheWidth: PlatformCapabilities.isAndroid ? 720 : 1280,
+        fadeInDuration: PlatformCapabilities.isAndroid
+            ? Duration.zero
+            : const Duration(milliseconds: 160),
+        fadeOutDuration: Duration.zero,
+        errorWidget: (_, _, _) => _fallback(),
+        placeholder: (_, _) => _fallback(),
+      );
+    }
+    return _fallback();
+  }
+
+  Widget _fallback() {
+    return ColoredBox(
+      color: palette.surfaceElevated,
+      child: Center(
+        child: Icon(fallbackIcon, size: 28, color: palette.inkMuted),
+      ),
+    );
+  }
+}
+
+class VodDetailHeroScrim extends StatelessWidget {
+  final VodDetailPalette palette;
+
+  const VodDetailHeroScrim({super.key, required this.palette});
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const [0.0, 0.42, 0.78, 1.0],
+          colors: [
+            palette.canvas.withValues(alpha: 0.18),
+            palette.canvas.withValues(alpha: 0.42),
+            palette.canvas.withValues(alpha: 0.88),
+            palette.canvas,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class VodDetailTitleMark extends StatelessWidget {
+  final String title;
+  final String? logoUrl;
+  final VodDetailPalette palette;
+  final double logoHeight;
+  final double titleSize;
+
+  const VodDetailTitleMark({
+    super.key,
+    required this.title,
+    required this.logoUrl,
+    required this.palette,
+    this.logoHeight = 72,
+    this.titleSize = 32,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final url = logoUrl?.trim() ?? '';
+    if (url.startsWith('file://') || url.startsWith('http')) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: SizedBox(
+          height: logoHeight,
+          child: _LogoOrTitle(
+            url: url,
+            title: title,
+            palette: palette,
+            titleSize: titleSize,
+          ),
+        ),
+      );
+    }
+    return _TitleText(title: title, palette: palette, titleSize: titleSize);
+  }
+}
+
+class _LogoOrTitle extends StatefulWidget {
+  final String url;
+  final String title;
+  final VodDetailPalette palette;
+  final double titleSize;
+
+  const _LogoOrTitle({
+    required this.url,
+    required this.title,
+    required this.palette,
+    required this.titleSize,
+  });
+
+  @override
+  State<_LogoOrTitle> createState() => _LogoOrTitleState();
+}
+
+class _LogoOrTitleState extends State<_LogoOrTitle> {
+  bool _failed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_failed) {
+      return _TitleText(
+        title: widget.title,
+        palette: widget.palette,
+        titleSize: widget.titleSize,
+      );
+    }
+    if (widget.url.startsWith('file://')) {
+      final file = File(widget.url.substring(7));
+      if (!file.existsSync()) {
+        return _TitleText(
+          title: widget.title,
+          palette: widget.palette,
+          titleSize: widget.titleSize,
+        );
+      }
+      return Image.memory(
+        file.readAsBytesSync(),
+        fit: BoxFit.contain,
+        alignment: Alignment.centerLeft,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _failed = true);
+          });
+          return _TitleText(
+            title: widget.title,
+            palette: widget.palette,
+            titleSize: widget.titleSize,
+          );
+        },
+      );
+    }
+    return CachedNetworkImage(
+      imageUrl: widget.url,
+      fit: BoxFit.contain,
+      alignment: Alignment.centerLeft,
+      fadeInDuration: const Duration(milliseconds: 140),
+      errorWidget: (_, _, _) => _TitleText(
+        title: widget.title,
+        palette: widget.palette,
+        titleSize: widget.titleSize,
+      ),
+      placeholder: (_, _) => _TitleText(
+        title: widget.title,
+        palette: widget.palette,
+        titleSize: widget.titleSize,
+      ),
+    );
+  }
+}
+
+class _TitleText extends StatelessWidget {
+  final String title;
+  final VodDetailPalette palette;
+  final double titleSize;
+
+  const _TitleText({
+    required this.title,
+    required this.palette,
+    required this.titleSize,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(
+      title,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontFamily: AppFonts.display,
+        fontSize: titleSize,
+        fontWeight: FontWeight.w700,
+        height: 1.05,
+        color: palette.ink,
+      ),
+    );
+  }
+}
+
+class VodDetailMetaRow extends StatelessWidget {
+  final List<String> items;
+  final VodDetailPalette palette;
+
+  const VodDetailMetaRow({
+    super.key,
+    required this.items,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (var i = 0; i < items.length; i++) ...[
+          if (i > 0)
+            Text(
+              '·',
+              style: TextStyle(fontSize: 12, color: palette.inkMuted),
+            ),
+          Text(
+            items[i],
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: palette.inkSecondary,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class VodExpandableSynopsis extends StatefulWidget {
+  final String text;
+  final VodDetailPalette palette;
+  final int collapsedLines;
+
+  const VodExpandableSynopsis({
+    super.key,
+    required this.text,
+    required this.palette,
+    this.collapsedLines = 3,
+  });
+
+  @override
+  State<VodExpandableSynopsis> createState() => _VodExpandableSynopsisState();
+}
+
+class _VodExpandableSynopsisState extends State<VodExpandableSynopsis> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = widget.text.trim().isEmpty
+        ? 'Sin sinopsis disponible.'
+        : widget.text.trim();
+    final canExpand = text.length > 140;
+
+    Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          text,
+          maxLines: _expanded ? 20 : widget.collapsedLines,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 14,
+            height: 1.45,
+            color: widget.palette.inkSecondary,
+          ),
+        ),
+        if (canExpand) ...[
+          const SizedBox(height: 6),
+          Text(
+            _expanded ? 'Mostrar menos' : 'Leer más',
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: widget.palette.ink,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    void toggle() {
+      if (!canExpand) return;
+      setState(() => _expanded = !_expanded);
+    }
+
+    if (widget.palette.tvFocus) {
+      return TvFocusable(
+        onTap: toggle,
+        builder: (context, highlighted, focused) => AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+            border: Border.all(
+              color: focused ? widget.palette.focusRing : Colors.transparent,
+              width: 1.5,
+            ),
+          ),
+          child: body,
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: toggle,
+      behavior: HitTestBehavior.opaque,
+      child: body,
+    );
+  }
+}
+
+class VodDetailActionButton extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final VoidCallback? onTap;
+  final VodDetailPalette palette;
+  final bool primary;
+  final bool active;
+  final bool autofocus;
+  final bool ensureVisibleOnFocus;
+  final VoidCallback? onFocused;
+  final FocusNode? focusNode;
+  final Color? activeColor;
+
+  const VodDetailActionButton({
+    super.key,
+    required this.label,
+    required this.icon,
+    required this.palette,
+    this.onTap,
+    this.primary = false,
+    this.active = false,
+    this.autofocus = false,
+    this.ensureVisibleOnFocus = true,
+    this.onFocused,
+    this.focusNode,
+    this.activeColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = activeColor ?? palette.accent;
+
+    Widget buildFace(bool highlighted, bool focused) {
+      final bg = primary
+          ? (focused || highlighted ? palette.ink : palette.ink)
+          : (active
+              ? accent.withValues(alpha: 0.18)
+              : (focused || highlighted
+                  ? palette.surfaceLift
+                  : palette.ink.withValues(alpha: 0.06)));
+      final fg = primary
+          ? palette.canvas
+          : (active ? accent : palette.ink);
+      return AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 110),
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: primary ? 16 : 12,
+          vertical: primary ? 10 : 8,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          border: Border.all(
+            color: focused
+                ? palette.focusRing
+                : (active ? accent.withValues(alpha: 0.55) : Colors.transparent),
+            width: focused ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: primary ? 20 : 17, color: fg),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (palette.tvFocus) {
+      final button = TvFocusable(
+        autofocus: autofocus,
+        focusNode: focusNode,
+        ensureVisibleOnFocus: ensureVisibleOnFocus,
+        onTap: onTap,
+        builder: (context, highlighted, focused) =>
+            buildFace(highlighted, focused),
+      );
+      if (onFocused == null) return button;
+      return Focus(
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          if (focused) onFocused!();
+        },
+        child: button,
+      );
+    }
+
+    return GestureDetector(
+      onTap: onTap,
+      child: buildFace(false, false),
+    );
+  }
+}
+
+class VodSeasonTabs extends StatelessWidget {
+  final List<int> seasons;
+  final int selectedSeason;
+  final List<VodItem> episodes;
+  final VodDetailPalette palette;
+  final ValueChanged<int> onSelectSeason;
+  final void Function(int season, List<VodItem> seasonEps)? onSeasonMenu;
+
+  const VodSeasonTabs({
+    super.key,
+    required this.seasons,
+    required this.selectedSeason,
+    required this.episodes,
+    required this.palette,
+    required this.onSelectSeason,
+    this.onSeasonMenu,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: FocusTraversalGroup(
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          itemCount: seasons.length,
+          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          itemBuilder: (_, idx) {
+            final season = seasons[idx];
+            final active = season == selectedSeason;
+            final tabEpisodes = VodDetailLogic.episodesForSeason(
+              episodes,
+              season,
+            );
+            final fullyWatched = tabEpisodes.isNotEmpty &&
+                tabEpisodes.every((e) => e.isWatched);
+
+            Widget tab(bool highlighted, bool focused) {
+              return Stack(
+                alignment: Alignment.center,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: focused
+                          ? palette.surfaceLift
+                          : (highlighted
+                              ? palette.ink.withValues(alpha: 0.05)
+                              : Colors.transparent),
+                      borderRadius: BorderRadius.circular(AppRadii.sm),
+                      border: Border.all(
+                        color: focused ? palette.focusRing : Colors.transparent,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Temporada $season',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: (focused || active)
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: (focused || active || highlighted)
+                                ? palette.ink
+                                : palette.inkMuted,
+                          ),
+                        ),
+                        if (fullyWatched) ...[
+                          const SizedBox(width: 5),
+                          Icon(
+                            Icons.check_circle_rounded,
+                            size: 13,
+                            color: palette.playingGreen,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (active)
+                    Positioned(
+                      left: 12,
+                      right: 12,
+                      bottom: 0,
+                      child: Container(height: 2, color: palette.ink),
+                    ),
+                ],
+              );
+            }
+
+            if (!palette.tvFocus) {
+              return GestureDetector(
+                onTap: () => onSelectSeason(season),
+                onLongPress: onSeasonMenu == null
+                    ? null
+                    : () => onSeasonMenu!(season, tabEpisodes),
+                child: tab(false, false),
+              );
+            }
+
+            return Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onFocusChange: (focused) {
+                if (focused) onSelectSeason(season);
+              },
+              child: TvFocusable(
+                onTap: () => onSelectSeason(season),
+                onLongPress: onSeasonMenu == null
+                    ? null
+                    : () => onSeasonMenu!(season, tabEpisodes),
+                onSecondaryTap: onSeasonMenu == null
+                    ? null
+                    : () => onSeasonMenu!(season, tabEpisodes),
+                builder: (context, highlighted, focused) =>
+                    tab(highlighted, focused),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class VodEpisodeCard extends StatelessWidget {
+  final VodItem episode;
+  final String? fallbackArtUrl;
+  final VodDetailPalette palette;
+  final bool antiSpoiler;
+  final bool autofocus;
+  final FocusNode? focusNode;
+  final VoidCallback onPlay;
+  final VoidCallback onToggleWatched;
+  final VoidCallback? onWatchedMenu;
+
+  const VodEpisodeCard({
+    super.key,
+    required this.episode,
+    required this.palette,
+    required this.antiSpoiler,
+    required this.onPlay,
+    required this.onToggleWatched,
+    this.fallbackArtUrl,
+    this.autofocus = false,
+    this.focusNode,
+    this.onWatchedMenu,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hideSpoilers = VodDetailLogic.hideEpisodeSpoilers(
+      episode,
+      antiSpoiler,
+    );
+    final art = (episode.backdropUrl?.startsWith('http') ?? false) ||
+            (episode.backdropUrl?.startsWith('file://') ?? false)
+        ? episode.backdropUrl
+        : ((episode.posterUrl?.isNotEmpty ?? false)
+            ? episode.posterUrl
+            : fallbackArtUrl);
+    final synopsis = (episode.plot != null && episode.plot!.trim().isNotEmpty)
+        ? episode.plot!.trim()
+        : episode.cleanTitle;
+
+    Widget card(bool highlighted, bool focused) {
+      return AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 110),
+        ),
+        width: 248,
+        height: double.infinity,
+        decoration: BoxDecoration(
+          color: focused || highlighted
+              ? palette.surfaceLift
+              : palette.surface,
+          borderRadius: BorderRadius.circular(AppRadii.lg),
+          border: Border.all(
+            color: focused ? palette.focusRing : palette.hairline,
+            width: focused ? 2 : 1,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: SizedBox(
+                width: double.infinity,
+                child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _maybeBlur(
+                    hideSpoilers,
+                    VodDetailArtwork(
+                      imageUrl: art,
+                      fallbackTitle: episode.episodeCode,
+                      palette: palette,
+                      fallbackIcon: Icons.live_tv_rounded,
+                    ),
+                  ),
+                  if (episode.watchProgress > 0)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(
+                        value: episode.watchProgress,
+                        minHeight: 3,
+                        backgroundColor: palette.hairline,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          palette.accent,
+                        ),
+                      ),
+                    ),
+                  if (episode.isWatched)
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.playingGreen.withValues(alpha: 0.18),
+                          borderRadius: BorderRadius.circular(AppRadii.xs),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.check_circle_rounded,
+                              size: 13,
+                              color: palette.playingGreen,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Visto',
+                              style: TextStyle(
+                                fontFamily: AppFonts.sans,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: palette.playingGreen,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    episode.episodeCode,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: focused ? palette.accent : palette.inkMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    episode.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: palette.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  _maybeBlur(
+                    hideSpoilers,
+                    Text(
+                      hideSpoilers ? 'Sinopsis oculta' : synopsis,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        height: 1.3,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!palette.tvFocus) {
+      return GestureDetector(
+        onTap: onPlay,
+        onLongPress: onWatchedMenu ?? onToggleWatched,
+        child: card(false, false),
+      );
+    }
+
+    return TvFocusable(
+      autofocus: autofocus,
+      focusNode: focusNode,
+      onTap: onPlay,
+      onLongPress: onWatchedMenu ?? onToggleWatched,
+      onSecondaryTap: onWatchedMenu ?? onToggleWatched,
+      builder: (context, highlighted, focused) => card(highlighted, focused),
+    );
+  }
+
+  Widget _maybeBlur(bool hide, Widget child) {
+    if (!hide) return child;
+    return ImageFiltered(
+      imageFilter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+      child: child,
+    );
+  }
+}
+
+class VodCastRail extends StatelessWidget {
+  final List<String> directors;
+  final List<String> cast;
+  final VodDetailPalette palette;
+  final ValueChanged<String> onSelectPerson;
+  final PersonPhotoResolver? photoResolver;
+
+  const VodCastRail({
+    super.key,
+    required this.directors,
+    required this.cast,
+    required this.palette,
+    required this.onSelectPerson,
+    this.photoResolver,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final people = <({String name, String role})>[
+      for (final d in directors.take(4)) (name: d, role: 'Dirección'),
+      for (final c in cast.take(12)) (name: c, role: 'Reparto'),
+    ];
+    if (people.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      key: const ValueKey('vod_cast_rail'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+          child: Text(
+            'Reparto y equipo',
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: palette.ink,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 108,
+          child: FocusTraversalGroup(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: people.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (_, idx) {
+                final person = people[idx];
+                Widget chip(bool highlighted, bool focused) {
+                  return Container(
+                    width: 92,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    decoration: BoxDecoration(
+                      color: focused || highlighted
+                          ? palette.surfaceLift
+                          : palette.surface,
+                      borderRadius: BorderRadius.circular(AppRadii.lg),
+                      border: Border.all(
+                        color: focused ? palette.focusRing : palette.hairline,
+                        width: focused ? 1.6 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        VodPersonAvatar(
+                          name: person.name,
+                          palette: palette,
+                          resolver: photoResolver,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          person.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: palette.ink,
+                          ),
+                        ),
+                        Text(
+                          person.role,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 11,
+                            color: palette.inkMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }
+
+                if (!palette.tvFocus) {
+                  return GestureDetector(
+                    onTap: () => onSelectPerson(person.name),
+                    child: chip(false, false),
+                  );
+                }
+                return TvFocusable(
+                  onTap: () => onSelectPerson(person.name),
+                  builder: (context, highlighted, focused) =>
+                      chip(highlighted, focused),
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+}
+
+String vodPersonInitials(String name) {
+  final parts =
+      name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  if (parts.isEmpty) return '?';
+  if (parts.length == 1) {
+    return parts.first.substring(0, 1).toUpperCase();
+  }
+  return '${parts.first[0]}${parts.last[0]}'.toUpperCase();
+}
+
+/// Circular cast/crew avatar that resolves a headshot lazily and falls back
+/// to initials while loading, when no photo exists, or if the image fails.
+class VodPersonAvatar extends StatefulWidget {
+  final String name;
+  final VodDetailPalette palette;
+  final PersonPhotoResolver? resolver;
+  final double radius;
+
+  const VodPersonAvatar({
+    super.key,
+    required this.name,
+    required this.palette,
+    this.resolver,
+    this.radius = 20,
+  });
+
+  @override
+  State<VodPersonAvatar> createState() => _VodPersonAvatarState();
+}
+
+class _VodPersonAvatarState extends State<VodPersonAvatar> {
+  String? _url;
+  bool _imageFailed = false;
+
+  PersonPhotoResolver get _resolver =>
+      widget.resolver ?? PersonPhotoResolver.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _url = _resolver.cachedUrl(widget.name);
+    unawaited(_resolve());
+  }
+
+  @override
+  void didUpdateWidget(covariant VodPersonAvatar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.name != widget.name) {
+      _imageFailed = false;
+      _url = _resolver.cachedUrl(widget.name);
+      unawaited(_resolve());
+    }
+  }
+
+  Future<void> _resolve() async {
+    final requested = widget.name;
+    final url = await _resolver.resolve(requested);
+    if (!mounted || widget.name != requested) return;
+    if (url != _url) {
+      setState(() => _url = url);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final initials = vodPersonInitials(widget.name);
+    final fallback = CircleAvatar(
+      radius: widget.radius,
+      backgroundColor: widget.palette.surfaceElevated,
+      child: Text(
+        initials,
+        style: TextStyle(
+          fontFamily: AppFonts.display,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          color: widget.palette.ink,
+        ),
+      ),
+    );
+
+    final url = _url?.trim() ?? '';
+    if (_imageFailed || url.isEmpty || !_isAllowedPhotoUrl(url)) return fallback;
+
+    Widget image;
+    if (url.startsWith('file://')) {
+      final file = File(url.substring(7));
+      if (!file.existsSync()) return fallback;
+      image = Image.memory(
+        file.readAsBytesSync(),
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -0.35),
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _imageFailed = true);
+          });
+          return fallback;
+        },
+      );
+    } else {
+      image = CachedNetworkImage(
+        imageUrl: url,
+        fit: BoxFit.cover,
+        alignment: const Alignment(0, -0.35),
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        fadeInDuration: const Duration(milliseconds: 120),
+        placeholder: (_, _) => fallback,
+        errorWidget: (_, _, _) => fallback,
+      );
+    }
+
+    return ClipOval(
+      child: SizedBox(
+        width: widget.radius * 2,
+        height: widget.radius * 2,
+        child: image,
+      ),
+    );
+  }
+}
+
+bool _isAllowedPhotoUrl(String url) {
+  if (url.startsWith('file://')) return true;
+  final uri = Uri.tryParse(url);
+  return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty;
+}
+
+class VodSimilarRail extends StatelessWidget {
+  final String title;
+  final int itemCount;
+  final VodDetailPalette palette;
+  final Widget Function(BuildContext context, int index) itemBuilder;
+
+  const VodSimilarRail({
+    super.key,
+    required this.title,
+    required this.itemCount,
+    required this.palette,
+    required this.itemBuilder,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (itemCount <= 0) return const SizedBox.shrink();
+    return Column(
+      key: const ValueKey('vod_similar_rail'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+          child: Text(
+            title,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+              color: palette.ink,
+            ),
+          ),
+        ),
+        SizedBox(
+          height: 168,
+          child: FocusTraversalGroup(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              itemCount: itemCount,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: itemBuilder,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class VodSimilarPoster extends StatelessWidget {
+  final String title;
+  final String? posterUrl;
+  final VodDetailPalette palette;
+  final VoidCallback onTap;
+
+  const VodSimilarPoster({
+    super.key,
+    required this.title,
+    required this.posterUrl,
+    required this.palette,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Widget poster(bool highlighted, bool focused) {
+      return SizedBox(
+        width: 96,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: AnimatedContainer(
+                duration: AppMotion.duration(
+                  context,
+                  const Duration(milliseconds: 110),
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadii.md),
+                  border: Border.all(
+                    color: focused ? palette.focusRing : palette.hairline,
+                    width: focused ? 2 : 1,
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: VodDetailArtwork(
+                  imageUrl: posterUrl,
+                  fallbackTitle: title,
+                  palette: palette,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: palette.ink,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (!palette.tvFocus) {
+      return GestureDetector(onTap: onTap, child: poster(false, false));
+    }
+    return TvFocusable(
+      onTap: onTap,
+      builder: (context, highlighted, focused) => poster(highlighted, focused),
+    );
+  }
+}
+
+class VodTechnicalFooter extends StatelessWidget {
+  final List<String> items;
+  final VodDetailPalette palette;
+
+  const VodTechnicalFooter({
+    super.key,
+    required this.items,
+    required this.palette,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      key: const ValueKey('vod_technical_footer'),
+      padding: const EdgeInsets.fromLTRB(20, 18, 20, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Información técnica',
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: palette.inkMuted,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            items.join('  ·  '),
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 12,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: palette.inkSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class VodDetailBackButton extends StatelessWidget {
+  final VodDetailPalette palette;
+  final VoidCallback onBack;
+
+  const VodDetailBackButton({
+    super.key,
+    required this.palette,
+    required this.onBack,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    Widget face(bool focused) {
+      return Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(
+          color: palette.canvas.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          border: Border.all(
+            color: focused ? palette.focusRing : palette.hairlineStrong,
+            width: focused ? 1.6 : 1,
+          ),
+        ),
+        child: Icon(Icons.arrow_back_rounded, size: 20, color: palette.ink),
+      );
+    }
+
+    if (!palette.tvFocus) {
+      return GestureDetector(onTap: onBack, child: face(false));
+    }
+    return TvFocusable(
+      onTap: onBack,
+      builder: (context, highlighted, focused) => face(focused),
+    );
+  }
+}
+
+/// Full-screen TV/desktop shell that dismisses on Escape / Back.
+class VodDetailFullscreenScaffold extends StatelessWidget {
+  final Widget child;
+  final Color canvas;
+
+  const VodDetailFullscreenScaffold({
+    super.key,
+    required this.child,
+    required this.canvas,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Shortcuts(
+      shortcuts: const <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+        SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
+      },
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (_) {
+              Navigator.of(context).maybePop();
+              return null;
+            },
+          ),
+        },
+        child: Material(
+          color: canvas,
+          child: SizedBox.expand(child: child),
+        ),
+      ),
+    );
+  }
+}
