@@ -100,12 +100,11 @@ class EpgHttpClient {
     final builder = BytesBuilder(copy: false);
     var total = 0;
     try {
-      await for (final chunk in opened.response.stream) {
-        _ensureDeadline(deadline);
+      await _forEachChunk(opened.response.stream, deadline, (chunk) {
         total += chunk.length;
         _ensureDownloadCap(total);
         builder.add(chunk);
-      }
+      });
     } catch (e, st) {
       AppLog.swallowed('EPG HTTP body stream failed for ${opened.uri}', e, st);
       rethrow;
@@ -143,15 +142,14 @@ class EpgHttpClient {
       sink = file.openWrite();
       final header = <int>[];
       var total = 0;
-      await for (final chunk in opened.response.stream) {
-        _ensureDeadline(deadline);
+      await _forEachChunk(opened.response.stream, deadline, (chunk) {
         total += chunk.length;
         _ensureDownloadCap(total);
         if (header.length < 2) {
           header.addAll(chunk.take(2 - header.length));
         }
-        sink.add(chunk);
-      }
+        sink!.add(chunk);
+      });
       await sink.flush();
       await sink.close();
       sink = null;
@@ -243,13 +241,44 @@ class EpgHttpClient {
     }
   }
 
-  Future<void> _drainQuietly(Stream<List<int>> stream, DateTime deadline) async {
-    final remaining = deadline.difference(DateTime.now());
-    final bound = remaining <= Duration.zero
-        ? drainTimeout
-        : (remaining < drainTimeout ? remaining : drainTimeout);
+  Future<void> _forEachChunk(
+    Stream<List<int>> stream,
+    DateTime deadline,
+    void Function(List<int> chunk) onChunk,
+  ) async {
+    final iterator = StreamIterator(stream);
     try {
-      await stream.drain<void>().timeout(bound);
+      while (true) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) {
+          throw TimeoutException(
+            'Tiempo de espera agotado descargando EPG (${timeout.inSeconds}s).',
+            timeout,
+          );
+        }
+        final hasNext = await iterator.moveNext().timeout(remaining);
+        if (!hasNext) break;
+        onChunk(iterator.current);
+      }
+    } on TimeoutException {
+      await _cancelIterator(iterator);
+      rethrow;
+    } finally {
+      await _cancelIterator(iterator);
+    }
+  }
+
+  Future<void> _cancelIterator(StreamIterator<List<int>> iterator) async {
+    try {
+      await iterator.cancel().timeout(drainTimeout);
+    } catch (e, st) {
+      AppLog.swallowed('EPG HTTP stream cancel failed', e, st);
+    }
+  }
+
+  Future<void> _drainQuietly(Stream<List<int>> stream, DateTime deadline) async {
+    try {
+      await _forEachChunk(stream, deadline, (_) {});
     } catch (e, st) {
       AppLog.swallowed('EPG HTTP drain failed', e, st);
     }

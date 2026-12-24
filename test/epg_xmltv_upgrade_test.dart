@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -750,5 +751,68 @@ https://stream.example/la1.m3u8
         ),
       );
     });
+
+    test(
+      'aborts a stalled 200 response with TimeoutException and deletes the temp file',
+      () async {
+        final previousOverrides = HttpOverrides.current;
+        HttpOverrides.global = _RealHttpOverrides();
+        addTearDown(() => HttpOverrides.global = previousOverrides);
+
+        final hang = Completer<void>();
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() async {
+          if (!hang.isCompleted) hang.complete();
+          await server.close(force: true);
+        });
+        server.listen((request) async {
+          await request.drain<void>();
+          final socket = await request.response.detachSocket(
+            writeHeaders: false,
+          );
+          socket.add(
+            utf8.encode(
+              'HTTP/1.1 200 OK\r\n'
+              'Content-Type: application/binary\r\n'
+              'Content-Length: 128\r\n'
+              '\r\n',
+            ),
+          );
+          await socket.flush();
+          await hang.future;
+          socket.destroy();
+        });
+
+        final before = leftoverTempFiles().map((f) => f.path).toSet();
+        final client = EpgHttpClient(timeout: const Duration(milliseconds: 400));
+        addTearDown(client.close);
+        final url =
+            'http://${server.address.host}:${server.port}/stall.xml';
+
+        final started = DateTime.now();
+        await expectLater(
+          client.download(url),
+          throwsA(isA<TimeoutException>()),
+        );
+        await expectLater(
+          client.downloadToTempFile(url, prefix: 'kroma_epg_stall_'),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(
+          DateTime.now().difference(started),
+          lessThan(const Duration(seconds: 5)),
+        );
+
+        final after = leftoverTempFiles().map((f) => f.path).toSet();
+        expect(after.difference(before), isEmpty);
+        final stalled = Directory.systemTemp
+            .listSync()
+            .whereType<File>()
+            .where((f) => f.uri.pathSegments.last.startsWith('kroma_epg_stall_'));
+        expect(stalled, isEmpty);
+      },
+    );
   });
 }
+
+class _RealHttpOverrides extends HttpOverrides {}
