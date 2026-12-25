@@ -11,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/app_update_service.dart';
 import '../../player/iptv_player_controller.dart';
+import '../../player/osd_auto_hide.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
 import '../addons/stremio_addons_dialog.dart';
@@ -42,11 +43,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       MethodChannel('com.kromatv.kroma_tv/remote');
   static const Duration _backLongPressDuration = Duration(milliseconds: 480);
 
-  final ValueNotifier<bool> _osdVisibleNotifier = ValueNotifier<bool>(true);
-  DateTime? _lastOsdHoverKickAt;
+  late final OsdAutoHideController _osdAutoHide = OsdAutoHideController(
+    onBeforeHide: _handleOsdBeforeHide,
+  );
+  ValueNotifier<bool> get _osdVisibleNotifier => _osdAutoHide.visible;
   bool _isOsFullscreen = false;
   bool _enteredOsFullscreenDirectlyFromGuide = false;
-  Timer? _osdTimer;
   Timer? _startupUpdateTimer;
   Timer? _backHoldTimer;
   bool _backKeyHeld = false;
@@ -186,10 +188,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (Platform.isAndroid) {
       _remoteChannel.setMethodCallHandler(null);
     }
-    _osdTimer?.cancel();
+    _osdAutoHide.dispose();
     _startupUpdateTimer?.cancel();
     _backHoldTimer?.cancel();
-    _osdVisibleNotifier.dispose();
     _rootFocusNode.dispose();
     _headerBarNode.dispose();
     _liveTabNode.dispose();
@@ -271,11 +272,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _dismissOsdControls() {
-    _osdTimer?.cancel();
     _videoSurfaceNode.requestFocus();
-    if (_osdVisibleNotifier.value && mounted) {
-      _osdVisibleNotifier.value = false;
+    if (mounted) {
+      _osdAutoHide.hide();
     }
+  }
+
+  bool _handleOsdBeforeHide() {
+    if (!mounted) return false;
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!isCurrent) {
+      _kickOsdTimer(duration: const Duration(seconds: 6));
+      return false;
+    }
+    if (_osdBarNode.hasFocus) {
+      _videoSurfaceNode.requestFocus();
+    }
+    return true;
   }
 
   void _onHeaderFocusChanged() {
@@ -321,31 +334,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     Duration duration = const Duration(seconds: 4),
     bool fromHover = false,
   }) {
-    if (fromHover && _osdVisibleNotifier.value) {
-      final now = DateTime.now();
-      if (_lastOsdHoverKickAt != null &&
-          now.difference(_lastOsdHoverKickAt!) <
-              const Duration(milliseconds: 400)) {
-        return;
-      }
-      _lastOsdHoverKickAt = now;
-    }
-    if (!_osdVisibleNotifier.value && mounted) {
-      _osdVisibleNotifier.value = true;
-    }
-    _osdTimer?.cancel();
-    _osdTimer = Timer(duration, () {
-      if (!mounted) return;
-      final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
-      if (!isCurrent) {
-        _kickOsdTimer(duration: const Duration(seconds: 6));
-        return;
-      }
-      if (_osdBarNode.hasFocus) {
-        _videoSurfaceNode.requestFocus();
-      }
-      _osdVisibleNotifier.value = false;
-    });
+    _osdAutoHide.kick(
+      duration: duration,
+      fromHover: fromHover,
+      force: !fromHover,
+    );
   }
 
   void _setOsFullscreen(bool enabled, {bool directFromGuide = false}) {

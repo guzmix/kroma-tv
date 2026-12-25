@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart' show Sqflite;
@@ -54,6 +55,21 @@ class AppDatabase {
   Future<Database>? _openFuture;
   bool _memoryForTesting = false;
   List<({String norm, String cid})>? _epgAliasesCache;
+  int _epgAliasesEpoch = 0;
+
+  /// Test hook that pauses an in-flight alias cache fill so a concurrent
+  /// [replaceEpgData] can land first.
+  @visibleForTesting
+  Future<void> Function()? debugBeforeEpgAliasCacheWrite;
+
+  @visibleForTesting
+  void debugClearEpgAliasesCache() {
+    _epgAliasesCache = null;
+  }
+
+  @visibleForTesting
+  List<({String norm, String cid})>? get debugEpgAliasesCache =>
+      _epgAliasesCache;
 
   /// Creates an isolated in-memory database with the full production schema
   /// for deterministic unit tests (never touches the user's local DB file).
@@ -96,6 +112,8 @@ class AppDatabase {
     _db = null;
     _openFuture = null;
     _epgAliasesCache = null;
+    _epgAliasesEpoch = 0;
+    debugBeforeEpgAliasCacheWrite = null;
   }
 
   Future<Database> get database {
@@ -1187,6 +1205,8 @@ class AppDatabase {
     List<EpgProgram> programs,
     Map<String, String> aliases,
   ) async {
+    _epgAliasesEpoch++;
+    _epgAliasesCache = null;
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('epg_programs');
@@ -1229,6 +1249,7 @@ class AppDatabase {
   ) async {
     final cached = _epgAliasesCache;
     if (cached != null) return cached;
+    final epoch = _epgAliasesEpoch;
     final aliasRows = await db.query('epg_channel_aliases');
     final list = [
       for (final a in aliasRows)
@@ -1237,6 +1258,13 @@ class AppDatabase {
           cid: a['epg_channel_id'] as String,
         ),
     ];
+    final beforeWrite = debugBeforeEpgAliasCacheWrite;
+    if (beforeWrite != null) {
+      await beforeWrite();
+    }
+    if (epoch != _epgAliasesEpoch) {
+      return _epgAliasesCache ?? list;
+    }
     _epgAliasesCache = list;
     return list;
   }
@@ -1313,12 +1341,11 @@ class AppDatabase {
   Future<Map<String, EpgProgram>> getNowPlayingMap() async {
     final db = await database;
     final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
-    final minStartMs = nowMs - const Duration(hours: 24).inMilliseconds;
 
     final rows = await db.query(
       'epg_programs',
-      where: 'start_utc_ms >= ? AND start_utc_ms <= ? AND end_utc_ms > ?',
-      whereArgs: [minStartMs, nowMs, nowMs],
+      where: 'start_utc_ms <= ? AND end_utc_ms > ?',
+      whereArgs: [nowMs, nowMs],
     );
 
     final result = <String, EpgProgram>{};
@@ -3587,11 +3614,24 @@ class AppDatabase {
           MAX(metadata_fetched) AS meta_ok
         FROM vod_items
         WHERE content_type = 'series' AND normalized_title = ?$plClause
-        GROUP BY normalized_title
-        LIMIT 1
+        GROUP BY COALESCE(series_name, clean_title)
         ''', args);
       if (rows.isNotEmpty) {
-        return _seriesFromAggRow(rows.first);
+        Map<String, Object?>? exact;
+        for (final row in rows) {
+          final name =
+              ((row['s_name'] as String?) ?? '').trim().toLowerCase();
+          if (name == target) {
+            exact = row;
+            break;
+          }
+        }
+        if (exact != null) {
+          return _seriesFromAggRow(exact);
+        }
+        if (rows.length == 1) {
+          return _seriesFromAggRow(rows.first);
+        }
       }
     }
     final candidates = await queryUnifiedSeries(

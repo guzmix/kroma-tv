@@ -11,6 +11,11 @@ import '../../../data/models/channel.dart';
 import '../../../data/models/epg_program.dart';
 import '../../../player/iptv_player_controller.dart';
 
+/// Clock used by the EPG NOW ticker. Overridable in tests so live cells can
+/// advance without waiting on wall-clock time.
+@visibleForTesting
+DateTime Function() debugEpgTimelineNow = DateTime.now;
+
 /// Flush Swiss-timetable EPG grid:
 /// Compact context & time strip + pinned channel column + edge-to-edge program timeline
 /// with crisp 1.5px amber NOW marker. Zero resting boxes around text.
@@ -37,7 +42,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
   bool _showInlineFilter = false;
   String _inlineQuery = '';
   final ValueNotifier<DateTime> _nowNotifier =
-      ValueNotifier<DateTime>(DateTime.now());
+      ValueNotifier<DateTime>(debugEpgTimelineNow());
   Timer? _nowTicker;
 
   static const _weekdaysEs = ['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom'];
@@ -60,7 +65,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
   void initState() {
     super.initState();
     _nowTicker = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) _nowNotifier.value = DateTime.now();
+      if (mounted) _nowNotifier.value = debugEpgTimelineNow();
     });
   }
 
@@ -770,7 +775,6 @@ class _SynchronizedGuideRow extends ConsumerWidget {
     final visiblePrograms = programs
         .where((p) => p.endUtcMs > windowStartMs && p.startUtcMs < windowEndMs)
         .toList();
-    final nowMs = nowNotifier.value.toUtc().millisecondsSinceEpoch;
 
     return Container(
       decoration: const BoxDecoration(
@@ -869,87 +873,93 @@ class _SynchronizedGuideRow extends ConsumerWidget {
 
           // RIGHT FLUSH EPG TIMELINE TRACK (edge-to-edge cells, hairline dividers)
           Expanded(
-            child: ClipRect(
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  Row(
-                    children: List.generate(
-                      visibleHours,
-                      (i) => Expanded(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: AppColors.canvas,
-                            border: Border(
-                              left: i == 0
-                                  ? BorderSide.none
-                                  : const BorderSide(
-                                      color: Color(0x0AFFFFFF),
-                                    ),
+            child: ValueListenableBuilder<DateTime>(
+              valueListenable: nowNotifier,
+              builder: (context, now, _) {
+                final nowMs = now.toUtc().millisecondsSinceEpoch;
+                return ClipRect(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Row(
+                        children: List.generate(
+                          visibleHours,
+                          (i) => Expanded(
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: AppColors.canvas,
+                                border: Border(
+                                  left: i == 0
+                                      ? BorderSide.none
+                                      : const BorderSide(
+                                          color: Color(0x0AFFFFFF),
+                                        ),
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ),
-                  if (visiblePrograms.isEmpty)
-                    GestureDetector(
-                      onTap: onTapChannel,
-                      onDoubleTap: onDoubleTapChannel,
-                      child: Container(
-                        alignment: Alignment.centerLeft,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        color: Colors.transparent,
-                        child: const Text(
-                          'Sin programación',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: AppColors.inkMuted,
+                      if (visiblePrograms.isEmpty)
+                        GestureDetector(
+                          onTap: onTapChannel,
+                          onDoubleTap: onDoubleTapChannel,
+                          child: Container(
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            color: Colors.transparent,
+                            child: const Text(
+                              'Sin programación',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppColors.inkMuted,
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                    )
-                  else
-                    ...visiblePrograms.map((prog) {
-                      final clampedStart = prog.startUtcMs < windowStartMs
-                          ? windowStartMs
-                          : prog.startUtcMs;
-                      final clampedEnd = prog.endUtcMs > windowEndMs
-                          ? windowEndMs
-                          : prog.endUtcMs;
+                        )
+                      else
+                        ...visiblePrograms.map((prog) {
+                          final clampedStart = prog.startUtcMs < windowStartMs
+                              ? windowStartMs
+                              : prog.startUtcMs;
+                          final clampedEnd = prog.endUtcMs > windowEndMs
+                              ? windowEndMs
+                              : prog.endUtcMs;
 
-                      final left =
-                          ((clampedStart - windowStartMs) / totalMs) *
-                              timelineWidth;
-                      final rawWidth =
-                          ((clampedEnd - clampedStart) / totalMs) *
-                              timelineWidth;
-                      if (rawWidth < 2) return const SizedBox.shrink();
-                      final cellWidth = rawWidth.clamp(2.0, timelineWidth);
+                          final left =
+                              ((clampedStart - windowStartMs) / totalMs) *
+                                  timelineWidth;
+                          final rawWidth =
+                              ((clampedEnd - clampedStart) / totalMs) *
+                                  timelineWidth;
+                          if (rawWidth < 2) return const SizedBox.shrink();
+                          final cellWidth = rawWidth.clamp(2.0, timelineWidth);
 
-                      final isLive = prog.isLiveAtMs(nowMs);
-                      final isSelectedProg =
-                          isHighlighted && selectedProgramId == prog.id;
+                          final isLive = prog.isLiveAtMs(nowMs);
+                          final isSelectedProg =
+                              isHighlighted && selectedProgramId == prog.id;
 
-                      return Positioned(
-                        left: left,
-                        top: 0,
-                        bottom: 0,
-                        width: cellWidth,
-                        child: _ProgramTimelineCell(
-                          program: prog,
-                          cellWidth: cellWidth,
-                          isLive: isLive,
-                          isSelected: isSelectedProg,
-                          hasActiveFocus: hasEpgZoneFocus && isSelectedProg,
-                          isPlayingRow: isPlaying,
-                          onTap: () => onTapProgram(prog),
-                          onDoubleTap: () => onDoubleTapProgram(prog),
-                        ),
-                      );
-                    }),
-                ],
-              ),
+                          return Positioned(
+                            left: left,
+                            top: 0,
+                            bottom: 0,
+                            width: cellWidth,
+                            child: _ProgramTimelineCell(
+                              program: prog,
+                              cellWidth: cellWidth,
+                              isLive: isLive,
+                              isSelected: isSelectedProg,
+                              hasActiveFocus: hasEpgZoneFocus && isSelectedProg,
+                              isPlayingRow: isPlaying,
+                              onTap: () => onTapProgram(prog),
+                              onDoubleTap: () => onDoubleTapProgram(prog),
+                            ),
+                          );
+                        }),
+                    ],
+                  ),
+                );
+              },
             ),
           ),
         ],

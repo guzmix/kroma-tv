@@ -1,8 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+
+import '../core/utils/app_log.dart';
 
 class ShaderManager {
   ShaderManager._();
@@ -26,7 +31,6 @@ class ShaderManager {
   ];
 
   static const String _stampFileName = '.kroma_shaders_stamp_v1';
-  static const String _stampValue = '14_shaders_v1';
   static final RegExp _casSharpnessRegExp = RegExp(
     r'#define\s+SHARPNESS\s+[0-9.\-]+',
   );
@@ -61,24 +65,42 @@ class ShaderManager {
     return _initFuture ??= _doInitialize();
   }
 
+  /// SHA-256 of every bundled shader source so a new app version regenerates
+  /// extracted files even when the stamp path and filenames stay the same.
+  Future<String> _computeContentStamp() async {
+    final parts = <String>[];
+    for (final fileName in _bundledShaders) {
+      final content = await rootBundle.loadString('assets/shaders/$fileName');
+      parts.add('$fileName\n$content');
+    }
+    final digest = sha256.convert(utf8.encode(parts.join('\n--shader--\n')));
+    return '14_shaders_v2:${digest.toString()}';
+  }
+
   Future<void> _doInitialize() async {
     try {
       final supportDir = await getApplicationSupportDirectory();
       final dir = Directory(p.join(supportDir.path, 'kroma_shaders_v1'));
       await dir.create(recursive: true);
 
+      final expectedStamp = await _computeContentStamp();
       final stampFile = File(p.join(dir.path, _stampFileName));
       var allPresent = false;
       if (await stampFile.exists()) {
         try {
           final existingStamp = (await stampFile.readAsString()).trim();
-          if (existingStamp == _stampValue) {
+          if (existingStamp == expectedStamp) {
             final checks = await Future.wait(
               _bundledShaders.map((f) => File(p.join(dir.path, f)).exists()),
             );
             allPresent = checks.every((ok) => ok);
           }
-        } catch (_) {
+        } catch (e, st) {
+          AppLog.swallowed(
+            'lib/player/shader_manager.dart: stamp validation failed',
+            e,
+            st,
+          );
           allPresent = false;
         }
       }
@@ -98,7 +120,7 @@ class ShaderManager {
             if (fileName == 'iptv_ab_split.glsl') _abSplitTemplate = content;
           }),
         );
-        await stampFile.writeAsString(_stampValue);
+        await stampFile.writeAsString(expectedStamp);
       }
 
       _shaderDir = dir;
@@ -206,4 +228,23 @@ class ShaderManager {
     final sep = Platform.isWindows ? ';' : ':';
     return paths.join(sep);
   }
+
+  @visibleForTesting
+  void resetForTesting() {
+    _shaderDir = null;
+    _casTemplate = null;
+    _colorGradeTemplate = null;
+    _abSplitTemplate = null;
+    _lastCasKey = null;
+    _lastCasPath = null;
+    _lastColorGradeKey = null;
+    _lastColorGradePath = null;
+    _lastAbSplitKey = null;
+    _lastAbSplitPath = null;
+    _initialized = false;
+    _initFuture = null;
+  }
+
+  @visibleForTesting
+  Future<String> debugContentStamp() => _computeContentStamp();
 }

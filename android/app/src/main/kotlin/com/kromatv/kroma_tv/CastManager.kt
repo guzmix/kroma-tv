@@ -25,6 +25,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native Android Google Cast manager using CastContext + MediaRouter.
@@ -49,6 +50,8 @@ class CastManager(
     private var lastTitle: String? = null
     private var lastSubtitle: String? = null
     private var localProxy: LocalStreamProxy? = null
+    private val loadGeneration = AtomicInteger(0)
+    @Volatile private var disposed = false
     private var lastNotifiedState: Map<String, Any?>? = null
     private val debouncedNotifyRunnable = Runnable {
         emitStateIfChanged()
@@ -214,6 +217,7 @@ class CastManager(
         useLocalProxy: Boolean,
         onComplete: (Boolean) -> Unit,
     ) {
+        val generation = loadGeneration.incrementAndGet()
         val session = currentSession ?: castContext?.sessionManager?.currentCastSession
         val client = session?.remoteMediaClient
         if (session == null || client == null) {
@@ -260,6 +264,11 @@ class CastManager(
                 }
             }
             mainHandler.post {
+                if (disposed || generation != loadGeneration.get()) {
+                    startedProxy?.stop()
+                    onComplete(false)
+                    return@post
+                }
                 val activeSession = currentSession ?: castContext?.sessionManager?.currentCastSession
                 val activeClient = activeSession?.remoteMediaClient
                 if (activeClient == null) {
@@ -398,6 +407,8 @@ class CastManager(
     }
 
     fun dispose() {
+        disposed = true
+        loadGeneration.incrementAndGet()
         mainHandler.removeCallbacks(debouncedNotifyRunnable)
         stopDiscovery()
         stopProxy()

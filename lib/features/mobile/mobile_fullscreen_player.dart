@@ -10,6 +10,7 @@ import '../../data/db/app_database.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/cast_service.dart';
 import '../../player/iptv_player_controller.dart';
+import '../../player/osd_auto_hide.dart';
 import '../player_screen/widgets/audio_subtitle_dialog.dart';
 import '../player_screen/widgets/vod_segment_overlay.dart';
 import 'mobile_cast_sheet.dart';
@@ -50,10 +51,11 @@ class MobileFullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _MobileFullscreenPlayerScreenState
     extends ConsumerState<MobileFullscreenPlayerScreen> {
-  final ValueNotifier<bool> _osdVisible = ValueNotifier<bool>(true);
+  late final OsdAutoHideController _osdAutoHide = OsdAutoHideController(
+    onBeforeHide: () => mounted,
+  );
+  ValueNotifier<bool> get _osdVisible => _osdAutoHide.visible;
   bool _isLocked = false;
-  Timer? _osdTimer;
-  DateTime? _lastOsdKickAt;
 
   @override
   void initState() {
@@ -64,34 +66,26 @@ class _MobileFullscreenPlayerScreenState
 
   @override
   void dispose() {
-    _osdTimer?.cancel();
-    _osdVisible.dispose();
+    _osdAutoHide.dispose();
     unawaited(PlatformCapabilities.enterMobilePortraitMode());
     super.dispose();
   }
 
   void _kickOsdTimer({bool force = false}) {
-    final now = DateTime.now();
-    if (!force &&
-        _osdVisible.value &&
-        _lastOsdKickAt != null &&
-        now.difference(_lastOsdKickAt!) < const Duration(milliseconds: 400)) {
-      return;
-    }
-    _lastOsdKickAt = now;
-    _osdTimer?.cancel();
-    if (!_osdVisible.value) {
-      _osdVisible.value = true;
-    }
-    _osdTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) _osdVisible.value = false;
-    });
+    _osdAutoHide.kick(force: force);
+  }
+
+  void _onScrubStart() {
+    _osdAutoHide.beginScrub();
+  }
+
+  void _onScrubEnd() {
+    _osdAutoHide.endScrub();
   }
 
   void _toggleOsd() {
     if (_osdVisible.value) {
-      _osdTimer?.cancel();
-      _osdVisible.value = false;
+      _osdAutoHide.hide();
     } else {
       _kickOsdTimer(force: true);
     }
@@ -433,7 +427,9 @@ class _MobileFullscreenPlayerScreenState
               // Bottom bar (VOD scrub bar OR Live TV status bar)
               if (isVod)
                 _MobileVodScrubBar(
-                  onUserInteraction: _kickOsdTimer,
+                  onUserInteraction: () => _kickOsdTimer(force: true),
+                  onScrubStart: _onScrubStart,
+                  onScrubEnd: _onScrubEnd,
                   onSeekCommit: (sec) {
                     ctrl.seekTo(Duration(seconds: sec.round()));
                     _kickOsdTimer(force: true);
@@ -605,10 +601,14 @@ class _MobileVodSegmentLayer extends ConsumerWidget {
 
 class _MobileVodScrubBar extends ConsumerStatefulWidget {
   final VoidCallback onUserInteraction;
+  final VoidCallback onScrubStart;
+  final VoidCallback onScrubEnd;
   final ValueChanged<double> onSeekCommit;
 
   const _MobileVodScrubBar({
     required this.onUserInteraction,
+    required this.onScrubStart,
+    required this.onScrubEnd,
     required this.onSeekCommit,
   });
 
@@ -652,12 +652,14 @@ class _MobileVodScrubBarState extends ConsumerState<_MobileVodScrubBar> {
             value: currentSec,
             min: 0,
             max: totalSec,
+            onChangeStart: (_) => widget.onScrubStart(),
             onChanged: (v) {
               setState(() => _scrubValueSec = v);
               widget.onUserInteraction();
             },
             onChangeEnd: (v) {
               setState(() => _scrubValueSec = null);
+              widget.onScrubEnd();
               widget.onSeekCommit(v);
             },
           ),
