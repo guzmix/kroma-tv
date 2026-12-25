@@ -521,6 +521,7 @@ class KromaController extends Notifier<KromaAppState> {
 
   late final Player player;
   late final VideoController videoController;
+  bool get hasVideoController => _hasVideoController;
   final VideoQualityEngine _qualityEngine = VideoQualityEngine();
 
   final List<StreamSubscription<dynamic>> _subs = [];

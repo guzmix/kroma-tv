@@ -408,13 +408,13 @@ void main() {
       expect(find.byType(MobileSeriesTab, skipOffstage: false), findsNothing);
       expect(find.byType(MobileFavoritesTab, skipOffstage: false), findsNothing);
 
-      await tester.tap(find.text('Películas'));
+      await tester.tap(find.byTooltip('Películas'));
       await tester.pump();
       expect(find.byType(MobileMoviesTab), findsOneWidget);
       expect(find.byType(MobileHomeTab, skipOffstage: false), findsOneWidget);
       expect(find.byType(MobileSeriesTab, skipOffstage: false), findsNothing);
 
-      await tester.tap(find.text('TV'));
+      await tester.tap(find.byTooltip('TV'));
       await tester.pump();
       expect(find.byType(MobileLiveTvTab), findsOneWidget);
       expect(find.byType(MobileMoviesTab, skipOffstage: false), findsOneWidget);
