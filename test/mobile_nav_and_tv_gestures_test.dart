@@ -336,6 +336,114 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'mantiene altura compacta del dock y altura completa del body en 390x844, 340x640 y con inset inferior al cambiar de pestaña',
+      (tester) async {
+        Future<void> verifyGeometry({
+          required Size screenSize,
+          required EdgeInsets padding,
+          required double minNavHeight,
+          required double maxNavHeight,
+          required double minBodyHeight,
+        }) async {
+          tester.view.physicalSize = screenSize;
+          tester.view.devicePixelRatio = 1.0;
+
+          final ctrl = _TestKromaController(
+            KromaAppState(
+              isLoadingData: false,
+              playlists: const [_samplePlaylist],
+              groups: _sampleGroups,
+              visibleChannels: const [_sampleChannel, _sampleChannel2],
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                kromaControllerProvider.overrideWith(() => ctrl),
+                iptvRepositoryProvider.overrideWithValue(_FakeIptvRepository()),
+                sportsScheduleProvider.overrideWith(
+                  () => _NoopSportsNotifier(),
+                ),
+              ],
+              child: MaterialApp(
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: screenSize,
+                    padding: padding,
+                    viewPadding: padding,
+                  ),
+                  child: const KromaMobileShell(),
+                ),
+              ),
+            ),
+          );
+          await tester.pump(const Duration(milliseconds: 300));
+
+          void assertCurrentSizes(Key activeItemKey) {
+            final navSize = tester.getSize(
+              find.byKey(const Key('mobile_bottom_nav_bar')),
+            );
+            final activeSize = tester.getSize(find.byKey(activeItemKey));
+            final bodySize = tester.getSize(find.byType(IndexedStack));
+
+            expect(
+              navSize.height,
+              inInclusiveRange(minNavHeight, maxNavHeight),
+            );
+            expect(activeSize.height, lessThanOrEqualTo(46.0));
+            expect(bodySize.height, greaterThan(minBodyHeight));
+            expect(tester.takeException(), isNull);
+          }
+
+          assertCurrentSizes(const Key('mobile_nav_home'));
+
+          for (final entry in const [
+            ('TV', Key('mobile_nav_liveTv')),
+            ('Películas', Key('mobile_nav_movies')),
+            ('Favoritos', Key('mobile_nav_favorites')),
+          ]) {
+            await tester.tap(find.byTooltip(entry.$1));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            assertCurrentSizes(entry.$2);
+          }
+        }
+
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        // Móvil estándar 390x844 sin inset inferior.
+        await verifyGeometry(
+          screenSize: const Size(390, 844),
+          padding: EdgeInsets.zero,
+          minNavHeight: 50,
+          maxNavHeight: 84,
+          minBodyHeight: 700,
+        );
+
+        // Pantalla compacta 340x640 sin inset inferior.
+        await verifyGeometry(
+          screenSize: const Size(340, 640),
+          padding: EdgeInsets.zero,
+          minNavHeight: 50,
+          maxNavHeight: 84,
+          minBodyHeight: 520,
+        );
+
+        // Móvil 390x844 con inset inferior de gestos (34px).
+        await verifyGeometry(
+          screenSize: const Size(390, 844),
+          padding: const EdgeInsets.only(bottom: 34),
+          minNavHeight: 84,
+          maxNavHeight: 120,
+          minBodyHeight: 700,
+        );
+      },
+    );
   });
 
   group('Gestos en MobileLiveTvTab', () {
