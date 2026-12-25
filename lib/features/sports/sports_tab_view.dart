@@ -892,6 +892,7 @@ class _CompactSportsCard extends StatelessWidget {
             ? AppColors.signalAmber
             : (highlighted ? hairlineStrong : hairline);
 
+        final borderRadius = BorderRadius.circular(AppRadii.lg);
         return AnimatedContainer(
           duration: AppMotion.duration(
             context,
@@ -902,7 +903,10 @@ class _CompactSportsCard extends StatelessWidget {
             color: focused
                 ? AppColors.surfaceLift
                 : (highlighted ? elevated : surface),
-            borderRadius: BorderRadius.circular(AppRadii.lg),
+            borderRadius: borderRadius,
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: borderRadius,
             border: Border.all(
               color: borderColor,
               width: focused ? 2.0 : 1,

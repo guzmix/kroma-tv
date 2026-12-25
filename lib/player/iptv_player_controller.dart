@@ -841,10 +841,12 @@ class KromaController extends Notifier<KromaAppState> {
 
   /// Warms up Home rails (VOD home summaries, live TV movies, and sports
   /// schedule) after a short idle delay so initial TV startup and first video
-  /// frame stay uncontested, making the Home tab open near-instantly.
+  /// frame stay uncontested. Skipped on memory-constrained Android TV devices
+  /// where Home loads on demand in staggered steps instead.
   void _scheduleHomeBackgroundPrewarm() {
     _homePrewarmTimer?.cancel();
     if (_isDisposed || !state.hasPlaylists) return;
+    if (PlatformCapabilities.isAndroidTv) return;
     _homePrewarmTimer = Timer(const Duration(milliseconds: 1600), () {
       if (_isDisposed || !state.hasPlaylists) return;
       unawaited(
@@ -1901,7 +1903,6 @@ class KromaController extends Notifier<KromaAppState> {
     // Load VOD catalog lazily on demand when switching into Movies or Series,
     // or refresh if the calendar day has rolled over.
     if (section == AppSection.home) {
-      unawaited(ensureEpgWindowLoaded());
       unawaited(ensureMoviesLoaded(includeExplorerList: false));
       unawaited(ensureSeriesLoaded(includeExplorerList: false));
     } else if (section == AppSection.movies) {

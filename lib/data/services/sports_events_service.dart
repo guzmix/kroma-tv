@@ -44,6 +44,7 @@ class _ChannelProgramEntry {
   final EpgProgram program;
   final String normalizedChannelKey;
   final String normalizedTitle;
+  final String paddedTitle;
   final String normalizedCombined;
   final String paddedCombined;
 
@@ -52,6 +53,7 @@ class _ChannelProgramEntry {
     required this.program,
     required this.normalizedChannelKey,
     required this.normalizedTitle,
+    required this.paddedTitle,
     required this.normalizedCombined,
     required this.paddedCombined,
   });
@@ -1985,6 +1987,7 @@ class SportsEventsService {
             program: p,
             normalizedChannelKey: normKey,
             normalizedTitle: normTitle,
+            paddedTitle: normTitle.isEmpty ? '' : ' $normTitle ',
             normalizedCombined: combined,
             paddedCombined: combined.isEmpty ? '' : ' $combined ',
           ),
@@ -1993,16 +1996,21 @@ class SportsEventsService {
     }
 
     final result = <SportEvent>[];
+    final nowMs = nowUtc.millisecondsSinceEpoch;
+    final maxLiveStartMs = nowMs + const Duration(minutes: 10).inMilliseconds;
 
     // 2. Cross-reference each authoritative API event against local EPG entries
     for (final apiEvent in apiEvents) {
       final matchedByGroup = <String, List<_ChannelProgramEntry>>{};
-      final winStartMs = apiEvent.startTimeUtc
-          .subtract(const Duration(minutes: 90))
-          .millisecondsSinceEpoch;
-      final winEndMs = apiEvent.startTimeUtc
-          .add(const Duration(minutes: 180))
-          .millisecondsSinceEpoch;
+      final kickoffMs = apiEvent.startTimeUtc.millisecondsSinceEpoch;
+      final minStartNormalMs =
+          kickoffMs - const Duration(minutes: 60).inMilliseconds;
+      final minStartExtendedMs =
+          kickoffMs - const Duration(minutes: 90).inMilliseconds;
+      final maxStartMs = kickoffMs + const Duration(minutes: 30).inMilliseconds;
+      final minEndMs = kickoffMs + const Duration(minutes: 30).inMilliseconds;
+      final minEndExtendedMs =
+          kickoffMs + const Duration(minutes: 45).inMilliseconds;
       final compNorm = normalizeSearchText(apiEvent.competition);
       final isMotorsport = apiEvent.sport == SportKind.motorsport;
       final isMotoGp = isMotorsport && compNorm.contains('motogp');
@@ -2026,8 +2034,24 @@ class SportsEventsService {
           : null;
 
       for (final entry in entries) {
-        if (entry.program.endUtcMs <= winStartMs ||
-            entry.program.startUtcMs >= winEndMs) {
+        final prog = entry.program;
+        // Strict kickoff alignment: reject delayed replays starting >30m after
+        // kickoff, pre-game slots ending <30m after kickoff, and programs
+        // starting >60m early unless they cover at least 45m of the event.
+        if (prog.startUtcMs > maxStartMs ||
+            prog.endUtcMs < minEndMs ||
+            prog.startUtcMs < minStartExtendedMs) {
+          continue;
+        }
+        if (prog.startUtcMs < minStartNormalMs &&
+            prog.endUtcMs < minEndExtendedMs) {
+          continue;
+        }
+        // When the fixture is LIVE right now, the EPG program MUST actually be
+        // airing at nowUtc so a channel showing another show/replay is never
+        // marked as a live feed for this event.
+        if (apiEvent.isLive &&
+            (prog.startUtcMs > maxLiveStartMs || prog.endUtcMs <= nowMs)) {
           continue;
         }
         final matched = _doesEpgEntryMatchPreparedEvent(
@@ -2053,6 +2077,7 @@ class SportsEventsService {
 
       final channelGroups = _buildChannelGroupsFromEntries(
         matchedByGroup,
+        kickoffMs: kickoffMs,
         isDirectEpgMatch: true,
       );
 
@@ -2107,21 +2132,61 @@ class SportsEventsService {
 
   static List<SportChannelGroup> _buildChannelGroupsFromEntries(
     Map<String, List<_ChannelProgramEntry>> byGroup, {
+    required int kickoffMs,
     required bool isDirectEpgMatch,
   }) {
+    int compareAligned(_ChannelProgramEntry a, _ChannelProgramEntry b) {
+      final distA = (a.program.startUtcMs - kickoffMs).abs();
+      final distB = (b.program.startUtcMs - kickoffMs).abs();
+      final distCmp = distA.compareTo(distB);
+      if (distCmp != 0) return distCmp;
+      // Tie-break: prefer broadcasts starting at/before kickoff, then longer slot
+      final beforeA = a.program.startUtcMs <= kickoffMs ? 0 : 1;
+      final beforeB = b.program.startUtcMs <= kickoffMs ? 0 : 1;
+      final beforeCmp = beforeA.compareTo(beforeB);
+      if (beforeCmp != 0) return beforeCmp;
+      final durA = a.program.endUtcMs - a.program.startUtcMs;
+      final durB = b.program.endUtcMs - b.program.startUtcMs;
+      return durB.compareTo(durA);
+    }
+
     final groups = <SportChannelGroup>[];
     for (final kv in byGroup.entries) {
-      final rawChannels = kv.value.map((e) => e.channel).toList();
-      final sorted = AppDatabase.sortChannelVariants(rawChannels);
+      // Deduplicate channels when a single channel contributed >1 matched EPG slot
+      final uniqueChannels = <String, Channel>{};
+      for (final entry in kv.value) {
+        final ch = entry.channel;
+        final chKey = ch.id != null ? 'id:${ch.id}' : 'url:${ch.streamUrl}';
+        uniqueChannels.putIfAbsent(chKey, () => ch);
+      }
+      final sorted = AppDatabase.sortChannelVariants(
+        uniqueChannels.values.toList(),
+      );
       if (sorted.isEmpty) continue;
       final primary = sorted.first;
+
+      // Pick the EPG program closest to kickoff (preferring the primary channel)
+      final primaryEntries = kv.value.where(
+        (e) =>
+            (primary.id != null && e.channel.id == primary.id) ||
+            e.channel.streamUrl == primary.streamUrl,
+      );
+      final candidateEntries =
+          primaryEntries.isNotEmpty ? primaryEntries : kv.value;
+      var bestEntry = candidateEntries.first;
+      for (final candidate in candidateEntries.skip(1)) {
+        if (compareAligned(candidate, bestEntry) < 0) {
+          bestEntry = candidate;
+        }
+      }
+
       groups.add(
         SportChannelGroup(
           normalizedKey: kv.key,
           displayName: cleanLogicalChannelName(primary.name, sorted.length),
           primaryChannel: primary,
           variants: sorted,
-          matchedProgram: kv.value.first.program,
+          matchedProgram: bestEntry.program,
           isDirectEpgMatch: isDirectEpgMatch,
         ),
       );
@@ -2160,9 +2225,135 @@ class SportsEventsService {
   // =========================================================================
 
   static final RegExp _nonSportShowRegex = RegExp(
-    r'\b(resumen|resumenes|highlights|tertulia|magazine|magazines|noticias|informativo|chiringuito|estudio estadio|dia despues|fiebre maldini|generacion nba|documental|reportaje|top goles|lo mejor de|teletienda|programacion|inside|post\s*partido|postpartido|diferido|redifusion|repeticion|reemision|sorteo|gala|rueda de prensa|entrevista|analisis|debate)\b',
+    r'\b(resumen|resumenes|highlights|tertulia|magazine|magazines|noticias|informativo|chiringuito|estudio estadio|dia despues|fiebre maldini|generacion nba|documental|reportaje|top goles|lo mejor de|teletienda|programacion|inside|post\s*partido|postpartido|diferido|redifusion|repeticion|reemision|sorteo|gala|rueda de prensa|entrevista|analisis|debate|game\s*day|total\s*access|good\s*morning\s*football|pre\s*game|post\s*game|countdown|replay|re\s*air|encore|classics?|rewind|recap|red\s*zone|nfl\s*live|nba\s*today|nba\s*countdown|first\s*take|sports\s*center|match\s*of\s*the\s*day)\b',
     caseSensitive: false,
   );
+
+  static final RegExp _leadingYearPrefixRegex = RegExp(
+    r'^\s*(19\d{2}|20\d{2})\s*([:\-–—])\s*(?:(20)?(\d{2})\b)?',
+  );
+
+  static final RegExp _atMatchupSeparatorRegex = RegExp(
+    r'\s+at\s+',
+    caseSensitive: false,
+  );
+
+  static final RegExp _pureDigitsRegex = RegExp(r'^\d+$');
+  static final RegExp _shortSeasonTokenRegex = RegExp(r'^t\d{2}$');
+
+  static const Set<String> _genericBlockNoiseTokens = {
+    'en', 'directo', 'live', 'deporte', 'deportes', 'sports', 'sport',
+    'partido', 'game', 'match', 'especial', 'cobertura', 'emision',
+    'jornada', 'semana', 'week', 'ronda', 'round', 'playoff', 'playoffs',
+    'regular', 'season', 'temporada', 'fase', 'grupos', 'octavos', 'cuartos',
+    'semifinal', 'semifinales', 'final', 'finales', 'finals', 'sunday',
+    'monday', 'thursday', 'friday', 'saturday', 'night', 'afternoon',
+    'christmas', 'ea', 'santander', 'uefa', 'fifa', 'fiba', 'movistar',
+    'dazn', 'espn', 'eurosport', 'tv', 'canal', 'm', 'plus', 'uhd', '4k',
+    'fhd', 'hd', 'sd', 'de', 'del', 'la', 'el', 'los', 'las', 'y', 'the',
+    'of', 'league', 'liga', 'copa', 'cup', 'torneo', 'pro',
+  };
+
+  static const Map<SportKind, Set<String>> _genericBlockSportTokens = {
+    SportKind.football: {
+      'futbol', 'football', 'soccer', 'laliga', 'champions', 'europa',
+      'premier', 'serie', 'a', 'bundesliga', 'supercopa', 'eurocopa',
+      'mundial', 'conference', 'nations', 'rey',
+    },
+    SportKind.basketball: {
+      'baloncesto', 'basket', 'basketball', 'nba', 'acb', 'endesa',
+      'euroliga', 'euroleague', 'eurobasket',
+    },
+    SportKind.americanFootball: {
+      'nfl', 'football', 'americano', 'american', 'super', 'bowl', 'futbol',
+    },
+    SportKind.tennis: {
+      'tenis', 'tennis', 'atp', 'wta', 'open', 'wimbledon', 'roland', 'garros',
+      'davis', 'masters',
+    },
+    SportKind.padel: {
+      'padel', 'premier', 'hexagon', 'fip',
+    },
+    SportKind.motorsport: {
+      'f1', 'formula', 'motogp', 'moto', 'gp', 'motor', 'gran', 'premio',
+      'grand', 'prix',
+    },
+    SportKind.other: {
+      'ufc', 'mma', 'boxeo', 'ciclismo',
+    },
+  };
+
+  static bool _hasOlderArchiveYear(String rawTitle, int eventYear) {
+    final match = _leadingYearPrefixRegex.firstMatch(rawTitle);
+    if (match == null) return false;
+    final year = int.tryParse(match.group(1)!);
+    if (year == null || year >= eventYear) return false;
+    final sep = match.group(2);
+    final trailingTwoDigits = match.group(4);
+    // Permit cross-year season tags like "2025-26 NBA: ..." during 2026,
+    // while rejecting archive games like "2025: Rams at Seahawks".
+    if (sep != ':' &&
+        trailingTwoDigits != null &&
+        year == eventYear - 1 &&
+        int.tryParse(trailingTwoDigits) == (eventYear % 100)) {
+      return false;
+    }
+    return true;
+  }
+
+  static bool _isGenericCompetitionBlockTitle(
+    String rawTitle,
+    String normalizedTitle,
+    SportEvent apiEvent,
+    String compNorm,
+  ) {
+    if (normalizedTitle.isEmpty) return false;
+    if (_nonSportShowRegex.hasMatch(normalizedTitle) ||
+        _previaWordRegex.hasMatch(normalizedTitle)) {
+      return false;
+    }
+    if (_matchupSeparatorRegex.hasMatch(rawTitle) ||
+        _atMatchupSeparatorRegex.hasMatch(rawTitle)) {
+      return false;
+    }
+
+    final tokens = normalizedTitle
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) return false;
+
+    final sportTokens = _genericBlockSportTokens[apiEvent.sport] ?? const {};
+    final compTokens = compNorm
+        .split(' ')
+        .where((t) => t.isNotEmpty && !_genericBlockNoiseTokens.contains(t))
+        .toSet();
+
+    // Prevent bare Spanish "Fútbol" from acting as a generic NFL block.
+    if (apiEvent.sport == SportKind.americanFootball &&
+        tokens.contains('futbol') &&
+        !tokens.contains('americano') &&
+        !tokens.contains('nfl')) {
+      return false;
+    }
+
+    var hasSportOrCompAnchor = false;
+    for (final tok in tokens) {
+      if (_pureDigitsRegex.hasMatch(tok) ||
+          _shortSeasonTokenRegex.hasMatch(tok)) {
+        continue;
+      }
+      final isAnchor = sportTokens.contains(tok) || compTokens.contains(tok);
+      if (isAnchor) {
+        hasSportOrCompAnchor = true;
+        continue;
+      }
+      if (!_genericBlockNoiseTokens.contains(tok)) {
+        return false;
+      }
+    }
+    return hasSportOrCompAnchor;
+  }
 
   static final RegExp _minorNoiseSportRegex = RegExp(
     r'\b(snooker|dardos|darts|hipica|caballos|poker|esqui|biatlon|curling|petanca|pesca|caza|tenis de mesa|ping pong|futbol sala|futsal|primera rfef|segunda rfef|tercera rfef|hypermotion|sub\s*21|sub\s*19|sub\s*17|juvenil|amistoso|challenger|itf)\b',
@@ -2207,7 +2398,7 @@ class SportsEventsService {
     }
 
     final hasMatchup = _matchupSeparatorRegex.hasMatch(program.title);
-    if (_nonSportShowRegex.hasMatch(normTitle) && !hasMatchup) {
+    if (_nonSportShowRegex.hasMatch(normTitle)) {
       return true;
     }
     // Exclude standalone "Previa" studio programs when there is no actual match
@@ -2301,6 +2492,11 @@ class SportsEventsService {
     required _PreparedTeamMatcher? homeMatcher,
     required _PreparedTeamMatcher? awayMatcher,
   }) {
+    // 0. Reject explicit archive broadcasts from a previous year (e.g. "2025: ..." in 2026)
+    if (_hasOlderArchiveYear(entry.program.title, apiEvent.startTimeUtc.year)) {
+      return false;
+    }
+
     // 1. Motorsport (F1 / MotoGP) matching
     if (isMotorsport) {
       final text = entry.normalizedCombined;
@@ -2341,8 +2537,22 @@ class SportsEventsService {
       return false;
     }
 
-    // 3. Team-vs-team matching using precomputed canonical matchers
+    // 3. Team-vs-team matching: require both teams in the EPG title first;
+    // only fall back to description when the title is a generic competition
+    // broadcast block (e.g. "NFL Football", "DIRECTO NFL", "Fútbol LaLiga").
     if (homeMatcher == null || awayMatcher == null) return false;
+    if (homeMatcher.matchesPadded(entry.paddedTitle) &&
+        awayMatcher.matchesPadded(entry.paddedTitle)) {
+      return true;
+    }
+    if (!_isGenericCompetitionBlockTitle(
+      entry.program.title,
+      entry.normalizedTitle,
+      apiEvent,
+      compNorm,
+    )) {
+      return false;
+    }
     return homeMatcher.matchesPadded(entry.paddedCombined) &&
         awayMatcher.matchesPadded(entry.paddedCombined);
   }

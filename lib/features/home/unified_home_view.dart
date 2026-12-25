@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/platform_capabilities.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/channel.dart';
@@ -115,6 +116,8 @@ class UnifiedHomeView extends ConsumerStatefulWidget {
 }
 
 class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
+  Timer? _deferredLiveMoviesTimer;
+
   @override
   void initState() {
     super.initState();
@@ -123,15 +126,32 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
         if (!mounted) return;
         final ctrl = ref.read(kromaControllerProvider.notifier);
         unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
-        unawaited(ref.read(homeLiveMoviesProvider.notifier).ensureLoaded());
         unawaited(
           ctrl.ensureMoviesLoaded(includeExplorerList: false, silent: true),
         );
         unawaited(
           ctrl.ensureSeriesLoaded(includeExplorerList: false, silent: true),
         );
+        // Stagger live-movies EPG extraction so two full-playlist channel
+        // snapshots never coexist in RAM on Android TV.
+        _deferredLiveMoviesTimer?.cancel();
+        _deferredLiveMoviesTimer = Timer(
+          const Duration(milliseconds: 350),
+          () {
+            if (!mounted) return;
+            unawaited(
+              ref.read(homeLiveMoviesProvider.notifier).ensureLoaded(),
+            );
+          },
+        );
       });
     }
+  }
+
+  @override
+  void dispose() {
+    _deferredLiveMoviesTimer?.cancel();
+    super.dispose();
   }
 
   void _handleSportAction(SportEvent event) {
@@ -194,6 +214,9 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
 
     final scrollView = CustomScrollView(
       key: const Key('unified_home_scroll'),
+      scrollCacheExtent: PlatformCapabilities.isAndroidTv
+          ? const ScrollCacheExtent.pixels(100)
+          : null,
       physics: widget.isMobile
           ? const AlwaysScrollableScrollPhysics()
           : const ClampingScrollPhysics(),
@@ -348,7 +371,7 @@ class _HomeHeroSection extends ConsumerWidget {
       continueWatching: continueWatching,
       topMovies: vodState.topMovies.take(12).toList(growable: false),
       topSeries: vodState.topSeries.take(12).toList(growable: false),
-      maxSlides: 6,
+      maxSlides: PlatformCapabilities.isAndroidTv ? 4 : 6,
     );
 
     if (slides.isEmpty) {
@@ -402,7 +425,9 @@ class _HomeContinueWatchingSection extends ConsumerWidget {
 
     if (continueWatching.isEmpty) return const SizedBox.shrink();
 
-    final visible = continueWatching.take(12).toList(growable: false);
+    final visible = continueWatching
+        .take(PlatformCapabilities.isAndroidTv ? 10 : 12)
+        .toList(growable: false);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -475,7 +500,7 @@ class _HomeSportsSection extends ConsumerWidget {
     final railSports = <SportEvent>[
       ...liveSports,
       ...todaySports,
-    ].take(14).toList(growable: false);
+    ].take(PlatformCapabilities.isAndroidTv ? 12 : 14).toList(growable: false);
     if (railSports.isEmpty) return const SizedBox.shrink();
 
     return Column(
@@ -606,22 +631,22 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
         ),
       ),
     );
-    final allPlaylistChannels = ref.watch(
-      homeLiveMoviesProvider.select((s) => s.allChannels),
+    final preferredChannelsByKey = ref.watch(
+      homeLiveMoviesProvider.select((s) => s.preferredChannelsByKey),
     );
 
     final primary = channelState.recentChannels.isNotEmpty
         ? channelState.recentChannels
         : channelState.visibleChannels;
-    final catalog = allPlaylistChannels.isNotEmpty
-        ? allPlaylistChannels
-        : channelState.visibleChannels;
+    final catalog = preferredChannelsByKey.isNotEmpty
+        ? preferredChannelsByKey.values.toList(growable: false)
+        : channelState.visibleChannels.take(40).toList(growable: false);
 
     final liveChannels = deduplicateHomeChannels(
       primaryChannels: primary,
       catalogChannels: catalog,
       groups: channelState.groups,
-      limit: 15,
+      limit: PlatformCapabilities.isAndroidTv ? 12 : 15,
     );
 
     final nowLocal = DateTime.now();
@@ -710,7 +735,9 @@ class _HomeTopMoviesSection extends ConsumerWidget {
         ),
       ),
     );
-    final topMovies = data.topMovies.take(20).toList(growable: false);
+    final topMovies = data.topMovies
+        .take(PlatformCapabilities.isAndroidTv ? 12 : 20)
+        .toList(growable: false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -794,7 +821,9 @@ class _HomeTopSeriesSection extends ConsumerWidget {
         ),
       ),
     );
-    final topSeries = data.topSeries.take(20).toList(growable: false);
+    final topSeries = data.topSeries
+        .take(PlatformCapabilities.isAndroidTv ? 12 : 20)
+        .toList(growable: false);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -969,11 +998,122 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     }
   }
 
+  Widget _buildCarouselControls() {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _HeroNavArrowButton(
+          key: const Key('unified_home_hero_prev'),
+          icon: Icons.chevron_left_rounded,
+          tooltip: 'Slide anterior',
+          isMobile: widget.isMobile,
+          palette: widget.palette,
+          onTap: _goPrev,
+        ),
+        const SizedBox(width: 8),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < widget.slides.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              GestureDetector(
+                key: Key('unified_home_hero_dot_$i'),
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _goToIndex(i),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: AnimatedContainer(
+                    duration: AppMotion.duration(
+                      context,
+                      const Duration(milliseconds: 220),
+                    ),
+                    curve: Curves.easeOutCubic,
+                    width: i == _currentIndex ? 20 : 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: i == _currentIndex
+                          ? widget.palette.accent
+                          : widget.palette.ink.withValues(alpha: 0.34),
+                      borderRadius: BorderRadius.circular(AppRadii.pill),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(width: 8),
+        _HeroNavArrowButton(
+          key: const Key('unified_home_hero_next'),
+          icon: Icons.chevron_right_rounded,
+          tooltip: 'Siguiente slide',
+          isMobile: widget.isMobile,
+          palette: widget.palette,
+          onTap: _goNext,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final heroHeight = widget.isMobile ? 296.0 : 362.0;
     final hasMultiple = widget.slides.length > 1;
     final nowLocal = DateTime.now();
+
+    final pager = PageView.builder(
+      key: const Key('unified_home_hero_pager'),
+      controller: _pageController,
+      allowImplicitScrolling: false,
+      physics: hasMultiple && widget.isMobile
+          ? const PageScrollPhysics()
+          : const NeverScrollableScrollPhysics(),
+      itemCount: widget.slides.length,
+      onPageChanged: (idx) {
+        if (_currentIndex != idx) {
+          setState(() => _currentIndex = idx);
+        }
+        _syncAutoRotateTimer();
+      },
+      itemBuilder: (context, idx) => _HomeHeroSlide(
+        item: widget.slides[idx],
+        isActive: idx == _currentIndex,
+        hasMultipleSlides: hasMultiple,
+        isMobile: widget.isMobile,
+        nowLocal: nowLocal,
+        palette: widget.palette,
+        onPrevSlide: hasMultiple ? _goPrev : null,
+        onNextSlide: hasMultiple ? _goNext : null,
+        onPlaySport: widget.onPlaySport,
+        onTuneChannel: widget.onTuneChannel,
+        onSelectMovie: widget.onSelectMovie,
+        onSelectSeries: widget.onSelectSeries,
+        onResumeVod: widget.onResumeVod,
+      ),
+    );
+
+    if (widget.isMobile) {
+      // On mobile, place carousel arrows + indicators in a dedicated row
+      // directly below the Hero so dual-CTA slides never collide with controls.
+      return RepaintBoundary(
+        child: Column(
+          key: const Key('unified_home_hero'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              height: heroHeight,
+              width: double.infinity,
+              child: pager,
+            ),
+            if (hasMultiple)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Center(child: _buildCarouselControls()),
+              ),
+          ],
+        ),
+      );
+    }
 
     return RepaintBoundary(
       child: SizedBox(
@@ -983,95 +1123,12 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            PageView.builder(
-              key: const Key('unified_home_hero_pager'),
-              controller: _pageController,
-              physics: hasMultiple && widget.isMobile
-                  ? const PageScrollPhysics()
-                  : const NeverScrollableScrollPhysics(),
-              itemCount: widget.slides.length,
-              onPageChanged: (idx) {
-                if (_currentIndex != idx) {
-                  setState(() => _currentIndex = idx);
-                }
-                _syncAutoRotateTimer();
-              },
-              itemBuilder: (context, idx) => _HomeHeroSlide(
-                item: widget.slides[idx],
-                isActive: idx == _currentIndex,
-                hasMultipleSlides: hasMultiple,
-                isMobile: widget.isMobile,
-                nowLocal: nowLocal,
-                palette: widget.palette,
-                onPrevSlide: hasMultiple ? _goPrev : null,
-                onNextSlide: hasMultiple ? _goNext : null,
-                onPlaySport: widget.onPlaySport,
-                onTuneChannel: widget.onTuneChannel,
-                onSelectMovie: widget.onSelectMovie,
-                onSelectSeries: widget.onSelectSeries,
-                onResumeVod: widget.onResumeVod,
-              ),
-            ),
+            pager,
             if (hasMultiple)
               Positioned(
-                right: widget.isMobile ? 16 : 32,
+                right: 32,
                 bottom: 14,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _HeroNavArrowButton(
-                      key: const Key('unified_home_hero_prev'),
-                      icon: Icons.chevron_left_rounded,
-                      tooltip: 'Slide anterior',
-                      isMobile: widget.isMobile,
-                      palette: widget.palette,
-                      onTap: _goPrev,
-                    ),
-                    const SizedBox(width: 8),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (var i = 0; i < widget.slides.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
-                          GestureDetector(
-                            key: Key('unified_home_hero_dot_$i'),
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => _goToIndex(i),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 6),
-                              child: AnimatedContainer(
-                                duration: AppMotion.duration(
-                                  context,
-                                  const Duration(milliseconds: 220),
-                                ),
-                                curve: Curves.easeOutCubic,
-                                width: i == _currentIndex ? 20 : 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  color: i == _currentIndex
-                                      ? widget.palette.accent
-                                      : widget.palette.ink
-                                          .withValues(alpha: 0.34),
-                                  borderRadius:
-                                      BorderRadius.circular(AppRadii.pill),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(width: 8),
-                    _HeroNavArrowButton(
-                      key: const Key('unified_home_hero_next'),
-                      icon: Icons.chevron_right_rounded,
-                      tooltip: 'Siguiente slide',
-                      isMobile: widget.isMobile,
-                      palette: widget.palette,
-                      onTap: _goNext,
-                    ),
-                  ],
-                ),
+                child: _buildCarouselControls(),
               ),
           ],
         ),
@@ -1370,7 +1427,7 @@ class _HomeHeroSlide extends StatelessWidget {
         ),
         Positioned(
           left: isMobile ? 16 : 32,
-          right: isMobile ? 16 : (hasMultipleSlides ? 190 : 32),
+          right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
           bottom: 12,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1483,7 +1540,7 @@ class _HomeHeroSlide extends StatelessWidget {
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
-          right: isMobile ? 16 : (hasMultipleSlides ? 190 : 32),
+          right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
           bottom: 12,
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -1635,7 +1692,7 @@ class _HomeHeroSlide extends StatelessWidget {
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
-          right: isMobile ? 16 : (hasMultipleSlides ? 190 : 32),
+          right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
           bottom: 12,
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -1742,7 +1799,7 @@ class _HomeHeroSlide extends StatelessWidget {
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
-          right: isMobile ? 16 : (hasMultipleSlides ? 190 : 32),
+          right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
           bottom: 12,
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -1831,7 +1888,9 @@ class _HeroBackdropLayer extends StatelessWidget {
     }
     final screenW = MediaQuery.sizeOf(context).width;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final memW = (screenW * dpr).round().clamp(480, 1280);
+    final memW = PlatformCapabilities.isAndroidTv
+        ? (screenW * dpr).round().clamp(360, 640)
+        : (screenW * dpr).round().clamp(480, 1280);
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.cover,
@@ -2178,7 +2237,9 @@ class _HomeContinueCard extends StatelessWidget {
     final cardW = isMobile ? 196.0 : 228.0;
     final imgH = isMobile ? 110.0 : 128.0;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = (cardW * dpr).round().clamp(180, 480);
+    final cacheW = PlatformCapabilities.isAndroidTv
+        ? (cardW * dpr).round().clamp(160, 260)
+        : (cardW * dpr).round().clamp(180, 480);
     final art = (item.backdropUrl?.trim().isNotEmpty ?? false)
         ? item.backdropUrl
         : item.posterUrl;
@@ -2196,11 +2257,16 @@ class _HomeContinueCard extends StatelessWidget {
                 height: imgH,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(AppRadii.lg),
-                  border: Border.all(
-                    color: focused ? AppColors.focusRing : Colors.transparent,
-                    width: 2,
-                  ),
                 ),
+                foregroundDecoration: focused
+                    ? BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadii.lg),
+                        border: Border.all(
+                          color: AppColors.focusRing,
+                          width: 2,
+                        ),
+                      )
+                    : null,
                 clipBehavior: Clip.antiAlias,
                 child: Stack(
                   fit: StackFit.expand,
@@ -2314,22 +2380,27 @@ class _HomeSportRailCard extends StatelessWidget {
         !event.hasChannels ? formatOfficialBroadcastLine(event) : null;
     final variantCount = event.allChannelVariants.length;
 
-    Widget buildCard(bool focused) => RepaintBoundary(
-          child: Container(
-            width: cardW,
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(AppRadii.xl),
-              border: Border.all(
-                color: focused
-                    ? AppColors.focusRing
-                    : (event.isLive
-                        ? AppColors.onAirRed.withValues(alpha: 0.35)
-                        : hairline),
-                width: focused ? 2.0 : 1.0,
-              ),
+    Widget buildCard(bool focused) {
+      final borderRadius = BorderRadius.circular(AppRadii.xl);
+      return RepaintBoundary(
+        child: Container(
+          width: cardW,
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: borderRadius,
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: Border.all(
+              color: focused
+                  ? AppColors.focusRing
+                  : (event.isLive
+                      ? AppColors.onAirRed.withValues(alpha: 0.35)
+                      : hairline),
+              width: focused ? 2.0 : 1.0,
             ),
-            clipBehavior: Clip.antiAlias,
+          ),
+          clipBehavior: Clip.antiAlias,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -2415,6 +2486,7 @@ class _HomeSportRailCard extends StatelessWidget {
             ),
           ),
         );
+    }
 
     if (isMobile) {
       return GestureDetector(
@@ -2464,23 +2536,30 @@ class _HomeLiveMovieCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cardW = isMobile ? 236.0 : 264.0;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final memW = (cardW * dpr).round().clamp(220, 520);
+    final memW = PlatformCapabilities.isAndroidTv
+        ? (cardW * dpr).round().clamp(180, 260)
+        : (cardW * dpr).round().clamp(220, 520);
     final artUrl = movie.preferredLandscapeArt;
     final status = movie.statusLabel(nowLocal);
     final progress = movie.progressAt(nowLocal);
 
-    Widget buildCard(bool focused) => RepaintBoundary(
-          child: Container(
-            width: cardW,
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(AppRadii.xl),
-              border: Border.all(
-                color: focused ? AppColors.focusRing : hairline,
-                width: focused ? 2.0 : 1.0,
-              ),
+    Widget buildCard(bool focused) {
+      final borderRadius = BorderRadius.circular(AppRadii.xl);
+      return RepaintBoundary(
+        child: Container(
+          width: cardW,
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: borderRadius,
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: Border.all(
+              color: focused ? AppColors.focusRing : hairline,
+              width: focused ? 2.0 : 1.0,
             ),
-            clipBehavior: Clip.antiAlias,
+          ),
+          clipBehavior: Clip.antiAlias,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -2650,6 +2729,7 @@ class _HomeLiveMovieCard extends StatelessWidget {
             ),
           ),
         );
+    }
 
     if (isMobile) {
       return GestureDetector(
@@ -2838,7 +2918,9 @@ class _HomeRankedMovieCard extends StatelessWidget {
     final imgH = isMobile ? 184.0 : 200.0;
     final posterW = width - 16;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = (posterW * dpr).round().clamp(140, 320);
+    final cacheW = PlatformCapabilities.isAndroidTv
+        ? (posterW * dpr).round().clamp(120, 180)
+        : (posterW * dpr).round().clamp(140, 320);
 
     Widget buildBody(bool focused) => SizedBox(
           width: width,
@@ -2858,13 +2940,17 @@ class _HomeRankedMovieCard extends StatelessWidget {
                       child: Container(
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(AppRadii.lg),
-                          border: Border.all(
-                            color: focused
-                                ? AppColors.focusRing
-                                : Colors.transparent,
-                            width: 2,
-                          ),
                         ),
+                        foregroundDecoration: focused
+                            ? BoxDecoration(
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.lg),
+                                border: Border.all(
+                                  color: AppColors.focusRing,
+                                  width: 2,
+                                ),
+                              )
+                            : null,
                         clipBehavior: Clip.antiAlias,
                         child: MobileMediaImage(
                           imageUrl: movie.posterUrl,
@@ -2970,7 +3056,9 @@ class _HomeRankedSeriesCard extends StatelessWidget {
     final imgH = isMobile ? 184.0 : 200.0;
     final posterW = width - 16;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = (posterW * dpr).round().clamp(140, 320);
+    final cacheW = PlatformCapabilities.isAndroidTv
+        ? (posterW * dpr).round().clamp(120, 180)
+        : (posterW * dpr).round().clamp(140, 320);
     final artUrl = (series.posterUrl?.trim().isNotEmpty ?? false)
         ? series.posterUrl
         : series.backdropUrl;
@@ -2993,13 +3081,17 @@ class _HomeRankedSeriesCard extends StatelessWidget {
                       child: Container(
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(AppRadii.lg),
-                          border: Border.all(
-                            color: focused
-                                ? AppColors.focusRing
-                                : Colors.transparent,
-                            width: 2,
-                          ),
                         ),
+                        foregroundDecoration: focused
+                            ? BoxDecoration(
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.lg),
+                                border: Border.all(
+                                  color: AppColors.focusRing,
+                                  width: 2,
+                                ),
+                              )
+                            : null,
                         clipBehavior: Clip.antiAlias,
                         child: MobileMediaImage(
                           imageUrl: artUrl,

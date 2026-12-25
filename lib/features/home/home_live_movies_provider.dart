@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
+import '../../core/utils/platform_capabilities.dart';
 import '../../data/models/channel.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/repositories/iptv_repository.dart';
@@ -18,26 +19,30 @@ final liveMoviesEpgServiceProvider = Provider<LiveMoviesEpgService>((ref) {
 class HomeLiveMoviesState {
   final bool isLoading;
   final List<LiveMovieOnTv> movies;
-  final List<Channel> allChannels;
+
+  /// Lightweight resolved preferred channel variants (at most ~30 entries) for
+  /// Home's "Tus canales en directo" rail — never retains the full playlist.
+  final Map<String, Channel> preferredChannelsByKey;
   final DateTime? lastUpdatedUtc;
 
   const HomeLiveMoviesState({
     this.isLoading = false,
     this.movies = const [],
-    this.allChannels = const [],
+    this.preferredChannelsByKey = const {},
     this.lastUpdatedUtc,
   });
 
   HomeLiveMoviesState copyWith({
     bool? isLoading,
     List<LiveMovieOnTv>? movies,
-    List<Channel>? allChannels,
+    Map<String, Channel>? preferredChannelsByKey,
     DateTime? lastUpdatedUtc,
   }) {
     return HomeLiveMoviesState(
       isLoading: isLoading ?? this.isLoading,
       movies: movies ?? this.movies,
-      allChannels: allChannels ?? this.allChannels,
+      preferredChannelsByKey:
+          preferredChannelsByKey ?? this.preferredChannelsByKey,
       lastUpdatedUtc: lastUpdatedUtc ?? this.lastUpdatedUtc,
     );
   }
@@ -45,6 +50,7 @@ class HomeLiveMoviesState {
 
 class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
   static const int _vodSearchBatchSize = 3;
+  static const int _maxPreferredHomeKeys = 30;
 
   int _loadToken = 0;
   int? _loadedPlaylistId;
@@ -103,6 +109,7 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
         ...kromaState.movieHomeData.continueWatching,
         ...kromaState.visibleMovies,
       ];
+      final isTv = PlatformCapabilities.isAndroidTv;
       final groupPriorityMap = buildIptvGroupPriorityMap(kromaState.groups);
 
       final extracted = LiveMoviesEpgService.extractLiveMovies(
@@ -111,7 +118,31 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
         epgWindowMap: kromaState.epgWindowMap,
         localVodMovies: localSeed,
         groupPriorityMap: groupPriorityMap,
-        limit: 12,
+        limit: isTv ? 8 : 12,
+      );
+
+      // Resolve preferred variants ONLY for Home's active channel keys (<= 30)
+      // while `channels` is temporarily in scope, then let the full playlist
+      // list be garbage-collected immediately.
+      final targetKeys = <String>{};
+      void collectKeys(List<Channel> source) {
+        for (final ch in source) {
+          if (ch.isHidden) continue;
+          final key = logicalHomeChannelKey(ch);
+          if (key.isEmpty) continue;
+          targetKeys.add(key);
+          if (targetKeys.length >= _maxPreferredHomeKeys) return;
+        }
+      }
+
+      collectKeys(kromaState.recentChannels);
+      if (targetKeys.length < _maxPreferredHomeKeys) {
+        collectKeys(kromaState.visibleChannels);
+      }
+      final preferredByKey = resolvePreferredHomeChannelsByKey(
+        targetKeys: targetKeys,
+        catalogChannels: channels,
+        groupPriorityMap: groupPriorityMap,
       );
 
       if (token != _loadToken) return;
@@ -122,7 +153,7 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
       state = state.copyWith(
         isLoading: false,
         movies: extracted,
-        allChannels: List<Channel>.unmodifiable(channels),
+        preferredChannelsByKey: preferredByKey,
         lastUpdatedUtc: DateTime.now().toUtc(),
       );
 
@@ -158,18 +189,26 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
     required LiveMoviesEpgService service,
   }) async {
     var current = List<LiveMovieOnTv>.of(initial);
+    final isTv = PlatformCapabilities.isAndroidTv;
+    final batchSize = isTv ? 1 : _vodSearchBatchSize;
 
-    // 1. Batched SQLite VOD lookups for unmatched titles (non-blocking)
-    final unmatchedIndices = <int>[
+    // 1. Batched SQLite VOD lookups for unmatched titles (non-blocking).
+    // On Android TV, probe serially with a short UI-yield pause and tight cap.
+    final allUnmatched = <int>[
       for (var i = 0; i < current.length; i++)
         if (current[i].matchedVodMovie == null) i,
     ];
+    final unmatchedIndices = isTv
+        ? allUnmatched.take(6).toList(growable: false)
+        : allUnmatched;
 
-    for (var start = 0;
-        start < unmatchedIndices.length;
-        start += _vodSearchBatchSize) {
+    for (var start = 0; start < unmatchedIndices.length; start += batchSize) {
       if (token != _loadToken) return;
-      final end = (start + _vodSearchBatchSize).clamp(0, unmatchedIndices.length);
+      if (isTv && start > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        if (token != _loadToken) return;
+      }
+      final end = (start + batchSize).clamp(0, unmatchedIndices.length);
       final batch = unmatchedIndices.sublist(start, end);
 
       final matches = await Future.wait<({int idx, VodItem? match})>(
@@ -224,9 +263,13 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
     // 2. Lazily enrich remaining movies without artwork via Cinemeta
     if (current.any((m) => !m.hasArtwork)) {
       try {
+        if (isTv) {
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          if (token != _loadToken) return;
+        }
         final withArt = await service.enrichMissingArtwork(
           current,
-          maxEnrichCount: 12,
+          maxEnrichCount: isTv ? 6 : 12,
         );
         if (token != _loadToken) return;
         var artChanged = false;

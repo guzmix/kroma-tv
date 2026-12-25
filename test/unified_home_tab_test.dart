@@ -1267,5 +1267,355 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'Hero móvil con doble CTA (Sintonizar ahora + Ver en Xtream) y múltiples slides nunca solapa botones con los controles del carrusel en 360x800 y 390x844',
+      (tester) async {
+        final now = DateTime.now().toUtc();
+        final liveMovie = LiveMovieOnTv(
+          channel: _cinemaChannelFhd,
+          program: EpgProgram(
+            epgChannelId: 'es.estrenos',
+            normalizedChannelKey: 'mestrenosfhd',
+            title: 'Interstellar',
+            category: 'Movie',
+            startUtcMs:
+                now.subtract(const Duration(minutes: 25)).millisecondsSinceEpoch,
+            endUtcMs:
+                now.add(const Duration(minutes: 95)).millisecondsSinceEpoch,
+          ),
+          cleanTitle: 'Interstellar',
+          year: 2014,
+          matchedVodMovie: _xtreamInterstellar,
+          posterUrl: _xtreamInterstellar.posterUrl,
+          backdropUrl: _xtreamInterstellar.backdropUrl,
+          isLive: true,
+        );
+        const secondMovie = VodItem(
+          id: 950,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Dune (2021)',
+          cleanTitle: 'Dune',
+          normalizedTitle: 'dune',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/vod/950.mp4',
+          posterUrl: 'https://images.example.com/dune-p.jpg',
+          backdropUrl: 'https://images.example.com/dune-b.jpg',
+          year: 2021,
+        );
+
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        for (final viewport in const [Size(360, 800), Size(390, 844)]) {
+          tester.view.physicalSize = viewport;
+          tester.view.devicePixelRatio = 1.0;
+
+          final ctrl = _TestKromaController(
+            KromaAppState(
+              isLoadingData: false,
+              playlists: const [_samplePlaylist],
+              recentChannels: const [_cinemaChannelFhd],
+              nowPlayingEpg: {'es.estrenos': liveMovie.program},
+              movieHomeData: const VodHomeData(
+                continueWatching: [_continueMovie],
+                topMovies: [_xtreamInterstellar, secondMovie],
+              ),
+              seriesHomeData: const VodHomeData(topSeries: [_sampleSeries]),
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                kromaControllerProvider.overrideWith(() => ctrl),
+                accountSyncProvider.overrideWith(_TestAccountController.new),
+                sportsScheduleProvider.overrideWith(
+                  () => _StaticSportsNotifier(SportsScheduleState()),
+                ),
+                homeLiveMoviesProvider.overrideWith(
+                  () => _StaticLiveMoviesNotifier(
+                    HomeLiveMoviesState(movies: [liveMovie]),
+                  ),
+                ),
+              ],
+              child: MaterialApp(
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: viewport,
+                    disableAnimations: true,
+                  ),
+                  child: Scaffold(
+                    body: MobileHomeTab(
+                      autoLoad: false,
+                      onOpenSearch: () {},
+                      onOpenAccount: () {},
+                      onOpenSettings: () {},
+                      onSelectMovie: (_) {},
+                      onSelectSeries: (_) {},
+                      onSelectRecentChannel: (_) {},
+                      onResumeVod: (_) {},
+                      onSeeAllSports: () {},
+                      onSeeAllMovies: () {},
+                      onSeeAllSeries: () {},
+                      onSeeAllTv: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final primaryRect = tester.getRect(
+            find.byKey(const Key('unified_home_hero_primary_cta')),
+          );
+          final xtreamRect = tester.getRect(
+            find.byKey(const Key('unified_home_hero_xtream_cta')),
+          );
+          final prevRect = tester.getRect(
+            find.byKey(const Key('unified_home_hero_prev')),
+          );
+          final nextRect = tester.getRect(
+            find.byKey(const Key('unified_home_hero_next')),
+          );
+          final dot0Rect = tester.getRect(
+            find.byKey(const Key('unified_home_hero_dot_0')),
+          );
+
+          expect(primaryRect.overlaps(prevRect), isFalse);
+          expect(primaryRect.overlaps(nextRect), isFalse);
+          expect(primaryRect.overlaps(dot0Rect), isFalse);
+          expect(xtreamRect.overlaps(prevRect), isFalse);
+          expect(xtreamRect.overlaps(nextRect), isFalse);
+          expect(xtreamRect.overlaps(dot0Rect), isFalse);
+          // Controls sit cleanly below the Hero CTAs on mobile
+          expect(prevRect.top, greaterThanOrEqualTo(primaryRect.bottom));
+          expect(prevRect.top, greaterThanOrEqualTo(xtreamRect.bottom));
+          expect(tester.takeException(), isNull);
+        }
+      },
+    );
+
+    test(
+      'deduplicateHomeChannels ignora miles de canales ajenos a primaryChannels y HomeLiveMoviesNotifier solo retiene claves activas en preferredChannelsByKey',
+      () async {
+        const groups = [
+          ChannelGroupSummary(
+            key: '01 FAVORITOS DEPORTES',
+            title: '01 FAVORITOS DEPORTES',
+            channelCount: 2,
+          ),
+          ChannelGroupSummary(
+            key: '50 RESTO',
+            title: '50 RESTO',
+            channelCount: 5000,
+          ),
+        ];
+
+        const primaryDaznSlow = Channel(
+          id: 9001,
+          playlistId: 1,
+          channelNumber: 500,
+          name: 'DAZN 1 HD',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/9001.ts',
+          groupName: '50 RESTO',
+        );
+        const preferredDaznFirstGroup = Channel(
+          id: 1,
+          playlistId: 1,
+          channelNumber: 1,
+          name: 'DAZN 1 FHD',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/1.ts',
+          groupName: '01 FAVORITOS DEPORTES',
+        );
+
+        final hugeCatalog = <Channel>[
+          preferredDaznFirstGroup,
+          for (var i = 0; i < 5000; i++)
+            Channel(
+              id: 10000 + i,
+              playlistId: 1,
+              channelNumber: 1000 + i,
+              name: 'Unrelated Channel $i HD',
+              normalizedName: 'unrelatedchannel$i',
+              streamUrl: 'https://iptv.example.com/u/$i.ts',
+              groupName: '50 RESTO',
+            ),
+        ];
+
+        final deduped = deduplicateHomeChannels(
+          primaryChannels: const [primaryDaznSlow],
+          catalogChannels: hugeCatalog,
+          groups: groups,
+          limit: 12,
+        );
+        expect(deduped, hasLength(1));
+        expect(deduped.first.id, preferredDaznFirstGroup.id);
+
+        // HomeLiveMoviesNotifier resolves only active keys (1 entry, NOT 5001)
+        final vodCompleter = Completer<List<VodItem>>()..complete(const []);
+        final fakeRepo = _SlowVodLookupRepository(
+          channels: hugeCatalog,
+          nowMap: const {},
+          vodSearchCompleter: vodCompleter,
+        );
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(fakeRepo),
+            kromaControllerProvider.overrideWith(
+              () => _TestKromaController(
+                KromaAppState(
+                  isLoadingData: false,
+                  playlists: const [_samplePlaylist],
+                  activePlaylistId: 1,
+                  groups: groups,
+                  recentChannels: const [primaryDaznSlow],
+                ),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await container.read(homeLiveMoviesProvider.notifier).refresh();
+        final state = container.read(homeLiveMoviesProvider);
+        expect(state.preferredChannelsByKey.length, 1);
+        expect(
+          state.preferredChannelsByKey['dazn1']?.id,
+          preferredDaznFirstGroup.id,
+        );
+      },
+    );
+
+    testWidgets(
+      'tarjetas con artwork superior en Inicio pintan su borde redondeado en foregroundDecoration sin solapar esquinas',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final now = DateTime.now().toUtc();
+        final liveSport = SportEvent(
+          id: 'fg-sport-1',
+          sport: SportKind.football,
+          source: SportEventSource.hybrid,
+          competition: 'LaLiga',
+          title: 'Real Madrid vs Barcelona',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'Barcelona',
+          startTimeUtc: now.subtract(const Duration(minutes: 20)),
+          status: SportEventStatus.live,
+          searchQuery: 'Real Madrid',
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'mdeportes',
+              displayName: 'M+ Deportes',
+              primaryChannel: _sportsChannel,
+              variants: [_sportsChannel],
+              isDirectEpgMatch: true,
+            ),
+          ],
+        );
+        final liveMovie = LiveMovieOnTv(
+          channel: _cinemaChannelFhd,
+          program: EpgProgram(
+            epgChannelId: 'es.estrenos',
+            normalizedChannelKey: 'mestrenosfhd',
+            title: 'Interstellar',
+            category: 'Movie',
+            startUtcMs:
+                now.subtract(const Duration(minutes: 20)).millisecondsSinceEpoch,
+            endUtcMs:
+                now.add(const Duration(minutes: 90)).millisecondsSinceEpoch,
+          ),
+          cleanTitle: 'Interstellar',
+          year: 2014,
+          posterUrl: _xtreamInterstellar.posterUrl,
+          backdropUrl: _xtreamInterstellar.backdropUrl,
+          isLive: true,
+        );
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            recentChannels: const [_sportsChannel],
+            movieHomeData: const VodHomeData(
+              continueWatching: [_continueMovie],
+              topMovies: [_xtreamInterstellar],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(events: [liveSport]),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(movies: [liveMovie]),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: UnifiedHomeView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                  onSelectMovie: (_) {},
+                  onSelectSeries: (_) {},
+                  onResumeVod: (_) {},
+                  onSeeAllSports: () {},
+                  onSeeAllTv: () {},
+                  onSeeAllMovies: () {},
+                  onSeeAllSeries: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Scroll down so Sports and Live Movies rails are mounted
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -450),
+        );
+        await tester.pump();
+
+        final clippedCardContainers = tester
+            .widgetList<Container>(find.byType(Container))
+            .where(
+              (c) =>
+                  c.clipBehavior == Clip.antiAlias &&
+                  c.foregroundDecoration is BoxDecoration &&
+                  (c.foregroundDecoration! as BoxDecoration).border != null,
+            )
+            .toList();
+
+        expect(clippedCardContainers, isNotEmpty);
+        for (final card in clippedCardContainers) {
+          expect((card.decoration as BoxDecoration?)?.border, isNull);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
