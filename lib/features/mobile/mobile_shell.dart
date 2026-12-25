@@ -341,6 +341,7 @@ class _MobileBottomNavBar extends StatelessWidget {
                 8,
               ),
               child: Container(
+                height: 52,
                 padding: const EdgeInsets.all(4),
                 decoration: BoxDecoration(
                   color: MobileColors.surface,
@@ -352,6 +353,7 @@ class _MobileBottomNavBar extends StatelessWidget {
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     _NavItem(
                       itemKey: const Key('mobile_nav_home'),
@@ -481,12 +483,14 @@ class _NavItem extends StatelessWidget {
             child: AnimatedContainer(
               duration: animDuration,
               curve: Curves.easeOutCubic,
-              constraints: const BoxConstraints(minHeight: 42),
+              height: 42,
+              alignment: Alignment.center,
+              constraints: const BoxConstraints(minHeight: 42, maxHeight: 44),
               padding: EdgeInsets.symmetric(
                 horizontal: selected
                     ? (compact ? 8 : 11)
                     : (compact ? 6 : 8),
-                vertical: 9,
+                vertical: 8,
               ),
               decoration: BoxDecoration(
                 color: selected
@@ -503,6 +507,7 @@ class _NavItem extends StatelessWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   iconWidget,
                   TweenAnimationBuilder<double>(
@@ -515,6 +520,7 @@ class _NavItem extends StatelessWidget {
                         child: Align(
                           alignment: Alignment.centerLeft,
                           widthFactor: factor,
+                          heightFactor: 1.0,
                           child: Opacity(
                             opacity: factor.clamp(0.0, 1.0),
                             child: child,
