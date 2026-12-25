@@ -79,44 +79,13 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     _showChannelPicker(event);
   }
 
-  Future<void> _showChannelPicker(SportEvent event) async {
-    if (widget.isMobile) {
-      await showModalBottomSheet<void>(
-        context: context,
-        backgroundColor: MobileColors.canvas,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        isScrollControlled: true,
-        builder: (sheetCtx) => _MobileChannelPickerSheet(
-          event: event,
-          onSelect: (ch) {
-            Navigator.of(sheetCtx).pop();
-            widget.onPlayChannel(ch);
-          },
-          onSearch: () {
-            Navigator.of(sheetCtx).pop();
-            widget.onSearchChannel(event.searchQuery);
-          },
-        ),
-      );
-      return;
-    }
-
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.72),
-      builder: (dialogCtx) => _TvChannelPickerDialog(
-        event: event,
-        onSelect: (ch) {
-          Navigator.of(dialogCtx).pop();
-          widget.onPlayChannel(ch);
-        },
-        onSearch: () {
-          Navigator.of(dialogCtx).pop();
-          widget.onSearchChannel(event.searchQuery);
-        },
-      ),
+  Future<void> _showChannelPicker(SportEvent event) {
+    return showSportEventChannelPicker(
+      context,
+      event: event,
+      isMobile: widget.isMobile,
+      onPlayChannel: widget.onPlayChannel,
+      onSearchChannel: widget.onSearchChannel,
     );
   }
 
@@ -1573,4 +1542,54 @@ class _ChannelSignalRow extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Shared channel/signal picker modal used by both [SportsTabView] and
+/// [UnifiedHomeView] so mobile bottom sheets and TV/Desktop dialogs stay
+/// visually and behaviorally identical.
+Future<void> showSportEventChannelPicker(
+  BuildContext context, {
+  required SportEvent event,
+  required bool isMobile,
+  required ValueChanged<Channel> onPlayChannel,
+  required ValueChanged<String> onSearchChannel,
+}) async {
+  if (isMobile) {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: MobileColors.canvas,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      isScrollControlled: true,
+      builder: (sheetCtx) => _MobileChannelPickerSheet(
+        event: event,
+        onSelect: (ch) {
+          Navigator.of(sheetCtx).pop();
+          onPlayChannel(ch);
+        },
+        onSearch: () {
+          Navigator.of(sheetCtx).pop();
+          onSearchChannel(event.searchQuery);
+        },
+      ),
+    );
+    return;
+  }
+
+  await showDialog<void>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.72),
+    builder: (dialogCtx) => _TvChannelPickerDialog(
+      event: event,
+      onSelect: (ch) {
+        Navigator.of(dialogCtx).pop();
+        onPlayChannel(ch);
+      },
+      onSearch: () {
+        Navigator.of(dialogCtx).pop();
+        onSearchChannel(event.searchQuery);
+      },
+    ),
+  );
 }

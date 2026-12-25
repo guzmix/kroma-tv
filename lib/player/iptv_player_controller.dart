@@ -1860,7 +1860,11 @@ class KromaController extends Notifier<KromaAppState> {
     }
     // Load VOD catalog lazily on demand when switching into Movies or Series,
     // or refresh if the calendar day has rolled over.
-    if (section == AppSection.movies) {
+    if (section == AppSection.home) {
+      unawaited(ensureEpgWindowLoaded());
+      unawaited(ensureMoviesLoaded(includeExplorerList: false));
+      unawaited(ensureSeriesLoaded(includeExplorerList: false));
+    } else if (section == AppSection.movies) {
       await ensureMoviesLoaded(includeExplorerList: state.movieExplorerOpen);
     } else if (section == AppSection.series) {
       await ensureSeriesLoaded(includeExplorerList: state.seriesExplorerOpen);

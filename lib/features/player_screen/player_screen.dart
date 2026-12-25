@@ -15,6 +15,7 @@ import '../../player/osd_auto_hide.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
 import '../addons/stremio_addons_dialog.dart';
+import '../home/unified_home_view.dart';
 import '../sports/sports_tab_view.dart';
 import '../updates/update_dialog.dart';
 import '../vod/widgets/vod_catalog_view.dart';
@@ -58,6 +59,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   ListenerId? _windowListenerId;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'PlayerRoot');
   final FocusNode _headerBarNode = FocusNode(debugLabel: 'HeaderBarGroup');
+  final FocusNode _homeTabNode = FocusNode(debugLabel: 'HomeTab');
   final FocusNode _liveTabNode = FocusNode(debugLabel: 'LiveTab');
   final FocusNode _moviesTabNode = FocusNode(debugLabel: 'MoviesTab');
   final FocusNode _seriesTabNode = FocusNode(debugLabel: 'SeriesTab');
@@ -193,6 +195,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _backHoldTimer?.cancel();
     _rootFocusNode.dispose();
     _headerBarNode.dispose();
+    _homeTabNode.dispose();
     _liveTabNode.dispose();
     _moviesTabNode.dispose();
     _seriesTabNode.dispose();
@@ -305,6 +308,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final section = ref.read(kromaControllerProvider).activeSection;
     ref.read(kromaControllerProvider.notifier).enterHeaderFocus();
     switch (section) {
+      case AppSection.home:
+        _homeTabNode.requestFocus();
       case AppSection.live:
         _liveTabNode.requestFocus();
       case AppSection.movies:
@@ -794,28 +799,35 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
 
     if (key == LogicalKeyboardKey.digit1 && !isRepeat) {
+      ctrl.setActiveSection(AppSection.home);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusFirstVodChild();
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.digit2 && !isRepeat) {
       ctrl.setActiveSection(AppSection.live);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusLiveGuide();
       });
       return KeyEventResult.handled;
     }
-    if (key == LogicalKeyboardKey.digit2 && !isRepeat) {
-      ctrl.setActiveSection(AppSection.movies);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusFirstVodChild();
-      });
-      return KeyEventResult.handled;
-    }
     if (key == LogicalKeyboardKey.digit3 && !isRepeat) {
-      ctrl.setActiveSection(AppSection.series);
+      ctrl.setActiveSection(AppSection.sports);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusFirstVodChild();
       });
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.digit4 && !isRepeat) {
-      ctrl.setActiveSection(AppSection.sports);
+      ctrl.setActiveSection(AppSection.movies);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focusFirstVodChild();
+      });
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.digit5 && !isRepeat) {
+      ctrl.setActiveSection(AppSection.series);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusFirstVodChild();
       });
@@ -859,10 +871,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final sectionTabResult = handleHeaderSectionTabKeyEvent(
       event,
       primaryFocus: primaryFocus,
+      homeTabNode: _homeTabNode,
       liveTabNode: _liveTabNode,
       moviesTabNode: _moviesTabNode,
       seriesTabNode: _seriesTabNode,
       sportsTabNode: _sportsTabNode,
+      orderedTabs: [
+        _homeTabNode,
+        _liveTabNode,
+        _sportsTabNode,
+        _moviesTabNode,
+        _seriesTabNode,
+      ],
     );
     if (sectionTabResult == KeyEventResult.handled) {
       return sectionTabResult;
@@ -1216,6 +1236,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 TopHeaderBar(
                   headerFocusNode: _headerBarNode,
                   onHeaderKeyEvent: _handleHeaderKeyEvent,
+                  homeTabFocusNode: _homeTabNode,
                   liveTabFocusNode: _liveTabNode,
                   moviesTabFocusNode: _moviesTabNode,
                   seriesTabFocusNode: _seriesTabNode,
@@ -1233,6 +1254,73 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 ),
                 Expanded(
                   child: switch (layout.activeSection) {
+                    AppSection.home => Focus(
+                        focusNode: _vodBodyNode,
+                        canRequestFocus: false,
+                        skipTraversal: true,
+                        child: UnifiedHomeView(
+                          isMobile: false,
+                          onFocusHeader: _focusHeaderBar,
+                          onPlayChannel: (ch) {
+                            unawaited(
+                              ctrl.playChannel(ch, keepGuideOpen: false),
+                            );
+                            _kickOsdTimer();
+                          },
+                          onSearchChannel: (query) =>
+                              ctrl.openSearchWithQuery(query, liveOnly: true),
+                          onSelectMovie: (movie) {
+                            showDialog<void>(
+                              context: context,
+                              barrierColor: AppColors.canvas,
+                              builder: (_) => MovieDetailDialog(movie: movie),
+                            );
+                          },
+                          onSelectSeries: (series) {
+                            showDialog<void>(
+                              context: context,
+                              barrierColor: AppColors.canvas,
+                              builder: (_) => SeriesDetailDialog(series: series),
+                            );
+                          },
+                          onResumeVod: (vod) {
+                            unawaited(() async {
+                              if (vod.contentType == MediaContentType.series) {
+                                final summary =
+                                    await ctrl.resolveSeriesForVodItem(vod);
+                                final repo = ref.read(iptvRepositoryProvider);
+                                List<VodItem> episodes = const [];
+                                try {
+                                  episodes = await repo.getEpisodesForSeries(
+                                    summary.seriesName,
+                                    playlistId: summary.playlistId,
+                                    seriesSummary: summary,
+                                  );
+                                } catch (_) {}
+                                await ctrl.playVod(
+                                  vod,
+                                  seriesEpisodes: episodes,
+                                  startFromBeginning: false,
+                                );
+                              } else {
+                                await ctrl.playVod(
+                                  vod,
+                                  startFromBeginning: false,
+                                );
+                              }
+                              if (mounted) _kickOsdTimer();
+                            }());
+                          },
+                          onSeeAllSports: () =>
+                              ctrl.setActiveSection(AppSection.sports),
+                          onSeeAllTv: () =>
+                              ctrl.setActiveSection(AppSection.live),
+                          onSeeAllMovies: () =>
+                              ctrl.setActiveSection(AppSection.movies),
+                          onSeeAllSeries: () =>
+                              ctrl.setActiveSection(AppSection.series),
+                        ),
+                      ),
                     AppSection.live => Focus(
                         focusNode: _liveGuideNode,
                         autofocus: true,

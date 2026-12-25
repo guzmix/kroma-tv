@@ -16,6 +16,7 @@ import '../../../player/iptv_player_controller.dart';
 class TopHeaderBar extends ConsumerWidget {
   final FocusNode? headerFocusNode;
   final FocusOnKeyEventCallback? onHeaderKeyEvent;
+  final FocusNode? homeTabFocusNode;
   final FocusNode? liveTabFocusNode;
   final FocusNode? moviesTabFocusNode;
   final FocusNode? seriesTabFocusNode;
@@ -35,6 +36,7 @@ class TopHeaderBar extends ConsumerWidget {
     super.key,
     this.headerFocusNode,
     this.onHeaderKeyEvent,
+    this.homeTabFocusNode,
     this.liveTabFocusNode,
     this.moviesTabFocusNode,
     this.seriesTabFocusNode,
@@ -151,10 +153,24 @@ class TopHeaderBar extends ConsumerWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _HeaderSectionTab(
+                          focusNode: homeTabFocusNode,
+                          label: 'Inicio',
+                          active: header.activeSection == AppSection.home,
+                          onTap: () => ctrl.setActiveSection(AppSection.home),
+                        ),
+                        const SizedBox(width: 2),
+                        _HeaderSectionTab(
                           focusNode: liveTabFocusNode,
-                          label: 'TV en directo',
+                          label: 'TV',
                           active: header.activeSection == AppSection.live,
                           onTap: () => ctrl.setActiveSection(AppSection.live),
+                        ),
+                        const SizedBox(width: 2),
+                        _HeaderSectionTab(
+                          focusNode: sportsTabFocusNode,
+                          label: 'Deportes',
+                          active: header.activeSection == AppSection.sports,
+                          onTap: () => ctrl.setActiveSection(AppSection.sports),
                         ),
                         const SizedBox(width: 2),
                         _HeaderSectionTab(
@@ -169,13 +185,6 @@ class TopHeaderBar extends ConsumerWidget {
                           label: 'Series',
                           active: header.activeSection == AppSection.series,
                           onTap: () => ctrl.setActiveSection(AppSection.series),
-                        ),
-                        const SizedBox(width: 2),
-                        _HeaderSectionTab(
-                          focusNode: sportsTabFocusNode,
-                          label: 'Deportes',
-                          active: header.activeSection == AppSection.sports,
-                          onTap: () => ctrl.setActiveSection(AppSection.sports),
                         ),
                       ],
                     ),
