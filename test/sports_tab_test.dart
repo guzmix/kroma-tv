@@ -12,12 +12,16 @@ import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
+import 'package:kroma_tv/data/models/playlist_source.dart';
 import 'package:kroma_tv/data/models/sport_event.dart';
+import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/sports_events_service.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/features/sports/sports_tab_view.dart';
 import 'package:kroma_tv/features/sports/widgets/sports_visual_widgets.dart';
+import 'package:kroma_tv/player/iptv_player_controller.dart';
+import 'package:media_kit/media_kit.dart';
 
 class _StubSportsScheduleNotifier extends SportsScheduleNotifier {
   final SportsScheduleState initial;
@@ -29,11 +33,101 @@ class _StubSportsScheduleNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => initial;
 
   @override
-  Future<void> ensureLoaded() async {}
+  Future<void> ensureLoaded({bool fullWeek = true}) async {}
 
   @override
-  Future<void> refresh({bool forceApi = true}) async {
+  Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {
     refreshCalls++;
+  }
+}
+
+class _SportsTestFakePlatformPlayer extends PlatformPlayer {
+  _SportsTestFakePlatformPlayer()
+      : super(configuration: const PlayerConfiguration(title: 'SportsTest'));
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {}
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> playOrPause() async {}
+  @override
+  Future<void> seek(Duration duration) async {}
+  @override
+  Future<void> setVolume(double volume) async {}
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {}
+}
+
+class _SportsStaticController extends KromaController {
+  final int? playlistId;
+  _SportsStaticController(this.playlistId);
+
+  @override
+  KromaAppState build() {
+    debugPlayerOverride = Player(platformPlayer: _SportsTestFakePlatformPlayer());
+    debugSkipBoot = true;
+    super.build();
+    return KromaAppState(
+      isLoadingData: false,
+      activePlaylistId: playlistId,
+      playlists: playlistId == null
+          ? const []
+          : [
+              PlaylistSource(
+                id: playlistId,
+                name: 'Lista Test',
+                type: PlaylistType.m3uUrl,
+                urlOrPath: 'https://iptv.example.com/list.m3u',
+              ),
+            ],
+    );
+  }
+}
+
+class _RecordingSportsRepository extends IptvRepository {
+  final List<Duration> requestedWindowSpans = [];
+  int getChannelsForGroupCalls = 0;
+  int getChannelsMatchingEpgKeysCalls = 0;
+
+  _RecordingSportsRepository(AppDatabase db) : super(db: db);
+
+  @override
+  Future<Map<String, List<EpgProgram>>> getSportsEpgWindowMap(
+    DateTime fromUtc,
+    DateTime toUtc,
+  ) {
+    requestedWindowSpans.add(toUtc.difference(fromUtc));
+    return super.getSportsEpgWindowMap(fromUtc, toUtc);
+  }
+
+  @override
+  Future<List<Channel>> getChannelsForGroup(
+    String groupKey, {
+    int? playlistId,
+  }) {
+    getChannelsForGroupCalls++;
+    return super.getChannelsForGroup(groupKey, playlistId: playlistId);
+  }
+
+  @override
+  Future<List<Channel>> getChannelsMatchingEpgKeys({
+    required Set<String> exactTvgIds,
+    required Set<String> normalizedKeys,
+    int? playlistId,
+  }) {
+    getChannelsMatchingEpgKeysCalls++;
+    return super.getChannelsMatchingEpgKeys(
+      exactTvgIds: exactTvgIds,
+      normalizedKeys: normalizedKeys,
+      playlistId: playlistId,
+    );
   }
 }
 
@@ -1883,6 +1977,183 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump();
         expect(seriesNode.hasPrimaryFocus, isTrue);
+      },
+    );
+
+    test(
+      'SportsScheduleNotifier carga horizonte corto (1 día) en Inicio y amplía a 7 días al abrir Deportes sin recargar groupAll',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Lista Deportes',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/sports.m3u',
+          ),
+        );
+        await db.replacePlaylistChannels(plId, [
+          Channel(
+            playlistId: plId,
+            channelNumber: 1,
+            name: 'DAZN LaLiga FHD',
+            normalizedName: ChannelNameNormalizer.normalize('DAZN LaLiga FHD'),
+            streamUrl: 'https://iptv.example.com/live/dazn.ts',
+            groupName: 'Deportes',
+            tvgId: 'daznlaliga.es',
+          ),
+          Channel(
+            playlistId: plId,
+            channelNumber: 2,
+            name: 'Canal Cocina HD',
+            normalizedName: ChannelNameNormalizer.normalize('Canal Cocina HD'),
+            streamUrl: 'https://iptv.example.com/live/cocina.ts',
+            groupName: 'Lifestyle',
+            tvgId: 'cocina.es',
+          ),
+        ]);
+
+        final nowUtc = DateTime.now().toUtc();
+        final todayKickoff = nowUtc.add(const Duration(hours: 2));
+        final day4Kickoff = nowUtc.add(const Duration(days: 4));
+
+        await db.replaceEpgData(
+          [
+            EpgProgram(
+              epgChannelId: 'daznlaliga.es',
+              normalizedChannelKey: 'daznlaliga',
+              title: 'DIRECTO: Real Madrid vs Sevilla',
+              category: 'Fútbol',
+              startUtcMs: todayKickoff.millisecondsSinceEpoch,
+              endUtcMs: todayKickoff
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'daznlaliga.es',
+              normalizedChannelKey: 'daznlaliga',
+              title: 'DIRECTO: Barcelona vs Valencia',
+              category: 'Fútbol',
+              startUtcMs: day4Kickoff.millisecondsSinceEpoch,
+              endUtcMs: day4Kickoff
+                  .add(const Duration(hours: 2))
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+          const {'daznlaliga': 'daznlaliga.es'},
+        );
+
+        var apiHttpCalls = 0;
+        final mockHttp = MockClient((req) async {
+          apiHttpCalls++;
+          if (req.url.path.contains('soccer/esp.1/scoreboard')) {
+            return http.Response(
+              jsonEncode({
+                'events': [
+                  {
+                    'id': 'ev-today',
+                    'date': todayKickoff.toIso8601String(),
+                    'name': 'Real Madrid vs Sevilla',
+                    'competitions': [
+                      {
+                        'status': {
+                          'type': {'state': 'pre', 'shortDetail': 'Hoy'},
+                        },
+                        'competitors': [
+                          {
+                            'homeAway': 'home',
+                            'team': {'displayName': 'Real Madrid'},
+                          },
+                          {
+                            'homeAway': 'away',
+                            'team': {'displayName': 'Sevilla'},
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                  {
+                    'id': 'ev-day4',
+                    'date': day4Kickoff.toIso8601String(),
+                    'name': 'Barcelona vs Valencia',
+                    'competitions': [
+                      {
+                        'status': {
+                          'type': {'state': 'pre', 'shortDetail': 'Día 4'},
+                        },
+                        'competitors': [
+                          {
+                            'homeAway': 'home',
+                            'team': {'displayName': 'Barcelona'},
+                          },
+                          {
+                            'homeAway': 'away',
+                            'team': {'displayName': 'Valencia'},
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('{"events":[]}', 200);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          enableDiskCache: false,
+          enableDynamicLogoLookup: false,
+        );
+        final repo = _RecordingSportsRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            sportsEventsServiceProvider.overrideWithValue(service),
+            kromaControllerProvider.overrideWith(
+              () => _SportsStaticController(plId),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final notifier = container.read(sportsScheduleProvider.notifier);
+
+        // 1. Home loads short 1-day EPG horizon (-2h .. +26h = 28h span).
+        await notifier.ensureLoaded(fullWeek: false);
+        expect(repo.requestedWindowSpans, hasLength(1));
+        expect(repo.requestedWindowSpans.first.inHours, 28);
+        expect(repo.getChannelsForGroupCalls, 0);
+        expect(repo.getChannelsMatchingEpgKeysCalls, 1);
+
+        final afterHome = container.read(sportsScheduleProvider).events;
+        final todayEvHome =
+            afterHome.firstWhere((e) => e.id.contains('ev-today'));
+        final day4EvHome =
+            afterHome.firstWhere((e) => e.id.contains('ev-day4'));
+        expect(todayEvHome.hasChannels, isTrue);
+        expect(day4EvHome.hasChannels, isFalse);
+
+        // Calling ensureLoaded(fullWeek: false) again within 3m is a no-op.
+        await notifier.ensureLoaded(fullWeek: false);
+        expect(repo.requestedWindowSpans, hasLength(1));
+
+        // 2. Opening Sports tab requests fullWeek: true -> upgrades EPG window
+        // to 7 days (-2h .. +7d = 170h span) reusing the fresh API cache.
+        final httpCallsBeforeUpgrade = apiHttpCalls;
+        await notifier.ensureLoaded(fullWeek: true);
+        expect(repo.requestedWindowSpans, hasLength(2));
+        expect(repo.requestedWindowSpans.last.inHours, 170);
+        expect(repo.getChannelsForGroupCalls, 0);
+        expect(apiHttpCalls, httpCallsBeforeUpgrade);
+
+        final afterSportsTab = container.read(sportsScheduleProvider).events;
+        final day4EvFull =
+            afterSportsTab.firstWhere((e) => e.id.contains('ev-day4'));
+        expect(day4EvFull.hasChannels, isTrue);
       },
     );
   });

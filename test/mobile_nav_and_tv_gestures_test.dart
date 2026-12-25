@@ -117,6 +117,7 @@ class _TestKromaController extends KromaController {
     bool forceRefresh = false,
     bool includeExplorerList = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {}
 
   @override
@@ -124,6 +125,7 @@ class _TestKromaController extends KromaController {
     bool forceRefresh = false,
     bool includeExplorerList = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {}
 }
 
@@ -132,7 +134,7 @@ class _NoopSportsNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => SportsScheduleState();
 
   @override
-  Future<void> ensureLoaded() async {}
+  Future<void> ensureLoaded({bool fullWeek = true}) async {}
 }
 
 const _samplePlaylist = PlaylistSource(

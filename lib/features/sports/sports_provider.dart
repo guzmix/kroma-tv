@@ -2,11 +2,13 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../core/constants/app_constants.dart';
+import '../../core/utils/app_log.dart';
+import '../../core/utils/platform_capabilities.dart';
+import '../../data/db/app_database.dart';
+import '../../data/models/channel.dart';
 import '../../data/models/sport_event.dart';
 import '../../data/services/sports_events_service.dart';
 import '../../player/iptv_player_controller.dart';
-import '../../core/utils/app_log.dart';
 
 final sportsEventsServiceProvider = Provider<SportsEventsService>((ref) {
   return SportsEventsService();
@@ -197,6 +199,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
   int _loadToken = 0;
   int? _loadedPlaylistId;
   bool _hasLoadedOnce = false;
+  bool _loadedFullWeek = false;
 
   @override
   SportsScheduleState build() {
@@ -204,7 +207,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
       kromaControllerProvider.select((s) => s.activePlaylistId),
       (prev, next) {
         if (_hasLoadedOnce && prev != next) {
-          unawaited(refresh(forceApi: false));
+          unawaited(refresh(forceApi: false, fullWeek: _loadedFullWeek));
         }
       },
     );
@@ -232,20 +235,21 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         : state.copyWith(selectedDay: normalized);
   }
 
-  Future<void> ensureLoaded() async {
+  Future<void> ensureLoaded({bool fullWeek = true}) async {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
     if (_hasLoadedOnce &&
         _loadedPlaylistId == activePlId &&
+        (!fullWeek || _loadedFullWeek) &&
         !state.isLoading &&
         state.lastUpdatedUtc != null &&
         DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
             const Duration(minutes: 3)) {
       return;
     }
-    await refresh(forceApi: false);
+    await refresh(forceApi: false, fullWeek: fullWeek);
   }
 
-  Future<void> refresh({bool forceApi = true}) async {
+  Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {
     final token = ++_loadToken;
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
     final repo = ref.read(iptvRepositoryProvider);
@@ -258,13 +262,26 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
 
     try {
       final nowUtc = DateTime.now().toUtc();
-      final (channels, sportsEpgMap) = await (
-        repo.getChannelsForGroup(AppConstants.groupAll, playlistId: activePlId),
-        repo.getSportsEpgWindowMap(
-          nowUtc.subtract(const Duration(hours: 2)),
-          nowUtc.add(const Duration(days: 7)),
-        ),
-      ).wait;
+      final epgToUtc = fullWeek
+          ? nowUtc.add(const Duration(days: 7))
+          : nowUtc.add(const Duration(hours: 26));
+      final sportsEpgMap = await repo.getSportsEpgWindowMap(
+        nowUtc.subtract(const Duration(hours: 2)),
+        epgToUtc,
+      );
+      if (token != _loadToken) return;
+
+      final List<Channel> channels;
+      if (sportsEpgMap.isEmpty) {
+        channels = const <Channel>[];
+      } else {
+        final lookupKeys = AppDatabase.extractEpgLookupKeys(sportsEpgMap.keys);
+        channels = await repo.getChannelsMatchingEpgKeys(
+          exactTvgIds: lookupKeys.exactTvgIds,
+          normalizedKeys: lookupKeys.normalizedKeys,
+          playlistId: activePlId,
+        );
+      }
       if (token != _loadToken) return;
 
       // Stale-while-revalidate: emit persisted snapshot merged with local EPG
@@ -280,6 +297,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
           emittedCached = true;
           _hasLoadedOnce = true;
           _loadedPlaylistId = activePlId;
+          _loadedFullWeek = fullWeek;
           state = state.copyWith(
             isLoading: false,
             events: cachedSnap.events,
@@ -305,6 +323,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
 
           _hasLoadedOnce = true;
           _loadedPlaylistId = activePlId;
+          _loadedFullWeek = fullWeek;
           final keepCachedOnOffline =
               !snap.apiAvailable && emittedCached && state.events.isNotEmpty;
           state = state.copyWith(
@@ -321,6 +340,10 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
           if (service.dynamicLogoLookupEnabled && eventsForLogos.isNotEmpty) {
             unawaited(() async {
               try {
+                if (PlatformCapabilities.isAndroidTv) {
+                  await Future<void>.delayed(const Duration(milliseconds: 2500));
+                  if (token != _loadToken) return;
+                }
                 final enriched = await service.enrichMissingLogosDynamically(
                   eventsForLogos,
                 );

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:http/http.dart' as http;
@@ -96,6 +97,40 @@ class _PreparedTeamMatcher {
 class SportsEventsService {
   static final http.Client _sharedClient = http.Client();
   static const int _maxDynamicLogoCacheEntries = 300;
+  static const int _isolateJsonThresholdBytes = 16 * 1024;
+
+  static Future<dynamic> _decodeJsonOffMainThread(String raw) {
+    if (raw.length <= _isolateJsonThresholdBytes) {
+      return Future.value(jsonDecode(raw));
+    }
+    return Isolate.run(() => jsonDecode(raw));
+  }
+
+  static Future<List<SportEvent>> _mergeApiAndEpgEventsOffMainThread({
+    required List<SportEvent> apiEvents,
+    required List<Channel> channels,
+    required Map<String, List<EpgProgram>> sportsEpgWindowMap,
+    required DateTime nowUtc,
+  }) {
+    if (apiEvents.isEmpty || (channels.isEmpty && sportsEpgWindowMap.isEmpty)) {
+      return Future.value(
+        mergeApiAndEpgEvents(
+          apiEvents: apiEvents,
+          channels: channels,
+          sportsEpgWindowMap: sportsEpgWindowMap,
+          nowUtc: nowUtc,
+        ),
+      );
+    }
+    return Isolate.run(
+      () => mergeApiAndEpgEvents(
+        apiEvents: apiEvents,
+        channels: channels,
+        sportsEpgWindowMap: sportsEpgWindowMap,
+        nowUtc: nowUtc,
+      ),
+    );
+  }
   static final RegExp _acbTeamRefRegex = RegExp(r':teams:(\d+)$');
   static final RegExp _whitespaceRegex = RegExp(r'\s+');
   static final RegExp _hex6Regex = RegExp(r'^[0-9A-F]{6}$');
@@ -259,7 +294,7 @@ class SportsEventsService {
     );
     if (refreshedStatusEvents.isEmpty) return null;
 
-    var events = mergeApiAndEpgEvents(
+    var events = await _mergeApiAndEpgEventsOffMainThread(
       apiEvents: refreshedStatusEvents,
       channels: channels,
       sportsEpgWindowMap: sportsEpgWindowMap,
@@ -320,7 +355,7 @@ class SportsEventsService {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(diskCacheKey);
       if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
+      final decoded = await _decodeJsonOffMainThread(raw);
       if (decoded is! Map<String, dynamic>) return null;
       final fetchedMs = decoded['fetchedAtUtcMs'] as int?;
       final rawEvents = decoded['events'];
@@ -406,7 +441,7 @@ class SportsEventsService {
       forceRefresh: forceRefreshApi,
     );
 
-    var events = mergeApiAndEpgEvents(
+    var events = await _mergeApiAndEpgEventsOffMainThread(
       apiEvents: apiBatch.events,
       channels: channels,
       sportsEpgWindowMap: sportsEpgWindowMap,
@@ -527,7 +562,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -692,8 +727,11 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final parsed = parseAcbCalendarRsc(resp.body, nowUtc: nowUtc);
-      return (events: parsed, ok: parsed.isNotEmpty || resp.body.contains('"rounds":['));
+      final body = resp.body;
+      final parsed = body.length > _isolateJsonThresholdBytes
+          ? await Isolate.run(() => parseAcbCalendarRsc(body, nowUtc: nowUtc))
+          : parseAcbCalendarRsc(body, nowUtc: nowUtc);
+      return (events: parsed, ok: parsed.isNotEmpty || body.contains('"rounds":['));
     } catch (e, st) {
       AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
@@ -927,7 +965,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! List) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -1101,7 +1139,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (branding: null, cacheable: false);
       }
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! Map<String, dynamic>) {
         return (branding: null, cacheable: false);
       }
@@ -1168,7 +1206,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! Map<String, dynamic>) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -1248,7 +1286,7 @@ class SportsEventsService {
     try {
       final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! Map<String, dynamic>) return const [];
       return parseEspnScoreboardJson(
         decoded,
@@ -1327,7 +1365,7 @@ class SportsEventsService {
     try {
       final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
-      final decoded = jsonDecode(resp.body);
+      final decoded = await _decodeJsonOffMainThread(resp.body);
       if (decoded is! Map<String, dynamic>) return const [];
       return parseEspnScoreboardJson(
         decoded,

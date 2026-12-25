@@ -657,6 +657,9 @@ class LiveMoviesEpgService {
 
   /// Determines whether an EPG entry is likely a feature movie (filtering out
   /// series episodes like `T1 E3`, magazines, news, sports, and short promos).
+  static bool isCandidateMovieProgram(EpgProgram program) =>
+      isLikelyMovieProgram(program);
+
   static bool isLikelyMovieProgram(EpgProgram program) {
     final rawTitle = program.title.trim();
     if (rawTitle.length < 2) return false;
@@ -766,7 +769,7 @@ class LiveMoviesEpgService {
       final movieKey = ChannelNameNormalizer.normalize(parsed.cleanTitle);
       if (movieKey.length < 2) return;
 
-      final matchedVod = _pickBestVodMatch(vodIndex[movieKey], parsed.year);
+      final matchedVod = pickBestVodMatch(vodIndex[movieKey], parsed.year);
       final candidate = LiveMovieOnTv(
         channel: ch,
         program: prog,
@@ -855,7 +858,7 @@ class LiveMoviesEpgService {
     return const [];
   }
 
-  static VodItem? _pickBestVodMatch(List<VodItem>? candidates, int? year) {
+  static VodItem? pickBestVodMatch(List<VodItem>? candidates, int? year) {
     if (candidates == null || candidates.isEmpty) return null;
     VodItem? best;
     var bestScore = -1;
@@ -913,6 +916,7 @@ class LiveMoviesEpgService {
   Future<List<LiveMovieOnTv>> enrichMissingArtwork(
     List<LiveMovieOnTv> items, {
     int maxEnrichCount = 12,
+    Duration delayBetweenLookups = Duration.zero,
   }) async {
     if (items.isEmpty) return items;
     final result = List<LiveMovieOnTv>.of(items);
@@ -937,6 +941,9 @@ class LiveMoviesEpgService {
       }
 
       if (lookups >= maxEnrichCount) continue;
+      if (lookups > 0 && delayBetweenLookups > Duration.zero) {
+        await Future<void>.delayed(delayBetweenLookups);
+      }
       lookups++;
 
       try {
