@@ -80,6 +80,8 @@ class _TrackingRepository extends IptvRepository {
   int getVodGroupSummariesCalls = 0;
   int getVodHomeMoviesCalls = 0;
   int getVodHomeSeriesCalls = 0;
+  int getVodHomeMoviesLiteCalls = 0;
+  int getVodHomeSeriesLiteCalls = 0;
   int queryUnifiedMoviesCalls = 0;
   int queryUnifiedSeriesCalls = 0;
   Future<void> Function(MediaContentType type, int callIndex)? onVodHomeGate;
@@ -131,6 +133,19 @@ class _TrackingRepository extends IptvRepository {
       await gate(type, callIdx);
     }
     return super.getVodHomeData(type, playlistId: playlistId);
+  }
+
+  @override
+  Future<VodHomeData> getVodHomeDataLite(
+    MediaContentType type, {
+    int? playlistId,
+  }) async {
+    if (type == MediaContentType.movie) {
+      getVodHomeMoviesLiteCalls++;
+    } else {
+      getVodHomeSeriesLiteCalls++;
+    }
+    return super.getVodHomeDataLite(type, playlistId: playlistId);
   }
 
   @override
@@ -736,7 +751,8 @@ void main() {
         expect(repo.getVodHomeMoviesCalls, 0);
         expect(repo.getVodHomeSeriesCalls, 0);
 
-        // Background task hydrates Movies & Series home data automatically for MobileHomeTab.
+        // Background task hydrates Movies & Series home data via lightweight
+        // getVodHomeDataLite (0 full home scans, 0 30h EPG window on mobile boot).
         await _waitUntil(() {
           final s = container.read(kromaControllerProvider);
           return s.movieHomeData.topMovies.isNotEmpty &&
@@ -745,17 +761,22 @@ void main() {
               !s.isLoadingSeries;
         });
 
-        expect(repo.getVodHomeMoviesCalls, 1);
-        expect(repo.getVodHomeSeriesCalls, 1);
+        expect(repo.getEpgWindowCalls, 0);
+        expect(repo.getVodHomeMoviesLiteCalls, 1);
+        expect(repo.getVodHomeSeriesLiteCalls, 1);
+        expect(repo.getVodHomeMoviesCalls, 0);
+        expect(repo.getVodHomeSeriesCalls, 0);
         // Explorer lists stay deferred until Movies/Series tabs request them.
         expect(repo.queryUnifiedMoviesCalls, 0);
         expect(repo.queryUnifiedSeriesCalls, 0);
 
+        // Opening Movies tab transparently upgrades from lite -> full + explorer.
         await ctrl.ensureMoviesLoaded(includeExplorerList: true);
         expect(
           container.read(kromaControllerProvider).visibleMovies,
           isNotEmpty,
         );
+        expect(repo.getVodHomeMoviesCalls, 1);
         expect(repo.queryUnifiedMoviesCalls, 1);
       },
     );
@@ -1627,6 +1648,479 @@ void main() {
           ctrlContainer.read(kromaControllerProvider).visibleChannels.single.name,
           'Canal Cine',
         );
+      },
+    );
+  });
+
+  group('Phase 4: Netflix-grade Home/Startup SQL & EPG optimizations', () {
+    test(
+      'AppDatabase.getSportsEpgWindowMap SQL prefilter matches accented and unaccented Fútbol, Fórmula 1, Pádel, Atlético/Atletico and excludes non-sport rows',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final nowUtc = DateTime.now().toUtc();
+        final startMs = nowUtc.millisecondsSinceEpoch;
+        final endMs =
+            nowUtc.add(const Duration(hours: 2)).millisecondsSinceEpoch;
+
+        await db.replaceEpgData(
+          [
+            EpgProgram(
+              epgChannelId: 'ch.futbol.lower',
+              normalizedChannelKey: 'ch1',
+              title: 'Partido de Fútbol sala',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.futbol.upper',
+              normalizedChannelKey: 'ch2',
+              title: 'LIGA FÚTBOL',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.f1',
+              normalizedChannelKey: 'ch3',
+              title: 'Fórmula 1 Clasificación',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.f1.upper',
+              normalizedChannelKey: 'ch4',
+              title: 'FÓRMULA 1 GP Mónaco',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.padel',
+              normalizedChannelKey: 'ch5',
+              title: 'Premier Pádel Final',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.padel.upper',
+              normalizedChannelKey: 'ch6',
+              title: 'TORNEO PÁDEL',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.atletico',
+              normalizedChannelKey: 'ch7',
+              title: 'Atlético - Sevilla',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.atletico.upper',
+              normalizedChannelKey: 'ch7b',
+              title: 'ATLÉTICO - BETIS',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.atletico.ascii',
+              normalizedChannelKey: 'ch7c',
+              title: 'Atletico Madrid - Getafe',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.news',
+              normalizedChannelKey: 'ch8',
+              title: 'Telediario 2',
+              category: 'Informativos',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.cooking',
+              normalizedChannelKey: 'ch9',
+              title: 'Recetas de la abuela',
+              category: 'Cocina',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+          ],
+          const {},
+        );
+
+        final map = await db.getSportsEpgWindowMap(
+          nowUtc.subtract(const Duration(hours: 1)),
+          nowUtc.add(const Duration(hours: 24)),
+        );
+        expect(map.containsKey('ch.futbol.lower'), isTrue);
+        expect(map.containsKey('ch.futbol.upper'), isTrue);
+        expect(map.containsKey('ch.f1'), isTrue);
+        expect(map.containsKey('ch.f1.upper'), isTrue);
+        expect(map.containsKey('ch.padel'), isTrue);
+        expect(map.containsKey('ch.padel.upper'), isTrue);
+        expect(map.containsKey('ch.atletico'), isTrue);
+        expect(map.containsKey('ch.atletico.upper'), isTrue);
+        expect(map.containsKey('ch.atletico.ascii'), isTrue);
+        expect(map.containsKey('ch.news'), isFalse);
+        expect(map.containsKey('ch.cooking'), isFalse);
+      },
+    );
+
+    test(
+      'AppDatabase.getChannelsMatchingEpgKeys filters by tvg_id/normalized_name and respects hidden_groups, is_hidden and playlistId',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+
+        final pl1 = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Lista 1',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/1.m3u',
+          ),
+        );
+        final pl2 = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Lista 2',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/2.m3u',
+          ),
+        );
+
+        await db.replacePlaylistChannels(pl1, [
+          Channel(
+            playlistId: pl1,
+            channelNumber: 1,
+            name: 'DAZN 1 FHD',
+            normalizedName: 'dazn1',
+            streamUrl: 'https://iptv.example.com/1.ts',
+            groupName: 'Deportes',
+            tvgId: 'dazn1.es',
+          ),
+          Channel(
+            playlistId: pl1,
+            channelNumber: 2,
+            name: 'M+ Deportes HD',
+            normalizedName: 'mplusdeportes',
+            streamUrl: 'https://iptv.example.com/2.ts',
+            groupName: 'Deportes',
+          ),
+          Channel(
+            playlistId: pl1,
+            channelNumber: 3,
+            name: 'Canal Oculto Individual',
+            normalizedName: 'dazn1',
+            streamUrl: 'https://iptv.example.com/3.ts',
+            groupName: 'Deportes',
+            tvgId: 'dazn1.es',
+            isHidden: true,
+          ),
+          Channel(
+            playlistId: pl1,
+            channelNumber: 4,
+            name: 'DAZN Grupo Oculto',
+            normalizedName: 'dazn1',
+            streamUrl: 'https://iptv.example.com/4.ts',
+            groupName: 'Ocultos',
+            tvgId: 'dazn1.es',
+          ),
+          Channel(
+            playlistId: pl1,
+            channelNumber: 5,
+            name: 'Canal Cocina',
+            normalizedName: 'canalcocina',
+            streamUrl: 'https://iptv.example.com/5.ts',
+            groupName: 'Cocina',
+            tvgId: 'cocina.es',
+          ),
+        ]);
+        await db.replacePlaylistChannels(pl2, [
+          Channel(
+            playlistId: pl2,
+            channelNumber: 10,
+            name: 'DAZN 1 Lista 2',
+            normalizedName: 'dazn1',
+            streamUrl: 'https://iptv.example.com/10.ts',
+            groupName: 'Deportes',
+            tvgId: 'dazn1.es',
+          ),
+        ]);
+        await db.toggleGroupHidden('Ocultos');
+
+        expect(
+          await db.getChannelsMatchingEpgKeys(
+            exactTvgIds: const {},
+            normalizedKeys: const {},
+            playlistId: pl1,
+          ),
+          isEmpty,
+        );
+
+        final matchedPl1 = await db.getChannelsMatchingEpgKeys(
+          exactTvgIds: const {'dazn1.es'},
+          normalizedKeys: const {'mplusdeportes'},
+          playlistId: pl1,
+        );
+        expect(
+          matchedPl1.map((c) => c.name).toList(),
+          ['DAZN 1 FHD', 'M+ Deportes HD'],
+        );
+
+        final matchedAll = await db.getChannelsMatchingEpgKeys(
+          exactTvgIds: const {'dazn1.es'},
+          normalizedKeys: const {'mplusdeportes'},
+        );
+        expect(
+          matchedAll.map((c) => c.name).toList(),
+          ['DAZN 1 FHD', 'M+ Deportes HD', 'DAZN 1 Lista 2'],
+        );
+      },
+    );
+
+    test(
+      'AppDatabase.getVodHomeDataLite omits heavy shelves and KromaController transparently upgrades lite -> full',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedSampleLibrary(db);
+
+        // Mark Interstellar as in-progress so continueWatching is populated.
+        final movies = await db.queryUnifiedMovies(playlistId: plId);
+        await db.updateVodResume(
+          vodId: movies.single.id!,
+          positionSec: 120,
+          durationSec: 6000,
+          isWatched: false,
+        );
+
+        final liteMovie = await db.getVodHomeDataLite(
+          MediaContentType.movie,
+          playlistId: plId,
+        );
+        expect(liteMovie.topMovies, hasLength(1));
+        expect(liteMovie.heroMovies, hasLength(1));
+        expect(liteMovie.continueWatching, hasLength(1));
+        expect(liteMovie.platformCounts, isEmpty);
+        expect(liteMovie.genreCards, isEmpty);
+        expect(liteMovie.decadeCounts, isEmpty);
+        expect(liteMovie.directorCards, isEmpty);
+        expect(liteMovie.actorCards, isEmpty);
+        expect(liteMovie.movieGenreRows, isEmpty);
+
+        final liteSeries = await db.getVodHomeDataLite(
+          MediaContentType.series,
+          playlistId: plId,
+        );
+        expect(liteSeries.topSeries, hasLength(1));
+        expect(liteSeries.heroSeries, hasLength(1));
+        expect(liteSeries.seriesGenreRows, isEmpty);
+        expect(liteSeries.platformCounts, isEmpty);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(seconds: 10),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+
+        // Entering Home runs only lite queries (0 full VOD home queries).
+        await ctrl.setActiveSection(AppSection.home);
+        await _waitUntil(
+          () =>
+              container
+                  .read(kromaControllerProvider)
+                  .movieHomeData
+                  .topMovies
+                  .isNotEmpty &&
+              container
+                  .read(kromaControllerProvider)
+                  .seriesHomeData
+                  .topSeries
+                  .isNotEmpty,
+        );
+        expect(repo.getVodHomeMoviesLiteCalls, 1);
+        expect(repo.getVodHomeSeriesLiteCalls, 1);
+        expect(repo.getVodHomeMoviesCalls, 0);
+        expect(repo.getVodHomeSeriesCalls, 0);
+        expect(
+          container.read(kromaControllerProvider).movieHomeData.movieGenreRows,
+          isEmpty,
+        );
+
+        // Switching to Movies upgrades transparently to full getVodHomeData.
+        await ctrl.setActiveSection(AppSection.movies);
+        expect(repo.getVodHomeMoviesCalls, 1);
+        expect(
+          container.read(kromaControllerProvider).movieHomeData.movieGenreRows,
+          isNotEmpty,
+        );
+
+        // Returning to Home reuses full data without re-querying lite or full.
+        await ctrl.setActiveSection(AppSection.home);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(repo.getVodHomeMoviesLiteCalls, 1);
+        expect(repo.getVodHomeMoviesCalls, 1);
+      },
+    );
+
+    test(
+      'AppDatabase.findMoviesByNormalizedTitles runs indexed batch lookup filtering by movie type and playlistId',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final pl1 = await _seedSampleLibrary(db);
+        final pl2 = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Lista 2',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/2.m3u',
+          ),
+        );
+        await db.replacePlaylistVodItems(pl2, [
+          VodItem(
+            playlistId: pl2,
+            contentType: MediaContentType.movie,
+            title: 'Dune (2021)',
+            cleanTitle: 'Dune',
+            normalizedTitle: 'dune',
+            groupName: 'Sci-Fi',
+            streamUrl: 'https://iptv.example.com/movie/dune.mp4',
+            year: 2021,
+            rating: 8.2,
+            rankScore: 8.5,
+          ),
+        ]);
+
+        expect(await db.findMoviesByNormalizedTitles(const []), isEmpty);
+
+        // 'breaking bad' is a series, so it MUST NOT be returned.
+        final pl1Hits = await db.findMoviesByNormalizedTitles(
+          const ['interstellar', 'dune', 'breaking bad', 'interstellar'],
+          playlistId: pl1,
+        );
+        expect(pl1Hits.map((v) => v.normalizedTitle).toList(), ['interstellar']);
+
+        final allHits = await db.findMoviesByNormalizedTitles(
+          const ['interstellar', 'dune', 'breaking bad'],
+        );
+        expect(
+          allHits.map((v) => v.normalizedTitle).toSet(),
+          {'interstellar', 'dune'},
+        );
+      },
+    );
+
+    test(
+      '_refreshEpgMapsFromDb skips during video & VOD tabs, refreshes only nowPlaying on Home, and throttles 30h window to 5 minutes on Live TV',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedSampleLibrary(db);
+
+        final repo = _TrackingRepository(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _TestBootController(
+                fakePlayer: Player(platformPlayer: _FakePlatformPlayer()),
+                skipBoot: true,
+                useMobileUi: false,
+                deferredDelay: const Duration(seconds: 10),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+
+        final t0 = DateTime.utc(2026, 12, 25, 22, 0);
+        repo.getNowPlayingCalls = 0;
+        repo.getEpgWindowCalls = 0;
+
+        // 1. Live TV with guide open: first tick loads both nowPlaying & 30h window.
+        await ctrl.refreshEpgMapsFromDbForTesting(nowUtc: t0);
+        expect(repo.getNowPlayingCalls, 1);
+        expect(repo.getEpgWindowCalls, 1);
+
+        // 2. 2 minutes later on Live TV: refreshes ONLY nowPlaying (window throttled < 5m).
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 2)),
+        );
+        expect(repo.getNowPlayingCalls, 2);
+        expect(repo.getEpgWindowCalls, 1);
+
+        // 3. 5 minutes later on Live TV: window refreshes again.
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 5)),
+        );
+        expect(repo.getNowPlayingCalls, 3);
+        expect(repo.getEpgWindowCalls, 2);
+
+        // 4. On Home tab (even after 10 min): refreshes ONLY nowPlaying, never 30h window.
+        await ctrl.setActiveSection(AppSection.home);
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 10)),
+        );
+        expect(repo.getNowPlayingCalls, 4);
+        expect(repo.getEpgWindowCalls, 2);
+
+        // 5. On Movies / Series tabs: completely skipped (0 queries).
+        await ctrl.setActiveSection(AppSection.movies);
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 20)),
+        );
+        await ctrl.setActiveSection(AppSection.series);
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 25)),
+        );
+        expect(repo.getNowPlayingCalls, 4);
+        expect(repo.getEpgWindowCalls, 2);
+
+        // 6. During fullscreen video (isGuideOpen == false): completely skipped (0 queries).
+        await ctrl.setActiveSection(AppSection.live);
+        ctrl.debugPropertySetter = (_, _) {};
+        await ctrl.playChannel(
+          container.read(kromaControllerProvider).visibleChannels.first,
+          keepGuideOpen: false,
+        );
+        expect(container.read(kromaControllerProvider).isGuideOpen, isFalse);
+        await ctrl.refreshEpgMapsFromDbForTesting(
+          nowUtc: t0.add(const Duration(minutes: 30)),
+        );
+        expect(repo.getNowPlayingCalls, 4);
+        expect(repo.getEpgWindowCalls, 2);
       },
     );
   });

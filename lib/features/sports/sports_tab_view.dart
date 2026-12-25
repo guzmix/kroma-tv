@@ -45,7 +45,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     if (widget.autoLoad) {
       Future.microtask(() {
         if (!mounted) return;
-        unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+        unawaited(
+          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: true),
+        );
       });
     }
   }

@@ -125,12 +125,22 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final ctrl = ref.read(kromaControllerProvider.notifier);
-        unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
         unawaited(
-          ctrl.ensureMoviesLoaded(includeExplorerList: false, silent: true),
+          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: false),
         );
         unawaited(
-          ctrl.ensureSeriesLoaded(includeExplorerList: false, silent: true),
+          ctrl.ensureMoviesLoaded(
+            includeExplorerList: false,
+            silent: true,
+            liteOnly: true,
+          ),
+        );
+        unawaited(
+          ctrl.ensureSeriesLoaded(
+            includeExplorerList: false,
+            silent: true,
+            liteOnly: true,
+          ),
         );
         // Stagger live-movies EPG extraction so two full-playlist channel
         // snapshots never coexist in RAM on Android TV.
@@ -191,7 +201,9 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
     }
     if (!mounted) return;
     await Future.wait([
-      ref.read(sportsScheduleProvider.notifier).refresh(forceApi: true),
+      ref
+          .read(sportsScheduleProvider.notifier)
+          .refresh(forceApi: true, fullWeek: false),
       ref.read(homeLiveMoviesProvider.notifier).refresh(),
     ]);
   }

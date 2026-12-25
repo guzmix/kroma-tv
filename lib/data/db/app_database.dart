@@ -11,6 +11,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/utils/epg_channel_matcher.dart';
+import '../../core/utils/platform_capabilities.dart';
 import '../../core/utils/secret_box.dart';
 import '../../core/utils/xtream_credential_codec.dart';
 import '../models/channel.dart';
@@ -1185,6 +1186,106 @@ class AppDatabase {
     return rows.map(Channel.fromMap).toList();
   }
 
+  /// Extracts targeted `tvg_id` and `normalized_name` lookup sets from EPG map
+  /// keys (both exact `epgChannelId` and `norm:...` aliases) so SQLite can load
+  /// only matching channels instead of scanning all 20k+ channels.
+  static ({Set<String> exactTvgIds, Set<String> normalizedKeys})
+      extractEpgLookupKeys(Iterable<String> mapKeys) {
+    final exactTvgIds = <String>{};
+    final normalizedKeys = <String>{};
+    for (final key in mapKeys) {
+      if (key.startsWith('norm:')) {
+        final raw = key.substring(5).trim();
+        if (raw.isEmpty) continue;
+        normalizedKeys.add(raw);
+        final canon = ChannelNameNormalizer.normalize(raw);
+        if (canon.isNotEmpty) normalizedKeys.add(canon);
+      } else {
+        final trimmed = key.trim();
+        if (trimmed.isEmpty) continue;
+        exactTvgIds.add(trimmed);
+        final canon = ChannelNameNormalizer.normalize(trimmed);
+        if (canon.isNotEmpty) normalizedKeys.add(canon);
+      }
+    }
+    return (exactTvgIds: exactTvgIds, normalizedKeys: normalizedKeys);
+  }
+
+  /// Loads only visible, non-hidden-group channels matching [exactTvgIds] or
+  /// [normalizedKeys], chunking `IN (...)` clauses to <= 400 items to stay
+  /// well under SQLite's variable limit and avoid transferring 20k+ rows over JNI.
+  Future<List<Channel>> getChannelsMatchingEpgKeys({
+    required Set<String> exactTvgIds,
+    required Set<String> normalizedKeys,
+    int? playlistId,
+  }) async {
+    final cleanExact = exactTvgIds
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    final cleanNorm = normalizedKeys
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList(growable: false);
+    if (cleanExact.isEmpty && cleanNorm.isEmpty) return const [];
+
+    final db = await database;
+    final plClause = playlistId != null ? ' AND c.playlist_id = ?' : '';
+    const chunkSize = 400;
+    final byId = <int, Channel>{};
+    final extraWithoutId = <Channel>[];
+
+    void addRows(List<Map<String, Object?>> rows) {
+      for (final r in rows) {
+        final ch = Channel.fromMap(r);
+        final id = ch.id;
+        if (id != null) {
+          byId.putIfAbsent(id, () => ch);
+        } else {
+          extraWithoutId.add(ch);
+        }
+      }
+    }
+
+    for (var i = 0; i < cleanExact.length; i += chunkSize) {
+      final slice = cleanExact.sublist(
+        i,
+        (i + chunkSize).clamp(0, cleanExact.length),
+      );
+      final placeholders = List.filled(slice.length, '?').join(',');
+      final rows = await db.rawQuery('''
+        SELECT c.* FROM channels c
+        LEFT JOIN hidden_groups hg ON hg.group_name = c.group_name
+        WHERE c.is_hidden = 0 AND hg.group_name IS NULL$plClause
+          AND c.tvg_id IN ($placeholders)
+        ''', [?playlistId, ...slice]);
+      addRows(rows);
+    }
+
+    for (var i = 0; i < cleanNorm.length; i += chunkSize) {
+      final slice = cleanNorm.sublist(
+        i,
+        (i + chunkSize).clamp(0, cleanNorm.length),
+      );
+      final placeholders = List.filled(slice.length, '?').join(',');
+      final rows = await db.rawQuery('''
+        SELECT c.* FROM channels c
+        LEFT JOIN hidden_groups hg ON hg.group_name = c.group_name
+        WHERE c.is_hidden = 0 AND hg.group_name IS NULL$plClause
+          AND c.normalized_name IN ($placeholders)
+        ''', [?playlistId, ...slice]);
+      addRows(rows);
+    }
+
+    final result = <Channel>[...byId.values, ...extraWithoutId];
+    result.sort((a, b) {
+      final numCmp = a.channelNumber.compareTo(b.channelNumber);
+      if (numCmp != 0) return numCmp;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return result;
+  }
+
   Future<void> setChannelFavorite(int channelId, bool isFavorite) async {
     final db = await database;
     await db.update(
@@ -1502,7 +1603,73 @@ class AppDatabase {
     'wta',
     ' vs ',
     'directo',
+    'padel',
+    'atletico',
   ];
+
+  // SQL LIKE prefilter patterns pushed into SQLite so JNI never marshals
+  // hundreds of thousands of non-sport EPG rows into Dart. Includes both
+  // lowercase and uppercase Spanish accented variants because SQLite LIKE is
+  // ASCII-only case-insensitive.
+  static const List<String> _sportsEpgSqlLikePatterns = [
+    '%fútbol%',
+    '%FÚTBOL%',
+    '%fórmula%',
+    '%FÓRMULA%',
+    '%pádel%',
+    '%PÁDEL%',
+    '%atlético%',
+    '%ATLÉTICO%',
+    '%atletico%',
+    '%baloncesto%',
+    '%deport%',
+    '%sport%',
+    '%futbol%',
+    '%basket%',
+    '%motor%',
+    '%tenis%',
+    '%tennis%',
+    '%mma%',
+    '%lucha%',
+    '%dazn%',
+    '%laliga%',
+    '%la liga%',
+    '%campeones%',
+    '%vamos%',
+    '%eurosport%',
+    '%espn%',
+    '%gol%',
+    '%teledeporte%',
+    '%tdp%',
+    '%f1%',
+    '%motogp%',
+    '%nba%',
+    '%nfl%',
+    '%acb%',
+    '%champions%',
+    '%europa%',
+    '%copa%',
+    '%premier%',
+    '%serie a%',
+    '%bundesliga%',
+    '%euroliga%',
+    '%euroleague%',
+    '%endesa%',
+    '%formula%',
+    '%ufc%',
+    '%atp%',
+    '%wta%',
+    '% vs %',
+    '%directo%',
+    '%padel%',
+  ];
+
+  static final String _sportsEpgSqlFilterClause = _sportsEpgSqlLikePatterns
+      .map(
+        (pattern) =>
+            "(COALESCE(category, '') || ' ' || COALESCE(normalized_channel_key, '') || ' ' || COALESCE(title, '')) LIKE '$pattern'",
+      )
+      .join(' OR ');
 
   static bool _isSportsEpgRow(Map<String, Object?> row) {
     final haystack = ChannelNameNormalizer.foldForSearch(
@@ -1526,7 +1693,7 @@ class AppDatabase {
 
     final windowRows = await db.query(
       'epg_programs',
-      where: 'end_utc_ms > ? AND start_utc_ms < ?',
+      where: 'end_utc_ms > ? AND start_utc_ms < ? AND ($_sportsEpgSqlFilterClause)',
       whereArgs: [fromMs, toMs],
       orderBy: 'start_utc_ms ASC',
     );
@@ -2446,6 +2613,106 @@ class AppDatabase {
         directorCards: people.directors,
         actorCards: people.actors,
         seriesGenreRows: seriesGenreRows,
+      );
+    }
+  }
+
+  /// Lightweight Home-only VOD summary executing only 2 indexed queries
+  /// (`continueWatching` + daily Top pool) without platform/genre/decade
+  /// GROUP BY scans, people shelves, or genre rows.
+  Future<VodHomeData> getVodHomeDataLite(
+    MediaContentType type, {
+    int? playlistId,
+  }) async {
+    final db = await database;
+    final t = type.name;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final plArgs =
+        playlistId != null ? <Object?>[t, playlistId] : <Object?>[t];
+    final isTv = PlatformCapabilities.isAndroidTv;
+
+    final Future<List<VodItem>> continueFuture = type == MediaContentType.series
+        ? _loadSeriesContinueWatching(db, playlistId: playlistId)
+        : db
+              .query(
+                'vod_items',
+                where:
+                    'content_type = ? AND is_watched = 0 AND resume_position_sec >= 10 AND (duration_sec <= 0 OR CAST(resume_position_sec AS REAL) / duration_sec < 0.94)$plClause',
+                whereArgs: plArgs,
+                orderBy: 'last_watched_ms DESC',
+                limit: 12,
+              )
+              .then((rows) => rows.map(VodItem.fromMap).toList());
+
+    final today = DateTime.now();
+
+    if (type == MediaContentType.movie) {
+      final results = await Future.wait<dynamic>([
+        continueFuture,
+        queryUnifiedMovies(
+          playlistId: playlistId,
+          sortMode: VodSortMode.acclaimed,
+          limit: isTv ? 60 : 90,
+        ),
+      ]);
+      final continueWatching = results[0] as List<VodItem>;
+      final acclaimedPool = results[1] as List<VodItem>;
+      final top25 = VodTaxonomy.selectDailyTop<VodItem>(
+        acclaimedPool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: today,
+        salt: 'movies',
+        keyOf: (m) => m.normalizedTitle,
+        scoreOf: (m) => m.rankScore,
+        genreOf: (m) => m.canonicalGenre,
+      );
+      final hero = top25
+          .where(
+            (m) =>
+                (m.backdropUrl != null && m.backdropUrl!.startsWith('http')) ||
+                (m.posterUrl != null && m.posterUrl!.startsWith('http')),
+          )
+          .take(7)
+          .toList();
+      return VodHomeData(
+        heroMovies: hero,
+        continueWatching: continueWatching,
+        topMovies: top25,
+      );
+    } else {
+      final results = await Future.wait<dynamic>([
+        continueFuture,
+        queryUnifiedSeries(
+          playlistId: playlistId,
+          sortMode: VodSortMode.acclaimed,
+          limit: isTv ? 50 : 80,
+        ),
+      ]);
+      final continueWatching = results[0] as List<VodItem>;
+      final acclaimedPool = results[1] as List<SeriesSummary>;
+      final top25 = VodTaxonomy.selectDailyTop<SeriesSummary>(
+        acclaimedPool,
+        count: 25,
+        heroVarietySlots: 7,
+        date: today,
+        salt: 'series',
+        keyOf: (s) => s.normalizedTitle,
+        scoreOf: (s) => s.rankScore,
+        genreOf: (s) => s.canonicalGenre,
+      );
+      final hero = top25
+          .where(
+            (s) =>
+                (s.backdropUrl != null && s.backdropUrl!.startsWith('http')) ||
+                (s.posterUrl != null && s.posterUrl!.startsWith('http')),
+          )
+          .take(7)
+          .toList();
+      return VodHomeData(
+        heroSeries: hero,
+        continueWatching: continueWatching,
+        topSeries: top25,
       );
     }
   }
@@ -3715,6 +3982,49 @@ class AppDatabase {
       limit: 40,
     );
     return rows.map(VodItem.fromMap).toList();
+  }
+
+  /// Indexed batch lookup of movies by exact [normalizedTitles] hitting
+  /// `idx_vod_type_norm` (`content_type, normalized_title`) instead of running
+  /// per-title `LIKE '%...%'` full-table scans.
+  Future<List<VodItem>> findMoviesByNormalizedTitles(
+    List<String> normalizedTitles, {
+    int? playlistId,
+  }) async {
+    final clean = normalizedTitles
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+
+    final db = await database;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    const chunkSize = 400;
+    final byId = <int, VodItem>{};
+    final extraWithoutId = <VodItem>[];
+
+    for (var i = 0; i < clean.length; i += chunkSize) {
+      final slice = clean.sublist(i, (i + chunkSize).clamp(0, clean.length));
+      final placeholders = List.filled(slice.length, '?').join(',');
+      final rows = await db.rawQuery('''
+        SELECT * FROM vod_items
+        WHERE content_type = 'movie'
+          AND normalized_title IN ($placeholders)$plClause
+        ORDER BY rank_score DESC, rating DESC, year DESC
+        ''', [...slice, ?playlistId]);
+      for (final r in rows) {
+        final item = VodItem.fromMap(r);
+        final id = item.id;
+        if (id != null) {
+          byId.putIfAbsent(id, () => item);
+        } else {
+          extraWithoutId.add(item);
+        }
+      }
+    }
+
+    return <VodItem>[...byId.values, ...extraWithoutId];
   }
 
   /// Relevance score for search ranking: exact title > prefix > contains > cast/director > genre/group.

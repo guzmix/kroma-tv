@@ -6,12 +6,13 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/config/supabase_config.dart';
+import '../../core/utils/app_log.dart';
+import '../../core/utils/platform_capabilities.dart';
 import '../../player/iptv_player_controller.dart';
 import '../db/app_database.dart';
 import '../models/cloud_sync_payload.dart';
 import '../models/playlist_source.dart';
 import '../repositories/iptv_repository.dart';
-import '../../core/utils/app_log.dart';
 
 class AccountSession {
   final String userId;
@@ -557,11 +558,11 @@ class AccountSyncNotifier extends Notifier<AccountSyncSnapshot> {
       // In real app startup, yield briefly so local DB boot & immediate IPTV
       // category browsing get uncontested SQLite access before cloud sync runs.
       if (reloadLibraryWithOptions == null && reloadLibrary == null) {
+        final startupDelay = PlatformCapabilities.isAndroid
+            ? const Duration(milliseconds: 3500)
+            : const Duration(milliseconds: 900);
         unawaited(
-          Future<void>.delayed(
-            const Duration(milliseconds: 900),
-            _silentStartupSync,
-          ),
+          Future<void>.delayed(startupDelay, _silentStartupSync),
         );
       } else {
         unawaited(_silentStartupSync());

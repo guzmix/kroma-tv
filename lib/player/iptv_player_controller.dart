@@ -516,10 +516,20 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> Function()? debugWaitVideoPlatformOverride;
   @visibleForTesting
   Future<void> Function(Player player)? debugConfigureBaselineOverride;
+  static const Duration _defaultDeferredLoadDelay = Duration(milliseconds: 16);
+
   @visibleForTesting
   bool? debugUseMobileUiOverride;
   @visibleForTesting
-  Duration debugDeferredLoadDelay = const Duration(milliseconds: 16);
+  Duration debugDeferredLoadDelay = _defaultDeferredLoadDelay;
+
+  Duration get _effectiveDeferredLoadDelay {
+    if (PlatformCapabilities.isAndroidTv &&
+        debugDeferredLoadDelay == _defaultDeferredLoadDelay) {
+      return const Duration(milliseconds: 250);
+    }
+    return debugDeferredLoadDelay;
+  }
 
   late final Player player;
   late final VideoController videoController;
@@ -552,9 +562,12 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void>? _playerBaselineFuture;
   int _reloadToken = 0;
   bool _epgWindowLoaded = false;
+  DateTime? _lastEpgWindowLoadedAtUtc;
   bool _vodCountsLoaded = false;
+  bool _moviesHomeLiteLoaded = false;
   bool _moviesHomeLoaded = false;
   bool _moviesExplorerLoaded = false;
+  bool _seriesHomeLiteLoaded = false;
   bool _seriesHomeLoaded = false;
   bool _seriesExplorerLoaded = false;
   bool _mobileMoviesTabActive = false;
@@ -850,10 +863,18 @@ class KromaController extends Notifier<KromaAppState> {
     _homePrewarmTimer = Timer(const Duration(milliseconds: 1600), () {
       if (_isDisposed || !state.hasPlaylists) return;
       unawaited(
-        ensureMoviesLoaded(includeExplorerList: false, silent: true),
+        ensureMoviesLoaded(
+          includeExplorerList: false,
+          silent: true,
+          liteOnly: true,
+        ),
       );
       unawaited(
-        ensureSeriesLoaded(includeExplorerList: false, silent: true),
+        ensureSeriesLoaded(
+          includeExplorerList: false,
+          silent: true,
+          liteOnly: true,
+        ),
       );
       try {
         unawaited(ref.read(homeLiveMoviesProvider.notifier).ensureLoaded());
@@ -865,7 +886,9 @@ class KromaController extends Notifier<KromaAppState> {
         );
       }
       try {
-        unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+        unawaited(
+          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: false),
+        );
       } catch (e, st) {
         AppLog.swallowed(
           'lib/player/iptv_player_controller.dart: sports prewarm skipped',
@@ -1109,24 +1132,64 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
-  Future<void> _refreshEpgMapsFromDb() async {
+  Future<void> _refreshEpgMapsFromDb({
+    DateTime? nowUtc,
+    bool forceRefresh = false,
+  }) async {
     if (_isDisposed) return;
-    final nowUtc = DateTime.now().toUtc();
-    final fromUtc = nowUtc.subtract(const Duration(hours: 2));
-    final toUtc = nowUtc.add(const Duration(hours: 28));
-    final results = await Future.wait([
-      _repo.getNowPlayingMap(),
-      _repo.getEpgWindowMap(fromUtc, toUtc),
-    ]);
+    if (!forceRefresh &&
+        (!state.isGuideOpen ||
+            state.activeSection == AppSection.movies ||
+            state.activeSection == AppSection.series)) {
+      return;
+    }
+
+    final now = (nowUtc ?? DateTime.now()).toUtc();
+    final shouldRefreshWindow = !_isMobileUi &&
+        state.activeSection == AppSection.live &&
+        state.isGuideOpen &&
+        (forceRefresh ||
+            _lastEpgWindowLoadedAtUtc == null ||
+            now.difference(_lastEpgWindowLoadedAtUtc!) >=
+                const Duration(minutes: 5));
+
+    if (shouldRefreshWindow) {
+      final fromUtc = now.subtract(const Duration(hours: 2));
+      final toUtc = now.add(const Duration(hours: 28));
+      final results = await Future.wait([
+        _repo.getNowPlayingMap(),
+        _repo.getEpgWindowMap(fromUtc, toUtc),
+      ]);
+      if (_isDisposed) return;
+      _epgWindowLoaded = true;
+      _lastEpgWindowLoadedAtUtc = now;
+      state = state.copyWith(
+        nowPlayingEpg: results[0] as Map<String, EpgProgram>,
+        epgWindowMap: results[1] as Map<String, List<EpgProgram>>,
+      );
+      return;
+    }
+
+    final nowMap = await _repo.getNowPlayingMap();
     if (_isDisposed) return;
-    _epgWindowLoaded = true;
-    state = state.copyWith(
-      nowPlayingEpg: results[0] as Map<String, EpgProgram>,
-      epgWindowMap: results[1] as Map<String, List<EpgProgram>>,
-    );
+    state = state.copyWith(nowPlayingEpg: nowMap);
   }
 
+  @visibleForTesting
+  Future<void> refreshEpgMapsFromDbForTesting({DateTime? nowUtc}) =>
+      _refreshEpgMapsFromDb(nowUtc: nowUtc);
+
   List<Channel> _applySort(List<Channel> list, ChannelSortMode mode) {
+    if (mode == ChannelSortMode.number) {
+      var alreadySorted = true;
+      for (var i = 1; i < list.length; i++) {
+        if (list[i - 1].channelNumber > list[i].channelNumber) {
+          alreadySorted = false;
+          break;
+        }
+      }
+      if (alreadySorted) return list;
+    }
     final copy = [...list];
     switch (mode) {
       case ChannelSortMode.number:
@@ -1305,10 +1368,13 @@ class KromaController extends Notifier<KromaAppState> {
         silent && !playlistChanged && playlists.isNotEmpty && _epgWindowLoaded;
     if (!preserveEpgWindow) {
       _epgWindowLoaded = false;
+      _lastEpgWindowLoadedAtUtc = null;
     }
     _vodCountsLoaded = false;
+    _moviesHomeLiteLoaded = false;
     _moviesHomeLoaded = false;
     _moviesExplorerLoaded = false;
+    _seriesHomeLiteLoaded = false;
     _seriesHomeLoaded = false;
     _seriesExplorerLoaded = false;
     if (playlists.isEmpty) {
@@ -1366,16 +1432,19 @@ class KromaController extends Notifier<KromaAppState> {
 
     if (playlists.isEmpty) return;
 
-    // Defer the heavy 30h EPG window and VOD catalog queries until after the
-    // first interactive frame renders. Skip redundant EPG window reloads on
-    // silent sync refreshes when the playlist hasn't changed.
-    if (!preserveEpgWindow) {
-      _deferredEpgTimer = Timer(debugDeferredLoadDelay, () {
+    // Defer the heavy 30h EPG window strictly on demand for Live TV with the
+    // guide open, so Mobile Home and other tabs never marshal 30h of EPG at boot.
+    final deferredDelay = _effectiveDeferredLoadDelay;
+    if (!preserveEpgWindow &&
+        !_isMobileUi &&
+        state.activeSection == AppSection.live &&
+        state.isGuideOpen) {
+      _deferredEpgTimer = Timer(deferredDelay, () {
         unawaited(_loadEpgWindowDeferred(reloadToken));
       });
     }
 
-    _deferredVodTimer = Timer(debugDeferredLoadDelay, () {
+    _deferredVodTimer = Timer(deferredDelay, () {
       unawaited(
         _runPostReloadVodTasks(
           reloadToken,
@@ -1397,6 +1466,7 @@ class KromaController extends Notifier<KromaAppState> {
     );
     if (_isDisposed || expectedToken != _reloadToken) return;
     _epgWindowLoaded = true;
+    _lastEpgWindowLoadedAtUtc = nowUtc;
 
     EpgProgram? updatedProgram;
     if (state.selectedProgram == null && state.highlightedChannel != null) {
@@ -1435,18 +1505,22 @@ class KromaController extends Notifier<KromaAppState> {
     // also reload the unified explorer list so visibleMovies/visibleSeries
     // never stay stuck empty after a sync or playlist switch.
     if (_isMobileUi) {
+      final moviesFull = includeMoviesExplorer ||
+          _mobileMoviesTabActive ||
+          _moviesExplorerRequested;
+      final seriesFull = includeSeriesExplorer ||
+          _mobileSeriesTabActive ||
+          _seriesExplorerRequested;
       await Future.wait([
         ensureMoviesLoaded(
-          includeExplorerList: includeMoviesExplorer ||
-              _mobileMoviesTabActive ||
-              _moviesExplorerRequested,
+          includeExplorerList: moviesFull,
           silent: silent,
+          liteOnly: !moviesFull,
         ),
         ensureSeriesLoaded(
-          includeExplorerList: includeSeriesExplorer ||
-              _mobileSeriesTabActive ||
-              _seriesExplorerRequested,
+          includeExplorerList: seriesFull,
           silent: silent,
+          liteOnly: !seriesFull,
         ),
       ]);
       return;
@@ -1489,20 +1563,25 @@ class KromaController extends Notifier<KromaAppState> {
 
   /// Lazily loads Movies home data (and optionally unified explorer items) on
   /// demand, deduplicating concurrent requests and guarding against stale
-  /// playlist/reload switches.
+  /// playlist/reload switches. When [liteOnly] is true, runs the lightweight
+  /// 2-query Home summary and transparently upgrades to full when Movies opens.
   Future<void> ensureMoviesLoaded({
     bool includeExplorerList = false,
     bool forceRefresh = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {
     if (_isDisposed) return;
     if (includeExplorerList) {
       _moviesExplorerRequested = true;
     }
+    bool hasHomeForMode() =>
+        liteOnly ? (_moviesHomeLoaded || _moviesHomeLiteLoaded) : _moviesHomeLoaded;
+
     var plId = state.activePlaylistId;
     final todayKey = VodTaxonomy.dailyDateKey(DateTime.now());
     var needsHome = forceRefresh ||
-        !_moviesHomeLoaded ||
+        !hasHomeForMode() ||
         _vodDataPlaylistId != plId ||
         _moviesHomeDayKey != todayKey;
     var needsExplorer = includeExplorerList &&
@@ -1516,7 +1595,7 @@ class KromaController extends Notifier<KromaAppState> {
       await existing;
       if (_isDisposed) return;
       plId = state.activePlaylistId;
-      needsHome = !_moviesHomeLoaded ||
+      needsHome = !hasHomeForMode() ||
           _vodDataPlaylistId != plId ||
           _moviesHomeDayKey != todayKey;
       needsExplorer = includeExplorerList &&
@@ -1540,7 +1619,15 @@ class KromaController extends Notifier<KromaAppState> {
         final futures = <Future<dynamic>>[
           if (fetchCounts) _repo.getVodCounts(playlistId: plId),
           if (needsHome)
-            _repo.getVodHomeData(MediaContentType.movie, playlistId: plId),
+            liteOnly
+                ? _repo.getVodHomeDataLite(
+                    MediaContentType.movie,
+                    playlistId: plId,
+                  )
+                : _repo.getVodHomeData(
+                    MediaContentType.movie,
+                    playlistId: plId,
+                  ),
           if (needsExplorer)
             _repo.queryUnifiedMovies(
               playlistId: plId,
@@ -1572,7 +1659,12 @@ class KromaController extends Notifier<KromaAppState> {
         VodHomeData? home;
         if (needsHome) {
           home = results[i++] as VodHomeData;
-          _moviesHomeLoaded = true;
+          _moviesHomeLiteLoaded = true;
+          if (!liteOnly) {
+            _moviesHomeLoaded = true;
+          } else if (forceRefresh) {
+            _moviesHomeLoaded = false;
+          }
           _moviesHomeDayKey = todayKey;
         }
         List<VodItem>? movies;
@@ -1617,20 +1709,25 @@ class KromaController extends Notifier<KromaAppState> {
 
   /// Lazily loads Series home data (and optionally unified explorer items) on
   /// demand, deduplicating concurrent requests and guarding against stale
-  /// playlist/reload switches.
+  /// playlist/reload switches. When [liteOnly] is true, runs the lightweight
+  /// 2-query Home summary and transparently upgrades to full when Series opens.
   Future<void> ensureSeriesLoaded({
     bool includeExplorerList = false,
     bool forceRefresh = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {
     if (_isDisposed) return;
     if (includeExplorerList) {
       _seriesExplorerRequested = true;
     }
+    bool hasHomeForMode() =>
+        liteOnly ? (_seriesHomeLoaded || _seriesHomeLiteLoaded) : _seriesHomeLoaded;
+
     var plId = state.activePlaylistId;
     final todayKey = VodTaxonomy.dailyDateKey(DateTime.now());
     var needsHome = forceRefresh ||
-        !_seriesHomeLoaded ||
+        !hasHomeForMode() ||
         _vodDataPlaylistId != plId ||
         _seriesHomeDayKey != todayKey;
     var needsExplorer = includeExplorerList &&
@@ -1644,7 +1741,7 @@ class KromaController extends Notifier<KromaAppState> {
       await existing;
       if (_isDisposed) return;
       plId = state.activePlaylistId;
-      needsHome = !_seriesHomeLoaded ||
+      needsHome = !hasHomeForMode() ||
           _vodDataPlaylistId != plId ||
           _seriesHomeDayKey != todayKey;
       needsExplorer = includeExplorerList &&
@@ -1668,7 +1765,15 @@ class KromaController extends Notifier<KromaAppState> {
         final futures = <Future<dynamic>>[
           if (fetchCounts) _repo.getVodCounts(playlistId: plId),
           if (needsHome)
-            _repo.getVodHomeData(MediaContentType.series, playlistId: plId),
+            liteOnly
+                ? _repo.getVodHomeDataLite(
+                    MediaContentType.series,
+                    playlistId: plId,
+                  )
+                : _repo.getVodHomeData(
+                    MediaContentType.series,
+                    playlistId: plId,
+                  ),
           if (needsExplorer)
             _repo.queryUnifiedSeries(
               playlistId: plId,
@@ -1700,7 +1805,12 @@ class KromaController extends Notifier<KromaAppState> {
         VodHomeData? home;
         if (needsHome) {
           home = results[i++] as VodHomeData;
-          _seriesHomeLoaded = true;
+          _seriesHomeLiteLoaded = true;
+          if (!liteOnly) {
+            _seriesHomeLoaded = true;
+          } else if (forceRefresh) {
+            _seriesHomeLoaded = false;
+          }
           _seriesHomeDayKey = todayKey;
         }
         List<SeriesSummary>? series;
@@ -1758,8 +1868,10 @@ class KromaController extends Notifier<KromaAppState> {
         final (mCnt, sCnt) = await _repo.getVodCounts(playlistId: plId);
         if (_isDisposed) return;
         _vodCountsLoaded = true;
+        _moviesHomeLiteLoaded = false;
         _moviesHomeLoaded = false;
         _moviesExplorerLoaded = false;
+        _seriesHomeLiteLoaded = false;
         _seriesHomeLoaded = false;
         _seriesExplorerLoaded = false;
         state = state.copyWith(
@@ -1767,16 +1879,18 @@ class KromaController extends Notifier<KromaAppState> {
           seriesTotalCount: sCnt,
         );
         if (_isMobileUi) {
+          final moviesFull = _mobileMoviesTabActive || _moviesExplorerRequested;
+          final seriesFull = _mobileSeriesTabActive || _seriesExplorerRequested;
           await Future.wait([
             ensureMoviesLoaded(
-              includeExplorerList:
-                  _mobileMoviesTabActive || _moviesExplorerRequested,
+              includeExplorerList: moviesFull,
               forceRefresh: true,
+              liteOnly: !moviesFull,
             ),
             ensureSeriesLoaded(
-              includeExplorerList:
-                  _mobileSeriesTabActive || _seriesExplorerRequested,
+              includeExplorerList: seriesFull,
               forceRefresh: true,
+              liteOnly: !seriesFull,
             ),
           ]);
         } else if (state.activeSection == AppSection.movies) {
@@ -1812,7 +1926,7 @@ class KromaController extends Notifier<KromaAppState> {
     // Wait briefly so initial UI renders completely smoothly first
     await Future<void>.delayed(
       PlatformCapabilities.isAndroid
-          ? const Duration(seconds: 4)
+          ? const Duration(seconds: 15)
           : const Duration(milliseconds: 1200),
     );
     if (token != _creditsHydrationToken) return;
@@ -1833,8 +1947,11 @@ class KromaController extends Notifier<KromaAppState> {
     for (var i = 0; i < pending.length; i += batchSize) {
       if (token != _creditsHydrationToken) return;
       // On Android / Fire TV, pause background hydration while video is playing
+      // or while the user is browsing the Home tab.
       while (PlatformCapabilities.isAndroid &&
-          (!state.isGuideOpen || state.hasActivePlayback)) {
+          (!state.isGuideOpen ||
+              state.hasActivePlayback ||
+              state.activeSection == AppSection.home)) {
         await Future<void>.delayed(const Duration(seconds: 3));
         if (token != _creditsHydrationToken) return;
       }
@@ -1849,7 +1966,7 @@ class KromaController extends Notifier<KromaAppState> {
       final addedInSlice = results.where((ok) => ok).length;
       if (addedInSlice > 0) {
         updatedCount += addedInSlice;
-        if (updatedCount % 10 == 0 || updatedCount <= 3) {
+        if (_moviesHomeLoaded && (updatedCount % 10 == 0 || updatedCount <= 3)) {
           _schedulePeopleShelfRefresh(MediaContentType.movie);
         }
       }
@@ -1861,7 +1978,7 @@ class KromaController extends Notifier<KromaAppState> {
       );
     }
 
-    if (updatedCount > 0 && token == _creditsHydrationToken) {
+    if (updatedCount > 0 && _moviesHomeLoaded && token == _creditsHydrationToken) {
       _schedulePeopleShelfRefresh(MediaContentType.movie);
     }
   }
@@ -1903,12 +2020,34 @@ class KromaController extends Notifier<KromaAppState> {
     // Load VOD catalog lazily on demand when switching into Movies or Series,
     // or refresh if the calendar day has rolled over.
     if (section == AppSection.home) {
-      unawaited(ensureMoviesLoaded(includeExplorerList: false));
-      unawaited(ensureSeriesLoaded(includeExplorerList: false));
+      unawaited(
+        ensureMoviesLoaded(includeExplorerList: false, liteOnly: true),
+      );
+      unawaited(
+        ensureSeriesLoaded(includeExplorerList: false, liteOnly: true),
+      );
     } else if (section == AppSection.movies) {
-      await ensureMoviesLoaded(includeExplorerList: state.movieExplorerOpen);
+      await ensureMoviesLoaded(
+        includeExplorerList: state.movieExplorerOpen,
+        liteOnly: false,
+      );
     } else if (section == AppSection.series) {
-      await ensureSeriesLoaded(includeExplorerList: state.seriesExplorerOpen);
+      await ensureSeriesLoaded(
+        includeExplorerList: state.seriesExplorerOpen,
+        liteOnly: false,
+      );
+    } else if (section == AppSection.sports) {
+      try {
+        unawaited(
+          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: true),
+        );
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/player/iptv_player_controller.dart: sports section load skipped',
+          e,
+          st,
+        );
+      }
     } else if (section == AppSection.live) {
       unawaited(ensureEpgWindowLoaded());
     }
@@ -4106,6 +4245,9 @@ class KromaController extends Notifier<KromaAppState> {
       focusZone: next ? GuideFocusZone.channels : state.focusZone,
       keyboardScrollNonce: state.keyboardScrollNonce + 1,
     );
+    if (next && state.activeSection == AppSection.live && !_epgWindowLoaded) {
+      unawaited(ensureEpgWindowLoaded());
+    }
   }
 
   void toggleSearch([bool? open]) {
@@ -4143,7 +4285,7 @@ class KromaController extends Notifier<KromaAppState> {
     showToast('Actualizando guía EPG en segundo plano...');
     try {
       final total = await _repo.syncEpgUrls(epgUrls.toList());
-      await _refreshEpgMapsFromDb();
+      await _refreshEpgMapsFromDb(forceRefresh: true);
       showToast('Guía EPG actualizada ($total programas)');
     } catch (e, st) {
       AppLog.swallowed('EPG refresh failed', e, st);

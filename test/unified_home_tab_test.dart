@@ -78,6 +78,7 @@ class _TestKromaController extends KromaController {
     bool forceRefresh = false,
     bool includeExplorerList = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {}
 
   @override
@@ -85,6 +86,7 @@ class _TestKromaController extends KromaController {
     bool forceRefresh = false,
     bool includeExplorerList = false,
     bool silent = false,
+    bool liteOnly = false,
   }) async {}
 
   @override
@@ -99,10 +101,10 @@ class _StaticSportsNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => initial;
 
   @override
-  Future<void> ensureLoaded() async {}
+  Future<void> ensureLoaded({bool fullWeek = true}) async {}
 
   @override
-  Future<void> refresh({bool forceApi = true}) async {}
+  Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {}
 }
 
 class _StaticLiveMoviesNotifier extends HomeLiveMoviesNotifier {
@@ -128,6 +130,9 @@ class _SlowVodLookupRepository extends IptvRepository {
   final List<Channel> channels;
   final Map<String, EpgProgram> nowMap;
   final Completer<List<VodItem>> vodSearchCompleter;
+  int getChannelsForGroupCalls = 0;
+  int getChannelsMatchingEpgKeysCalls = 0;
+  int findMoviesByNormalizedTitlesCalls = 0;
 
   _SlowVodLookupRepository({
     required this.channels,
@@ -139,11 +144,40 @@ class _SlowVodLookupRepository extends IptvRepository {
   Future<List<Channel>> getChannelsForGroup(
     String groupKey, {
     int? playlistId,
-  }) async =>
-      channels;
+  }) async {
+    getChannelsForGroupCalls++;
+    return channels;
+  }
+
+  @override
+  Future<List<Channel>> getChannelsMatchingEpgKeys({
+    required Set<String> exactTvgIds,
+    required Set<String> normalizedKeys,
+    int? playlistId,
+  }) async {
+    getChannelsMatchingEpgKeysCalls++;
+    return channels.where((c) {
+      if (c.isHidden) return false;
+      if (playlistId != null && c.playlistId != playlistId) return false;
+      final tvg = c.tvgId?.trim();
+      if (tvg != null && tvg.isNotEmpty && exactTvgIds.contains(tvg)) {
+        return true;
+      }
+      return normalizedKeys.contains(c.normalizedName);
+    }).toList(growable: false);
+  }
 
   @override
   Future<Map<String, EpgProgram>> getNowPlayingMap() async => nowMap;
+
+  @override
+  Future<List<VodItem>> findMoviesByNormalizedTitles(
+    List<String> normalizedTitles, {
+    int? playlistId,
+  }) {
+    findMoviesByNormalizedTitlesCalls++;
+    return vodSearchCompleter.future;
+  }
 
   @override
   Future<List<VodItem>> searchVodItems(
@@ -912,6 +946,9 @@ void main() {
         final enriched = container.read(homeLiveMoviesProvider);
         expect(enriched.movies.first.matchedVodMovie?.id, _xtreamInterstellar.id);
         expect(enriched.movies.first.backdropUrl, _xtreamInterstellar.backdropUrl);
+        expect(fakeRepo.getChannelsForGroupCalls, 0);
+        expect(fakeRepo.getChannelsMatchingEpgKeysCalls, 1);
+        expect(fakeRepo.findMoviesByNormalizedTitlesCalls, 1);
       },
     );
 

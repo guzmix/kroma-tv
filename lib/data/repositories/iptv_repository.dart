@@ -73,6 +73,17 @@ class IptvRepository {
   }) =>
       _db.getChannelsForGroup(groupKey, playlistId: playlistId);
 
+  Future<List<Channel>> getChannelsMatchingEpgKeys({
+    required Set<String> exactTvgIds,
+    required Set<String> normalizedKeys,
+    int? playlistId,
+  }) =>
+      _db.getChannelsMatchingEpgKeys(
+        exactTvgIds: exactTvgIds,
+        normalizedKeys: normalizedKeys,
+        playlistId: playlistId,
+      );
+
   Future<Map<String, EpgProgram>> getNowPlayingMap() => _db.getNowPlayingMap();
 
   Future<Map<String, List<EpgProgram>>> getEpgWindowMap(
@@ -170,6 +181,12 @@ class IptvRepository {
     int? playlistId,
   }) =>
       _db.getVodHomeData(type, playlistId: playlistId);
+
+  Future<VodHomeData> getVodHomeDataLite(
+    MediaContentType type, {
+    int? playlistId,
+  }) =>
+      _db.getVodHomeDataLite(type, playlistId: playlistId);
 
   Future<({List<PersonShelfCard> directors, List<PersonShelfCard> actors})>
       queryPeopleShelves(
@@ -481,6 +498,15 @@ class IptvRepository {
 
   Future<List<VodItem>> searchVodItems(String query) =>
       _db.searchVodItems(query);
+
+  Future<List<VodItem>> findMoviesByNormalizedTitles(
+    List<String> normalizedTitles, {
+    int? playlistId,
+  }) =>
+      _db.findMoviesByNormalizedTitles(
+        normalizedTitles,
+        playlistId: playlistId,
+      );
 
   Future<List<VodItem>> getMoviesPendingCredits({
     int? playlistId,

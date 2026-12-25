@@ -55,11 +55,17 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       series: tab == MobileNavTab.series,
     );
     if (tab == MobileNavTab.sports) {
-      unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+      unawaited(
+        ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: true),
+      );
     } else if (tab == MobileNavTab.movies) {
-      unawaited(ctrl.ensureMoviesLoaded(includeExplorerList: true));
+      unawaited(
+        ctrl.ensureMoviesLoaded(includeExplorerList: true, liteOnly: false),
+      );
     } else if (tab == MobileNavTab.series) {
-      unawaited(ctrl.ensureSeriesLoaded(includeExplorerList: true));
+      unawaited(
+        ctrl.ensureSeriesLoaded(includeExplorerList: true, liteOnly: false),
+      );
     }
 
     setState(() {
