@@ -365,28 +365,10 @@ class _MobileCastSheetState extends ConsumerState<MobileCastSheet> {
           const SizedBox(height: 12),
         ],
 
-        // Volume slider
-        Row(
-          children: [
-            const Icon(
-              Icons.volume_down_rounded,
-              size: 20,
-              color: MobileColors.inkSecondary,
-            ),
-            Expanded(
-              child: Slider(
-                value: cast.volume.clamp(0.0, 1.0),
-                activeColor: MobileColors.accent,
-                inactiveColor: MobileColors.surfaceRaised,
-                onChanged: castCtrl.setVolume,
-              ),
-            ),
-            const Icon(
-              Icons.volume_up_rounded,
-              size: 20,
-              color: MobileColors.inkSecondary,
-            ),
-          ],
+        // Volume slider (isolated + throttled IPC during drag)
+        _CastVolumeSlider(
+          volume: cast.volume,
+          onCommit: castCtrl.setVolume,
         ),
 
         const SizedBox(height: 8),
@@ -462,6 +444,68 @@ class _InfoBanner extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _CastVolumeSlider extends StatefulWidget {
+  final double volume;
+  final ValueChanged<double> onCommit;
+
+  const _CastVolumeSlider({
+    required this.volume,
+    required this.onCommit,
+  });
+
+  @override
+  State<_CastVolumeSlider> createState() => _CastVolumeSliderState();
+}
+
+class _CastVolumeSliderState extends State<_CastVolumeSlider> {
+  double? _dragValue;
+  DateTime? _lastSentAt;
+
+  void _onChanged(double v) {
+    setState(() => _dragValue = v);
+    final now = DateTime.now();
+    if (_lastSentAt == null ||
+        now.difference(_lastSentAt!) >= const Duration(milliseconds: 90)) {
+      _lastSentAt = now;
+      widget.onCommit(v);
+    }
+  }
+
+  void _onChangeEnd(double v) {
+    setState(() => _dragValue = null);
+    _lastSentAt = DateTime.now();
+    widget.onCommit(v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = (_dragValue ?? widget.volume).clamp(0.0, 1.0);
+    return Row(
+      children: [
+        const Icon(
+          Icons.volume_down_rounded,
+          size: 20,
+          color: MobileColors.inkSecondary,
+        ),
+        Expanded(
+          child: Slider(
+            value: value,
+            activeColor: MobileColors.accent,
+            inactiveColor: MobileColors.surfaceRaised,
+            onChanged: _onChanged,
+            onChangeEnd: _onChangeEnd,
+          ),
+        ),
+        const Icon(
+          Icons.volume_up_rounded,
+          size: 20,
+          color: MobileColors.inkSecondary,
+        ),
+      ],
     );
   }
 }

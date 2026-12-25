@@ -1053,6 +1053,14 @@ class SportsBrandingCatalog {
   static String? lookupCompetitionAccentHex(String normalizedCompetition) =>
       lookupCompetition(normalizedCompetition)?.accentHex;
 
+  static final RegExp _nonAlphaNumRegex = RegExp(r'[^A-Za-zÀ-ÿ0-9\s]+');
+  static final RegExp _bracketsRegex = RegExp(r'\([^)]*\)|\[[^\]]*\]');
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+  static const Set<String> _monogramStopWords = {
+    'fc', 'cf', 'cd', 'ud', 'sd', 'ac', 'as', 'sc', 'rcd', 'bc',
+    'cb', 'de', 'del', 'la', 'el',
+  };
+
   /// Generates a clean 2–3 character uppercase broadcast monogram (e.g.,
   /// `Real Madrid` -> `RMA`, `Virtus` -> `VIR`, `Coello / Tapia` -> `C/T`).
   static String buildMonogram(String rawName) {
@@ -1060,7 +1068,7 @@ class SportsBrandingCatalog {
     if (rawName.contains('/')) {
       final pairParts = rawName
           .split('/')
-          .map((p) => p.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ0-9\s]+'), ' ').trim())
+          .map((p) => p.replaceAll(_nonAlphaNumRegex, ' ').trim())
           .where((p) => p.isNotEmpty)
           .toList();
       if (pairParts.length >= 2) {
@@ -1068,22 +1076,18 @@ class SportsBrandingCatalog {
       }
     }
     final cleaned = rawName
-        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), '')
-        .replaceAll(RegExp(r'[^A-Za-zÀ-ÿ0-9\s]+'), ' ')
+        .replaceAll(_bracketsRegex, '')
+        .replaceAll(_nonAlphaNumRegex, ' ')
         .trim();
     if (cleaned.isEmpty) return 'VS';
-    final words = cleaned
-        .split(RegExp(r'\s+'))
-        .where(
-          (w) =>
-              w.isNotEmpty &&
-              !const {
-                'fc', 'cf', 'cd', 'ud', 'sd', 'ac', 'as', 'sc', 'rcd', 'bc',
-                'cb', 'de', 'del', 'la', 'el',
-              }.contains(w.toLowerCase()),
-        )
-        .toList();
-    final effective = words.isNotEmpty ? words : cleaned.split(RegExp(r'\s+'));
+    final rawWords = cleaned.split(_whitespaceRegex);
+    final words = <String>[];
+    for (final w in rawWords) {
+      if (w.isNotEmpty && !_monogramStopWords.contains(w.toLowerCase())) {
+        words.add(w);
+      }
+    }
+    final effective = words.isNotEmpty ? words : rawWords;
     if (effective.length == 1) {
       final w = effective.first;
       return w.substring(0, w.length.clamp(1, 3)).toUpperCase();

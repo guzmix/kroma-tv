@@ -89,12 +89,11 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
         .firstOrNull;
 
     final realGroups = sidebar.groups.where((g) => !g.isVirtual).toList();
-    final filteredGroups = _catQuery.isEmpty
+    final lowerCatQuery = _catQuery.toLowerCase();
+    final filteredGroups = lowerCatQuery.isEmpty
         ? realGroups
         : realGroups
-            .where(
-              (g) => g.title.toLowerCase().contains(_catQuery.toLowerCase()),
-            )
+            .where((g) => g.title.toLowerCase().contains(lowerCatQuery))
             .toList();
 
     final zoneFocused = sidebar.zoneFocused;

@@ -16,3 +16,6 @@
 -keepclassmembers class io.flutter.embedding.engine.systemchannels.TextInputChannel {
     io.flutter.embedding.engine.systemchannels.TextInputChannel$TextInputMethodHandler textInputMethodHandler;
 }
+
+# Referenced by string name in AndroidManifest.xml meta-data for Google Cast.
+-keep class com.kromatv.kroma_tv.CastOptionsProvider { *; }

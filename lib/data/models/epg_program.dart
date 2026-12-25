@@ -24,19 +24,23 @@ class EpgProgram {
   DateTime get endLocal =>
       DateTime.fromMillisecondsSinceEpoch(endUtcMs, isUtc: true).toLocal();
 
-  bool isLiveAt(DateTime now) {
-    final ms = now.toUtc().millisecondsSinceEpoch;
-    return ms >= startUtcMs && ms < endUtcMs;
-  }
+  bool isLiveAtMs(int nowUtcMs) =>
+      nowUtcMs >= startUtcMs && nowUtcMs < endUtcMs;
 
-  bool isPastAt(DateTime now) => now.toUtc().millisecondsSinceEpoch >= endUtcMs;
+  bool isLiveAt(DateTime now) => isLiveAtMs(now.millisecondsSinceEpoch);
 
-  double progressAt(DateTime now) {
+  bool isPastAtMs(int nowUtcMs) => nowUtcMs >= endUtcMs;
+
+  bool isPastAt(DateTime now) => now.millisecondsSinceEpoch >= endUtcMs;
+
+  double progressAtMs(int nowUtcMs) {
     final total = endUtcMs - startUtcMs;
     if (total <= 0) return 0;
-    final elapsed = now.toUtc().millisecondsSinceEpoch - startUtcMs;
+    final elapsed = nowUtcMs - startUtcMs;
     return (elapsed / total).clamp(0.0, 1.0);
   }
+
+  double progressAt(DateTime now) => progressAtMs(now.millisecondsSinceEpoch);
 
   int get durationMinutes =>
       ((endUtcMs - startUtcMs) / 60000).round().clamp(1, 1440);

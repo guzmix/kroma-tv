@@ -86,22 +86,33 @@ class _MobileSearchSheetState extends ConsumerState<MobileSearchSheet> {
     super.dispose();
   }
 
+  int _searchSeq = 0;
+
   void _onQueryChanged(String value) {
     _debounce?.cancel();
     final trimmed = value.trim();
     if (trimmed.length < 2) {
-      setState(() {
-        _searching = false;
-        _results = const UnifiedSearchResults();
-      });
+      _searchSeq++;
+      if (_searching ||
+          _results.liveHits.isNotEmpty ||
+          _results.movies.isNotEmpty ||
+          _results.series.isNotEmpty) {
+        setState(() {
+          _searching = false;
+          _results = const UnifiedSearchResults();
+        });
+      }
       return;
     }
-    setState(() => _searching = true);
+    if (!_searching) {
+      setState(() => _searching = true);
+    }
+    final seq = ++_searchSeq;
     _debounce = Timer(const Duration(milliseconds: 220), () async {
       final repo = ref.read(iptvRepositoryProvider);
       final plId = ref.read(kromaControllerProvider).activePlaylistId;
       final res = await repo.searchUnified(trimmed, playlistId: plId);
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       setState(() {
         _results = res;
         _searching = false;
@@ -419,7 +430,14 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final settingsSlice = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          playlistCount: s.playlists.length,
+          isSyncingEpg: s.isSyncingEpg,
+        ),
+      ),
+    );
     final accountSnap = ref.watch(accountSyncProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
@@ -468,9 +486,9 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
             _SettingsRow(
               icon: Icons.playlist_play_rounded,
               title: 'Listas M3U / Xtream',
-              subtitle: state.playlists.isEmpty
+              subtitle: settingsSlice.playlistCount == 0
                   ? 'Sin listas configuradas'
-                  : '${state.playlists.length} lista(s) activa(s)',
+                  : '${settingsSlice.playlistCount} lista(s) activa(s)',
               onTap: () {
                 final host = widget.hostContext;
                 Navigator.pop(context);
@@ -489,7 +507,7 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
             _SettingsRow(
               icon: Icons.refresh_rounded,
               title: 'Actualizar guía EPG',
-              subtitle: state.isSyncingEpg
+              subtitle: settingsSlice.isSyncingEpg
                   ? 'Actualizando en segundo plano...'
                   : 'Descargar programación actualizada',
               onTap: () {

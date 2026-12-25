@@ -64,42 +64,59 @@ class AudioSubtitleDialog extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final KromaAppState? state = tracksOverride == null
-        ? ref.watch(kromaControllerProvider)
+    final dialogState = tracksOverride == null
+        ? ref.watch(
+            kromaControllerProvider.select(
+              (s) => (
+                availableTracks: s.availableTracks,
+                activeTrack: s.activeTrack,
+                playingVod: s.playingVod,
+                activeSeriesAudioPref: s.activeSeriesAudioPref,
+                subtitleSettings: s.subtitleSettings,
+                externalSubtitles: s.externalSubtitles,
+                externalSubtitlesLoading: s.externalSubtitlesLoading,
+                externalSubtitlesError: s.externalSubtitlesError,
+                activeExternalSubtitleId: s.activeExternalSubtitleId,
+                externalSubtitleApplyError: s.externalSubtitleApplyError,
+              ),
+            ),
+          )
         : null;
     final KromaController? ctrl = tracksOverride == null
         ? ref.read(kromaControllerProvider.notifier)
         : null;
 
-    final tracks = tracksOverride ?? state?.availableTracks ?? const Tracks();
-    final activeTrack = activeTrackOverride ?? state?.activeTrack ?? const Track();
+    final tracks = tracksOverride ?? dialogState?.availableTracks ?? const Tracks();
+    final activeTrack =
+        activeTrackOverride ?? dialogState?.activeTrack ?? const Track();
+    final playingVod = dialogState?.playingVod;
     final isSeries = seriesNameOverride != null ||
-        state?.playingVod?.contentType == MediaContentType.series;
+        playingVod?.contentType == MediaContentType.series;
     final seriesName = seriesNameOverride ??
         (isSeries
-            ? (state?.playingVod?.seriesName ?? state?.playingVod?.cleanTitle)
+            ? (playingVod?.seriesName ?? playingVod?.cleanTitle)
             : null);
-    final savedPref = savedSeriesPrefOverride ?? state?.activeSeriesAudioPref;
+    final savedPref =
+        savedSeriesPrefOverride ?? dialogState?.activeSeriesAudioPref;
     final subtitleSettings = subtitleSettingsOverride ??
-        state?.subtitleSettings ??
+        dialogState?.subtitleSettings ??
         const SubtitleSettings();
-    final playingVod = state?.playingVod;
     final isExternalPlayback = externalPlaybackOverride ??
         (playingVod != null &&
             playingVod.id == null &&
             playingVod.contentType == MediaContentType.movie);
     final externalSubtitles =
-        externalSubtitlesOverride ?? state?.externalSubtitles ?? const [];
+        externalSubtitlesOverride ?? dialogState?.externalSubtitles ?? const [];
     final externalSubtitlesLoading =
         externalSubtitlesLoadingOverride ??
-        state?.externalSubtitlesLoading ??
+        dialogState?.externalSubtitlesLoading ??
         false;
     final externalSubtitlesError =
-        externalSubtitlesErrorOverride ?? state?.externalSubtitlesError;
-    final activeExternalSubtitleId =
-        activeExternalSubtitleIdOverride ?? state?.activeExternalSubtitleId;
-    final externalSubtitleApplyError =
-        externalSubtitleApplyErrorOverride ?? state?.externalSubtitleApplyError;
+        externalSubtitlesErrorOverride ?? dialogState?.externalSubtitlesError;
+    final activeExternalSubtitleId = activeExternalSubtitleIdOverride ??
+        dialogState?.activeExternalSubtitleId;
+    final externalSubtitleApplyError = externalSubtitleApplyErrorOverride ??
+        dialogState?.externalSubtitleApplyError;
 
     final audioTracks = VodTrackMatcher.realAudioTracks(tracks.audio);
     final subTracks = VodTrackMatcher.realSubtitleTracks(tracks.subtitle);

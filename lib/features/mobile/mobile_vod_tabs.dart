@@ -296,23 +296,44 @@ class MobileFavoritesTab extends ConsumerStatefulWidget {
 class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
   int _segment = 0; // 0 = Canales, 1 = Películas, 2 = Series
   bool _loading = true;
+  bool _loadInFlight = false;
+  bool _pendingReload = false;
   List<Channel> _favChannels = const [];
   List<VodItem> _favMovies = const [];
   List<SeriesSummary> _favSeries = const [];
   int? _lastPlaylistId;
-  int _lastFavSig = -1;
+  int _lastFavGroupCount = -1;
+  List<VodItem>? _lastVisibleMoviesRef;
+  List<SeriesSummary>? _lastVisibleSeriesRef;
+
+  static int _favCountFromGroups(List<ChannelGroupSummary> groups) {
+    for (final g in groups) {
+      if (g.key == AppConstants.groupFavorites) return g.channelCount;
+    }
+    return 0;
+  }
 
   @override
   void initState() {
     super.initState();
+    final initial = ref.read(kromaControllerProvider);
+    _lastPlaylistId = initial.activePlaylistId;
+    _lastFavGroupCount = _favCountFromGroups(initial.groups);
+    _lastVisibleMoviesRef = initial.visibleMovies;
+    _lastVisibleSeriesRef = initial.visibleSeries;
     unawaited(_loadFavorites());
   }
 
   Future<void> _loadFavorites() async {
-    final state = ref.read(kromaControllerProvider);
-    final repo = ref.read(iptvRepositoryProvider);
-    final plId = state.activePlaylistId;
+    if (_loadInFlight) {
+      _pendingReload = true;
+      return;
+    }
+    _loadInFlight = true;
     try {
+      final state = ref.read(kromaControllerProvider);
+      final repo = ref.read(iptvRepositoryProvider);
+      final plId = state.activePlaylistId;
       final results = await Future.wait<dynamic>([
         repo.getChannelsForGroup(AppConstants.groupFavorites, playlistId: plId),
         repo.queryUnifiedMovies(
@@ -337,40 +358,41 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
     } catch (e, st) {
       AppLog.swallowed('lib/features/mobile/mobile_vod_tabs.dart: swallowed error', e, st);
       if (mounted) setState(() => _loading = false);
+    } finally {
+      _loadInFlight = false;
+      if (_pendingReload && mounted) {
+        _pendingReload = false;
+        unawaited(_loadFavorites());
+      }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // Only watch lightweight identity/count references (zero O(N) scans per tick)
     final favSlice = ref.watch(
       kromaControllerProvider.select(
-        (s) {
-          final favGroupCount = s.groups
-                  .where((g) => g.key == AppConstants.groupFavorites)
-                  .firstOrNull
-                  ?.channelCount ??
-              0;
-          return (
-            activePlaylistId: s.activePlaylistId,
-            favGroupCount: favGroupCount,
-            favMovieCount: s.visibleMovies.where((m) => m.isFavorite).length,
-            favSeriesCount: s.visibleSeries.where((x) => x.isFavorite).length,
-            playingChannelId: s.playingChannel?.id,
-            nowPlayingEpg: s.nowPlayingEpg,
-          );
-        },
+        (s) => (
+          activePlaylistId: s.activePlaylistId,
+          favGroupCount: _favCountFromGroups(s.groups),
+          visibleMovies: s.visibleMovies,
+          visibleSeries: s.visibleSeries,
+          playingChannelId: s.playingChannel?.id,
+          nowPlayingEpg: s.nowPlayingEpg,
+        ),
       ),
     );
-    final sig = Object.hash(
-      favSlice.activePlaylistId,
-      favSlice.favGroupCount,
-      favSlice.favMovieCount,
-      favSlice.favSeriesCount,
-    );
-    if (sig != _lastFavSig || favSlice.activePlaylistId != _lastPlaylistId) {
-      _lastFavSig = sig;
+    final changed = favSlice.activePlaylistId != _lastPlaylistId ||
+        favSlice.favGroupCount != _lastFavGroupCount ||
+        !identical(favSlice.visibleMovies, _lastVisibleMoviesRef) ||
+        !identical(favSlice.visibleSeries, _lastVisibleSeriesRef);
+    if (changed) {
+      _lastPlaylistId = favSlice.activePlaylistId;
+      _lastFavGroupCount = favSlice.favGroupCount;
+      _lastVisibleMoviesRef = favSlice.visibleMovies;
+      _lastVisibleSeriesRef = favSlice.visibleSeries;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadFavorites();
+        if (mounted) unawaited(_loadFavorites());
       });
     }
 
@@ -833,88 +855,91 @@ class _MobilePosterGridTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                MobileMediaImage(
-                  imageUrl: posterUrl,
-                  fallbackTitle: title,
-                  borderRadius: 9,
-                ),
-                if (rating != null && rating! > 0)
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(5),
-                      ),
-                      child: Text(
-                        rating!.toStringAsFixed(1),
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: MobileColors.accent,
+    return RepaintBoundary(
+      child: GestureDetector(
+        onTap: onTap,
+        behavior: HitTestBehavior.opaque,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MobileMediaImage(
+                    imageUrl: posterUrl,
+                    fallbackTitle: title,
+                    borderRadius: 9,
+                    cacheWidth: 220,
+                  ),
+                  if (rating != null && rating! > 0)
+                    Positioned(
+                      top: 6,
+                      right: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          rating!.toStringAsFixed(1),
+                          style: const TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: MobileColors.accent,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                if (progress != null)
-                  Positioned(
-                    left: 6,
-                    right: 6,
-                    bottom: 6,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(2),
-                      child: LinearProgressIndicator(
-                        value: progress!,
-                        minHeight: 3,
-                        backgroundColor: Colors.black54,
-                        valueColor: const AlwaysStoppedAnimation(
-                          MobileColors.accent,
+                  if (progress != null)
+                    Positioned(
+                      left: 6,
+                      right: 6,
+                      bottom: 6,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: progress!,
+                          minHeight: 3,
+                          backgroundColor: Colors.black54,
+                          valueColor: const AlwaysStoppedAnimation(
+                            MobileColors.accent,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 12.5,
-              fontWeight: FontWeight.w500,
-              color: MobileColors.ink,
+            const SizedBox(height: 6),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: MobileColors.ink,
+              ),
             ),
-          ),
-          Text(
-            subtitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 11,
-              color: MobileColors.inkSecondary,
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 11,
+                color: MobileColors.inkSecondary,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -937,7 +962,10 @@ class _SegmentButton extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 160),
+          ),
           padding: const EdgeInsets.symmetric(vertical: 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(

@@ -768,26 +768,31 @@ class VodSeriesProgressHelper {
   }
 
   static List<VodItem> sortEpisodes(List<VodItem> episodes) {
-    final copy = [...episodes];
-    copy.sort((a, b) {
-      final aId = resolveEpisodeIdentity(a);
-      final bId = resolveEpisodeIdentity(b);
-      final sCmp = aId.season.compareTo(bId.season);
+    if (episodes.length <= 1) return [...episodes];
+    final decorated = [
+      for (final ep in episodes) (item: ep, identity: resolveEpisodeIdentity(ep)),
+    ];
+    decorated.sort((a, b) {
+      final sCmp = a.identity.season.compareTo(b.identity.season);
       if (sCmp != 0) return sCmp;
-      final eCmp = aId.episode.compareTo(bId.episode);
+      final eCmp = a.identity.episode.compareTo(b.identity.episode);
       if (eCmp != 0) return eCmp;
-      final rawSCmp = (a.seasonNumber ?? 1).compareTo(b.seasonNumber ?? 1);
+      final rawSCmp = (a.item.seasonNumber ?? 1).compareTo(b.item.seasonNumber ?? 1);
       if (rawSCmp != 0) return rawSCmp;
-      final rawECmp = (a.episodeNumber ?? 1).compareTo(b.episodeNumber ?? 1);
+      final rawECmp = (a.item.episodeNumber ?? 1).compareTo(b.item.episodeNumber ?? 1);
       if (rawECmp != 0) return rawECmp;
-      return (a.id ?? 0).compareTo(b.id ?? 0);
+      return (a.item.id ?? 0).compareTo(b.item.id ?? 0);
     });
-    return copy;
+    return [for (final d in decorated) d.item];
   }
 
-  static VodItem? findNextEpisode(VodItem current, List<VodItem> episodes) {
+  static VodItem? findNextEpisode(
+    VodItem current,
+    List<VodItem> episodes, {
+    bool alreadySorted = false,
+  }) {
     if (episodes.isEmpty) return null;
-    final ordered = sortEpisodes(episodes);
+    final ordered = alreadySorted ? episodes : sortEpisodes(episodes);
     final curId = resolveEpisodeIdentity(current);
     var idx = -1;
     if (current.id != null) {
@@ -816,35 +821,38 @@ class VodSeriesProgressHelper {
   /// - If the most recently active episode is completed (`isWatched`), return the
   ///   next episode starting at 0:00 (inheriting `lastWatchedMs` for shelf ordering).
   /// - If it was the last available episode (or no active episode exists), return null.
-  static VodItem? resolveSeriesContinueItem(List<VodItem> seriesEpisodes) {
+  static VodItem? resolveSeriesContinueItem(
+    List<VodItem> seriesEpisodes, {
+    bool alreadySorted = false,
+  }) {
     if (seriesEpisodes.isEmpty) return null;
-    final ordered = sortEpisodes(seriesEpisodes);
+    final ordered = alreadySorted ? seriesEpisodes : sortEpisodes(seriesEpisodes);
 
-    final active = ordered
-        .where(
-          (e) =>
-              e.lastWatchedMs != null &&
-              e.lastWatchedMs! > 0 &&
-              (e.hasResume || e.isWatched),
-        )
-        .toList();
+    final active = [
+      for (final e in ordered)
+        if (e.lastWatchedMs != null &&
+            e.lastWatchedMs! > 0 &&
+            (e.hasResume || e.isWatched))
+          (item: e, identity: resolveEpisodeIdentity(e)),
+    ];
     if (active.isEmpty) return null;
 
     active.sort((a, b) {
-      final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
+      final tsCmp =
+          (b.item.lastWatchedMs ?? 0).compareTo(a.item.lastWatchedMs ?? 0);
       if (tsCmp != 0) return tsCmp;
-      final sCmp = b.effectiveSeasonNumber.compareTo(a.effectiveSeasonNumber);
+      final sCmp = b.identity.season.compareTo(a.identity.season);
       if (sCmp != 0) return sCmp;
-      return b.effectiveEpisodeNumber.compareTo(a.effectiveEpisodeNumber);
+      return b.identity.episode.compareTo(a.identity.episode);
     });
 
-    final latest = active.first;
+    final latest = active.first.item;
     if (latest.hasResume) {
       return latest;
     }
 
     if (latest.isWatched) {
-      final next = findNextEpisode(latest, ordered);
+      final next = findNextEpisode(latest, ordered, alreadySorted: true);
       if (next == null) return null;
       if (next.hasResume) return next;
       if (next.isWatched) {
@@ -876,33 +884,47 @@ class VodSeriesProgressHelper {
   /// 2) Next unwatched episode after the latest watched episode,
   /// 3) First unwatched episode,
   /// 4) First episode of the series (replay).
-  static VodItem? resolveSeriesPrimaryPlayEpisode(List<VodItem> seriesEpisodes) {
+  static VodItem? resolveSeriesPrimaryPlayEpisode(
+    List<VodItem> seriesEpisodes, {
+    bool alreadySorted = false,
+  }) {
     if (seriesEpisodes.isEmpty) return null;
-    final ordered = sortEpisodes(seriesEpisodes);
+    final ordered = alreadySorted ? seriesEpisodes : sortEpisodes(seriesEpisodes);
 
-    final inProgress = ordered.where((e) => e.hasResume).toList()
-      ..sort(
-        (a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0),
-      );
-    if (inProgress.isNotEmpty) return inProgress.first;
+    VodItem? latestInProgress;
+    var latestInProgressTs = -1;
+    for (final e in ordered) {
+      if (e.hasResume) {
+        final ts = e.lastWatchedMs ?? 0;
+        if (latestInProgress == null || ts > latestInProgressTs) {
+          latestInProgress = e;
+          latestInProgressTs = ts;
+        }
+      }
+    }
+    if (latestInProgress != null) return latestInProgress;
 
-    final watched = ordered.where((e) => e.isWatched).toList()
-      ..sort((a, b) {
-        final tsCmp = (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0);
-        if (tsCmp != 0) return tsCmp;
-        final sCmp = b.effectiveSeasonNumber.compareTo(a.effectiveSeasonNumber);
-        if (sCmp != 0) return sCmp;
-        return b.effectiveEpisodeNumber.compareTo(a.effectiveEpisodeNumber);
-      });
-
+    final watched = [
+      for (final e in ordered)
+        if (e.isWatched) (item: e, identity: resolveEpisodeIdentity(e)),
+    ];
     if (watched.isNotEmpty) {
-      final latestWatched = watched.first;
+      watched.sort((a, b) {
+        final tsCmp =
+            (b.item.lastWatchedMs ?? 0).compareTo(a.item.lastWatchedMs ?? 0);
+        if (tsCmp != 0) return tsCmp;
+        final sCmp = b.identity.season.compareTo(a.identity.season);
+        if (sCmp != 0) return sCmp;
+        return b.identity.episode.compareTo(a.identity.episode);
+      });
+      final latestWatched = watched.first.item;
       final latestIdx = ordered.indexOf(latestWatched);
       for (var i = latestIdx + 1; i < ordered.length; i++) {
         if (!ordered[i].isWatched) return ordered[i];
       }
-      final firstUnwatched = ordered.where((e) => !e.isWatched).firstOrNull;
-      if (firstUnwatched != null) return firstUnwatched;
+      for (final e in ordered) {
+        if (!e.isWatched) return e;
+      }
     }
 
     return ordered.first;

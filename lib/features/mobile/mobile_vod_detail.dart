@@ -462,8 +462,10 @@ class _MobileSeriesDetailSheetState
 
     final ordered = VodSeriesProgressHelper.sortEpisodes(eps);
     final seasons = VodDetailLogic.seasonsOf(ordered);
-    final primary =
-        VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(ordered);
+    final primary = VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
+      ordered,
+      alreadySorted: true,
+    );
     final defaultSeason = primary?.effectiveSeasonNumber ??
         (seasons.isNotEmpty ? seasons.first : 1);
 
@@ -476,8 +478,11 @@ class _MobileSeriesDetailSheetState
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_episodeScroll.hasClients) return;
-      final seasonEps =
-          VodDetailLogic.episodesForSeason(_episodes, defaultSeason);
+      final seasonEps = VodDetailLogic.episodesForSeason(
+        _episodes,
+        defaultSeason,
+        alreadySorted: true,
+      );
       final index = VodDetailLogic.indexOfEpisode(seasonEps, primary);
       _episodeScroll.jumpTo(
         (index * 258.0).clamp(0.0, _episodeScroll.position.maxScrollExtent),
@@ -523,10 +528,15 @@ class _MobileSeriesDetailSheetState
     const palette = VodDetailPalette.mobile;
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final seasons = VodDetailLogic.seasonsOf(_episodes);
-    final seasonEpisodes =
-        VodDetailLogic.episodesForSeason(_episodes, _selectedSeason);
-    final primary =
-        VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(_episodes);
+    final seasonEpisodes = VodDetailLogic.episodesForSeason(
+      _episodes,
+      _selectedSeason,
+      alreadySorted: true,
+    );
+    final primary = VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
+      _episodes,
+      alreadySorted: true,
+    );
     final hasProgress = VodDetailLogic.seriesHasWatchProgress(_episodes);
     final size = MediaQuery.sizeOf(context);
     final heroH = (size.height * 0.42).clamp(240.0, 400.0);

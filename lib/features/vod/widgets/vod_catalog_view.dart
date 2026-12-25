@@ -152,6 +152,83 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
   final FocusNode _heroPrimaryFocusNode = FocusNode(debugLabel: 'VodHeroCta');
   final Map<String, NuvioShelfFocusHandle> _shelfHandles = {};
   Timer? _searchDebounce;
+  VodHomeData? _cachedCuratedHome;
+  bool? _cachedCuratedIsSeries;
+  int? _cachedCuratedDayKey;
+  List<_CuratedShelf> _cachedCuratedShelves = const [];
+
+  static const Set<String> _movieAdrenalineGenres = {
+    'acción',
+    'accion',
+    'thriller',
+    'suspense',
+    'crimen',
+    'aventura',
+  };
+  static const Set<String> _feelGoodGenres = {
+    'comedia',
+    'animación',
+    'animacion',
+    'familia',
+  };
+  static const Set<String> _movieDarkGenres = {
+    'terror',
+    'misterio',
+    'ciencia ficción',
+    'ciencia ficcion',
+    'fantasía',
+    'fantasia',
+  };
+  static const Set<String> _movieStoriesGenres = {
+    'drama',
+    'romance',
+    'historia',
+    'documental',
+    'biografía',
+  };
+  static const Set<String> _movieMindbenderGenres = {
+    'ciencia ficción',
+    'ciencia ficcion',
+    'misterio',
+    'thriller',
+  };
+  static const Set<String> _seriesThrillerGenres = {
+    'thriller',
+    'crimen',
+    'acción',
+    'accion',
+    'misterio',
+    'ciencia ficción',
+    'ciencia ficcion',
+  };
+  static const Set<String> _seriesWorldsGenres = {
+    'ciencia ficción',
+    'ciencia ficcion',
+    'fantasía',
+    'fantasia',
+    'aventura',
+  };
+
+  List<_CuratedShelf> _getCuratedShelves(
+    VodHomeData home,
+    KromaController ctrl,
+  ) {
+    final now = DateTime.now();
+    final dayKey = now.year * 10000 + now.month * 100 + now.day;
+    if (identical(_cachedCuratedHome, home) &&
+        _cachedCuratedIsSeries == widget.isSeries &&
+        _cachedCuratedDayKey == dayKey) {
+      return _cachedCuratedShelves;
+    }
+    final built = widget.isSeries
+        ? _buildCuratedSeriesShelves(home, ctrl)
+        : _buildCuratedMovieShelves(home, ctrl);
+    _cachedCuratedHome = home;
+    _cachedCuratedIsSeries = widget.isSeries;
+    _cachedCuratedDayKey = dayKey;
+    _cachedCuratedShelves = built;
+    return built;
+  }
 
   NuvioShelfFocusHandle _handleFor(String key) =>
       _shelfHandles.putIfAbsent(key, NuvioShelfFocusHandle.new);
@@ -377,9 +454,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         : VodTaxonomy.decades
             .where((d) => (home.decadeCounts[d.$1] ?? 0) > 0)
             .toList();
-    final curatedShelves = widget.isSeries
-        ? _buildCuratedSeriesShelves(home, ctrl)
-        : _buildCuratedMovieShelves(home, ctrl);
+    final curatedShelves = _getCuratedShelves(home, ctrl);
 
     // Deterministic vertical shelf order so every ↓ / ↑ lands on index 0 (leftmost item)
     final shelfOrder = <String>[
@@ -956,14 +1031,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Acción, thriller y ritmo sin tregua',
       pool
           .where(
-            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-              'acción',
-              'accion',
-              'thriller',
-              'suspense',
-              'crimen',
-              'aventura',
-            }),
+            (m) => _matchesAnyGenre(
+              m.genres,
+              m.canonicalGenre,
+              _movieAdrenalineGenres,
+            ),
           )
           .toList(),
       1,
@@ -992,12 +1064,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Comedia, animación y cine ligero',
       pool
           .where(
-            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-              'comedia',
-              'animación',
-              'animacion',
-              'familia',
-            }),
+            (m) => _matchesAnyGenre(
+              m.genres,
+              m.canonicalGenre,
+              _feelGoodGenres,
+            ),
           )
           .toList(),
       3,
@@ -1019,14 +1090,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Ciencia ficción, misterio y terror',
       pool
           .where(
-            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-              'terror',
-              'misterio',
-              'ciencia ficción',
-              'ciencia ficcion',
-              'fantasía',
-              'fantasia',
-            }),
+            (m) => _matchesAnyGenre(
+              m.genres,
+              m.canonicalGenre,
+              _movieDarkGenres,
+            ),
           )
           .toList(),
       5,
@@ -1049,13 +1117,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Drama intenso y cine para recordar',
       pool
           .where(
-            (m) => _matchesAnyGenre(m.genres, m.canonicalGenre, {
-              'drama',
-              'romance',
-              'historia',
-              'documental',
-              'biografía',
-            }),
+            (m) => _matchesAnyGenre(
+              m.genres,
+              m.canonicalGenre,
+              _movieStoriesGenres,
+            ),
           )
           .toList(),
       7,
@@ -1082,12 +1148,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           .where(
             (m) =>
                 (m.rating ?? 0) >= 6.8 &&
-                _matchesAnyGenre(m.genres, m.canonicalGenre, {
-                  'ciencia ficción',
-                  'ciencia ficcion',
-                  'misterio',
-                  'thriller',
-                }),
+                _matchesAnyGenre(
+                  m.genres,
+                  m.canonicalGenre,
+                  _movieMindbenderGenres,
+                ),
           )
           .toList(),
       9,
@@ -1171,15 +1236,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Thriller, crimen y giros inesperados',
       pool
           .where(
-            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
-              'thriller',
-              'crimen',
-              'acción',
-              'accion',
-              'misterio',
-              'ciencia ficción',
-              'ciencia ficcion',
-            }),
+            (s) => _matchesAnyGenre(
+              s.genres,
+              s.canonicalGenre,
+              _seriesThrillerGenres,
+            ),
           )
           .toList(),
       13,
@@ -1192,12 +1253,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Comedia, animación y episodios ligeros',
       pool
           .where(
-            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
-              'comedia',
-              'animación',
-              'animacion',
-              'familia',
-            }),
+            (s) => _matchesAnyGenre(
+              s.genres,
+              s.canonicalGenre,
+              _feelGoodGenres,
+            ),
           )
           .toList(),
       14,
@@ -1235,13 +1295,11 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       'Fantasía, ciencia ficción y aventura',
       pool
           .where(
-            (s) => _matchesAnyGenre(s.genres, s.canonicalGenre, {
-              'ciencia ficción',
-              'ciencia ficcion',
-              'fantasía',
-              'fantasia',
-              'aventura',
-            }),
+            (s) => _matchesAnyGenre(
+              s.genres,
+              s.canonicalGenre,
+              _seriesWorldsGenres,
+            ),
           )
           .toList(),
       17,

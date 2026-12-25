@@ -25,30 +25,99 @@ class ShaderManager {
     'iptv_ab_split.glsl',
   ];
 
+  static const String _stampFileName = '.kroma_shaders_stamp_v1';
+  static const String _stampValue = '14_shaders_v1';
+  static final RegExp _casSharpnessRegExp = RegExp(
+    r'#define\s+SHARPNESS\s+[0-9.\-]+',
+  );
+  static final RegExp _contrastSRegExp = RegExp(
+    r'#define\s+CONTRAST_S\s+[0-9.\-]+',
+  );
+  static final RegExp _vibranceRegExp = RegExp(
+    r'#define\s+VIBRANCE\s+[0-9.\-]+',
+  );
+  static final RegExp _blackFloorRegExp = RegExp(
+    r'#define\s+BLACK_FLOOR\s+[0-9.\-]+',
+  );
+  static final RegExp _splitXRegExp = RegExp(
+    r'#define\s+SPLIT_X\s+[0-9.\-]+',
+  );
+
   Directory? _shaderDir;
   String? _casTemplate;
   String? _colorGradeTemplate;
   String? _abSplitTemplate;
+  String? _lastCasKey;
+  String? _lastCasPath;
+  String? _lastColorGradeKey;
+  String? _lastColorGradePath;
+  String? _lastAbSplitKey;
+  String? _lastAbSplitPath;
   bool _initialized = false;
+  Future<void>? _initFuture;
 
-  Future<void> ensureInitialized() async {
-    if (_initialized && _shaderDir != null) return;
-    final supportDir = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(supportDir.path, 'kroma_shaders_v1'));
-    await dir.create(recursive: true);
+  Future<void> ensureInitialized() {
+    if (_initialized && _shaderDir != null) return Future<void>.value();
+    return _initFuture ??= _doInitialize();
+  }
 
-    for (final fileName in _bundledShaders) {
-      final content = await rootBundle.loadString('assets/shaders/$fileName');
-      final outFile = File(p.join(dir.path, fileName));
-      await outFile.writeAsString(content, flush: true);
+  Future<void> _doInitialize() async {
+    try {
+      final supportDir = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(supportDir.path, 'kroma_shaders_v1'));
+      await dir.create(recursive: true);
 
-      if (fileName == 'CAS-scaled.glsl') _casTemplate = content;
-      if (fileName == 'iptv_color_grade.glsl') _colorGradeTemplate = content;
-      if (fileName == 'iptv_ab_split.glsl') _abSplitTemplate = content;
+      final stampFile = File(p.join(dir.path, _stampFileName));
+      var allPresent = false;
+      if (await stampFile.exists()) {
+        try {
+          final existingStamp = (await stampFile.readAsString()).trim();
+          if (existingStamp == _stampValue) {
+            final checks = await Future.wait(
+              _bundledShaders.map((f) => File(p.join(dir.path, f)).exists()),
+            );
+            allPresent = checks.every((ok) => ok);
+          }
+        } catch (_) {
+          allPresent = false;
+        }
+      }
+
+      if (!allPresent) {
+        await Future.wait(
+          _bundledShaders.map((fileName) async {
+            final content = await rootBundle.loadString(
+              'assets/shaders/$fileName',
+            );
+            final outFile = File(p.join(dir.path, fileName));
+            await outFile.writeAsString(content);
+            if (fileName == 'CAS-scaled.glsl') _casTemplate = content;
+            if (fileName == 'iptv_color_grade.glsl') {
+              _colorGradeTemplate = content;
+            }
+            if (fileName == 'iptv_ab_split.glsl') _abSplitTemplate = content;
+          }),
+        );
+        await stampFile.writeAsString(_stampValue);
+      }
+
+      _shaderDir = dir;
+      _initialized = true;
+    } finally {
+      _initFuture = null;
     }
+  }
 
-    _shaderDir = dir;
-    _initialized = true;
+  Future<String> _loadTemplate(String fileName, String? cached) async {
+    if (cached != null) return cached;
+    final dir = _shaderDir;
+    if (dir != null) {
+      final diskFile = File(p.join(dir.path, fileName));
+      if (await diskFile.exists()) {
+        return diskFile.readAsString();
+      }
+    }
+    return rootBundle.loadString('assets/shaders/$fileName');
   }
 
   /// Returns an mpv-safe absolute path using forward slashes on Windows.
@@ -64,13 +133,21 @@ class ShaderManager {
   Future<String> writeCasShader(double sharpness) async {
     await ensureInitialized();
     final clamped = sharpness.clamp(0.0, 1.0);
-    final src = (_casTemplate ?? '').replaceFirst(
-      RegExp(r'#define\s+SHARPNESS\s+[0-9.\-]+'),
-      '#define SHARPNESS ${clamped.toStringAsFixed(3)}',
+    final key = clamped.toStringAsFixed(3);
+    if (_lastCasKey == key && _lastCasPath != null) {
+      return _lastCasPath!;
+    }
+    final tpl = _casTemplate ??= await _loadTemplate(
+      'CAS-scaled.glsl',
+      _casTemplate,
     );
+    final src = tpl.replaceFirst(_casSharpnessRegExp, '#define SHARPNESS $key');
     final file = File(p.join(_shaderDir!.path, 'CAS-scaled-live.glsl'));
-    await file.writeAsString(src, flush: true);
-    return file.path.replaceAll('\\', '/');
+    await file.writeAsString(src);
+    final path = file.path.replaceAll('\\', '/');
+    _lastCasKey = key;
+    _lastCasPath = path;
+    return path;
   }
 
   /// Writes a customized skin-safe vibrance + S-curve contrast + black-floor shader.
@@ -80,35 +157,47 @@ class ShaderManager {
     required double blackFloor,
   }) async {
     await ensureInitialized();
-    var src = _colorGradeTemplate ?? '';
-    src = src.replaceFirst(
-      RegExp(r'#define\s+CONTRAST_S\s+[0-9.\-]+'),
-      '#define CONTRAST_S ${contrastS.clamp(-0.2, 0.4).toStringAsFixed(3)}',
+    final cStr = contrastS.clamp(-0.2, 0.4).toStringAsFixed(3);
+    final vStr = vibrance.clamp(-0.3, 0.5).toStringAsFixed(3);
+    final bStr = blackFloor.clamp(0.0, 0.04).toStringAsFixed(4);
+    final key = '$cStr|$vStr|$bStr';
+    if (_lastColorGradeKey == key && _lastColorGradePath != null) {
+      return _lastColorGradePath!;
+    }
+    var src = _colorGradeTemplate ??= await _loadTemplate(
+      'iptv_color_grade.glsl',
+      _colorGradeTemplate,
     );
-    src = src.replaceFirst(
-      RegExp(r'#define\s+VIBRANCE\s+[0-9.\-]+'),
-      '#define VIBRANCE ${vibrance.clamp(-0.3, 0.5).toStringAsFixed(3)}',
-    );
-    src = src.replaceFirst(
-      RegExp(r'#define\s+BLACK_FLOOR\s+[0-9.\-]+'),
-      '#define BLACK_FLOOR ${blackFloor.clamp(0.0, 0.04).toStringAsFixed(4)}',
-    );
+    src = src.replaceFirst(_contrastSRegExp, '#define CONTRAST_S $cStr');
+    src = src.replaceFirst(_vibranceRegExp, '#define VIBRANCE $vStr');
+    src = src.replaceFirst(_blackFloorRegExp, '#define BLACK_FLOOR $bStr');
     final file = File(p.join(_shaderDir!.path, 'iptv_color_grade-live.glsl'));
-    await file.writeAsString(src, flush: true);
-    return file.path.replaceAll('\\', '/');
+    await file.writeAsString(src);
+    final path = file.path.replaceAll('\\', '/');
+    _lastColorGradeKey = key;
+    _lastColorGradePath = path;
+    return path;
   }
 
   /// Writes the A/B split compositor shader with exact horizontal split ratio.
   Future<String> writeAbSplitShader(double splitX) async {
     await ensureInitialized();
     final clamped = splitX.clamp(0.05, 0.95);
-    final src = (_abSplitTemplate ?? '').replaceAll(
-      RegExp(r'#define\s+SPLIT_X\s+[0-9.\-]+'),
-      '#define SPLIT_X ${clamped.toStringAsFixed(3)}',
+    final key = clamped.toStringAsFixed(3);
+    if (_lastAbSplitKey == key && _lastAbSplitPath != null) {
+      return _lastAbSplitPath!;
+    }
+    final tpl = _abSplitTemplate ??= await _loadTemplate(
+      'iptv_ab_split.glsl',
+      _abSplitTemplate,
     );
+    final src = tpl.replaceAll(_splitXRegExp, '#define SPLIT_X $key');
     final file = File(p.join(_shaderDir!.path, 'iptv_ab_split-live.glsl'));
-    await file.writeAsString(src, flush: true);
-    return file.path.replaceAll('\\', '/');
+    await file.writeAsString(src);
+    final path = file.path.replaceAll('\\', '/');
+    _lastAbSplitKey = key;
+    _lastAbSplitPath = path;
+    return path;
   }
 
   /// Formats an ordered shader list for `mpv`'s `glsl-shaders` property.

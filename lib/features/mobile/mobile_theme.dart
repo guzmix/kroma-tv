@@ -61,6 +61,11 @@ class OutlinedRankNumber extends StatelessWidget {
   final int rank;
   final double fontSize;
 
+  static final Paint _strokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.6
+    ..color = MobileColors.ink.withValues(alpha: 0.88);
+
   const OutlinedRankNumber({
     super.key,
     required this.rank,
@@ -80,10 +85,7 @@ class OutlinedRankNumber extends StatelessWidget {
             fontWeight: FontWeight.w700,
             height: 0.92,
             letterSpacing: -1.5,
-            foreground: Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 2.6
-              ..color = MobileColors.ink.withValues(alpha: 0.88),
+            foreground: _strokePaint,
           ),
         ),
         Text(
@@ -104,6 +106,9 @@ class OutlinedRankNumber extends StatelessWidget {
 
 /// Clean rounded dark container for IPTV channel logos with crisp fallback.
 class ChannelLogoTile extends StatelessWidget {
+  static final RegExp _bracketedRegex = RegExp(r'\([^)]*\)|\[[^\]]*\]');
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+
   final String? logoUrl;
   final String channelName;
   final double width;
@@ -122,13 +127,14 @@ class ChannelLogoTile extends StatelessWidget {
   });
 
   String get _initials {
-    final clean = channelName
-        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), '')
-        .trim();
-    final parts = clean.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    final clean = channelName.replaceAll(_bracketedRegex, '').trim();
+    final parts =
+        clean.split(_whitespaceRegex).where((p) => p.isNotEmpty).toList();
     if (parts.isEmpty) return 'TV';
     if (parts.length == 1) {
-      return parts.first.substring(0, parts.first.length.clamp(1, 3)).toUpperCase();
+      return parts.first
+          .substring(0, parts.first.length.clamp(1, 3))
+          .toUpperCase();
     }
     return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
   }
@@ -136,6 +142,8 @@ class ChannelLogoTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = logoUrl?.trim();
+    final cacheW = (width * 2).round().clamp(64, 240);
+    final cacheH = (height * 2).round().clamp(48, 180);
     return Container(
       width: width,
       height: height,
@@ -155,8 +163,13 @@ class ChannelLogoTile extends StatelessWidget {
           ? CachedNetworkImage(
               imageUrl: url,
               fit: BoxFit.contain,
-              memCacheWidth: (width * 2).round(),
-              fadeInDuration: const Duration(milliseconds: 140),
+              memCacheWidth: cacheW,
+              memCacheHeight: cacheH,
+              maxWidthDiskCache: cacheW,
+              maxHeightDiskCache: cacheH,
+              filterQuality: FilterQuality.low,
+              fadeInDuration: Duration.zero,
+              fadeOutDuration: Duration.zero,
               errorWidget: (_, _, _) => _FallbackLogoLabel(initials: _initials),
               placeholder: (_, _) => _FallbackLogoLabel(initials: _initials),
             )
@@ -196,6 +209,7 @@ class MobileMediaImage extends StatelessWidget {
   final double? height;
   final BoxFit fit;
   final double borderRadius;
+  final int? cacheWidth;
 
   const MobileMediaImage({
     super.key,
@@ -205,11 +219,14 @@ class MobileMediaImage extends StatelessWidget {
     this.height,
     this.fit = BoxFit.cover,
     this.borderRadius = 10,
+    this.cacheWidth,
   });
 
   @override
   Widget build(BuildContext context) {
     final url = imageUrl?.trim();
+    final memW = cacheWidth ??
+        (width != null ? (width! * 2).round().clamp(120, 720) : 320);
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
       child: Container(
@@ -220,8 +237,11 @@ class MobileMediaImage extends StatelessWidget {
             ? CachedNetworkImage(
                 imageUrl: url,
                 fit: fit,
-                memCacheWidth: width != null ? (width! * 2).round() : 420,
-                fadeInDuration: const Duration(milliseconds: 160),
+                memCacheWidth: memW,
+                maxWidthDiskCache: memW,
+                filterQuality: FilterQuality.low,
+                fadeInDuration: Duration.zero,
+                fadeOutDuration: Duration.zero,
                 errorWidget: (_, _, _) => _PlaceholderArt(title: fallbackTitle),
                 placeholder: (_, _) => const SizedBox.shrink(),
               )

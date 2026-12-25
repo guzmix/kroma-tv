@@ -13,7 +13,7 @@ import '../../../data/services/account_sync_service.dart';
 import '../../../data/services/warp_vpn_service.dart';
 import '../../../player/iptv_player_controller.dart';
 
-class TopHeaderBar extends ConsumerStatefulWidget {
+class TopHeaderBar extends ConsumerWidget {
   final FocusNode? headerFocusNode;
   final FocusOnKeyEventCallback? onHeaderKeyEvent;
   final FocusNode? liveTabFocusNode;
@@ -52,30 +52,7 @@ class TopHeaderBar extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<TopHeaderBar> createState() => _TopHeaderBarState();
-}
-
-class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
-  late DateTime _now;
-  Timer? _clockTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    _now = DateTime.now();
-    _clockTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (mounted) setState(() => _now = DateTime.now());
-    });
-  }
-
-  @override
-  void dispose() {
-    _clockTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final header = ref.watch(
       kromaControllerProvider.select(
         (s) => (
@@ -92,20 +69,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
       ),
     );
     final ctrl = ref.read(kromaControllerProvider.notifier);
-    final vpnSnap = ref.watch(warpVpnProvider);
-    final vpnCtrl = ref.read(warpVpnProvider.notifier);
-    final accountSnap = ref.watch(
-      accountSyncProvider.select(
-        (s) => (
-          isSignedIn: s.isSignedIn,
-          isSyncing: s.isSyncing,
-          email: s.session?.email,
-        ),
-      ),
-    );
 
-    final timeStr =
-        '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
     final activePl = header.activePlaylist;
     final activePlaylistLabel = activePl?.name ??
         (header.playlists.length > 1
@@ -115,10 +79,10 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 : 'Sin lista'));
 
     return Focus(
-      focusNode: widget.headerFocusNode,
+      focusNode: headerFocusNode,
       canRequestFocus: false,
       skipTraversal: true,
-      onKeyEvent: widget.onHeaderKeyEvent,
+      onKeyEvent: onHeaderKeyEvent,
       child: FocusTraversalGroup(
         child: Container(
           height: 56,
@@ -187,28 +151,28 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         _HeaderSectionTab(
-                          focusNode: widget.liveTabFocusNode,
+                          focusNode: liveTabFocusNode,
                           label: 'TV en directo',
                           active: header.activeSection == AppSection.live,
                           onTap: () => ctrl.setActiveSection(AppSection.live),
                         ),
                         const SizedBox(width: 2),
                         _HeaderSectionTab(
-                          focusNode: widget.moviesTabFocusNode,
+                          focusNode: moviesTabFocusNode,
                           label: 'Películas',
                           active: header.activeSection == AppSection.movies,
                           onTap: () => ctrl.setActiveSection(AppSection.movies),
                         ),
                         const SizedBox(width: 2),
                         _HeaderSectionTab(
-                          focusNode: widget.seriesTabFocusNode,
+                          focusNode: seriesTabFocusNode,
                           label: 'Series',
                           active: header.activeSection == AppSection.series,
                           onTap: () => ctrl.setActiveSection(AppSection.series),
                         ),
                         const SizedBox(width: 2),
                         _HeaderSectionTab(
-                          focusNode: widget.sportsTabFocusNode,
+                          focusNode: sportsTabFocusNode,
                           label: 'Deportes',
                           active: header.activeSection == AppSection.sports,
                           onTap: () => ctrl.setActiveSection(AppSection.sports),
@@ -221,39 +185,14 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
 
               const SizedBox(width: 10),
 
-              // Quiet tabular clock
-              Text(
-                timeStr,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.inkMuted,
-                ),
-              ),
+              // Quiet tabular clock (isolated so minute ticks never rebuild TopHeaderBar)
+              const _HeaderClock(),
 
               const SizedBox(width: 8),
 
-              // Quick 1-click Cloudflare WARP VPN toggle switch (long-press / right-click for settings)
+              // Quick 1-click Cloudflare WARP VPN toggle switch (isolated ConsumerWidget)
               _HeaderWarpSwitch(
-                snapshot: vpnSnap,
-                onToggle: () async {
-                  final handled = await vpnCtrl.toggle();
-                  if (!context.mounted) return;
-                  if (!handled) {
-                    widget.onOpenVpnSettings?.call();
-                    return;
-                  }
-                  final latest = ref.read(warpVpnProvider);
-                  if (latest.lastError != null && latest.lastError!.isNotEmpty) {
-                    ctrl.showToast('VPN WARP: ${latest.lastError}');
-                  } else if (latest.isConnected) {
-                    ctrl.showToast('VPN WARP conectada');
-                  } else if (!latest.isConnecting) {
-                    ctrl.showToast('VPN WARP desconectada');
-                  }
-                },
-                onOpenSettings: widget.onOpenVpnSettings,
+                onOpenSettings: onOpenVpnSettings,
               ),
 
               const SizedBox(width: 6),
@@ -266,7 +205,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   tooltip: 'Cambiar de lista IPTV',
                   onSelected: (value) {
                     if (value == -2) {
-                      widget.onOpenPlaylists();
+                      onOpenPlaylists();
                     } else if (value == -1) {
                       ctrl.selectPlaylist(null);
                     } else {
@@ -392,7 +331,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 padding: EdgeInsets.zero,
-                onPressed: widget.onOpenSearch,
+                onPressed: onOpenSearch,
               ),
 
               IconButton(
@@ -422,82 +361,36 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
-                  onPressed: widget.onOpenShortcuts,
+                  onPressed: onOpenShortcuts,
                 ),
                 IconButton(
-                  tooltip: widget.isOsFullscreen
+                  tooltip: isOsFullscreen
                       ? 'Salir de pantalla completa (F11)'
                       : 'Pantalla completa (F11)',
                   icon: Icon(
-                    widget.isOsFullscreen
+                    isOsFullscreen
                         ? Icons.fullscreen_exit_rounded
                         : Icons.fullscreen_rounded,
                     size: 20,
                   ),
-                  color: widget.isOsFullscreen
+                  color: isOsFullscreen
                       ? AppColors.ink
                       : AppColors.inkSecondary,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
-                  onPressed: widget.onToggleOsFullscreen,
+                  onPressed: onToggleOsFullscreen,
                 ),
               ],
 
-              if (widget.onOpenAccount != null)
-                IconButton(
-                  tooltip: accountSnap.isSignedIn
-                      ? 'Cuenta: ${accountSnap.email ?? ""}'
-                      : 'Cuenta y sincronización',
-                  icon: accountSnap.isSyncing
-                      ? const SizedBox(
-                          width: 15,
-                          height: 15,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: AppColors.signalAmber,
-                          ),
-                        )
-                      : Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Icon(
-                              accountSnap.isSignedIn
-                                  ? Icons.account_circle_rounded
-                                  : Icons.account_circle_outlined,
-                              size: 20,
-                              color: accountSnap.isSignedIn
-                                  ? AppColors.ink
-                                  : AppColors.inkSecondary,
-                            ),
-                            if (accountSnap.isSignedIn)
-                              Positioned(
-                                right: -1,
-                                bottom: -1,
-                                child: Container(
-                                  width: 7,
-                                  height: 7,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.playingGreen,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: AppColors.canvas,
-                                      width: 1.2,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: widget.onOpenAccount,
-                ),
+              if (onOpenAccount != null)
+                _HeaderAccountButton(onOpenAccount: onOpenAccount!),
 
               _FocusablePopupWrapper(
                 borderRadius: 20,
                 child: PopupMenuButton<String>(
-                  tooltip: widget.availableUpdateVersion != null
-                      ? 'Actualización disponible (v${widget.availableUpdateVersion})'
+                  tooltip: availableUpdateVersion != null
+                      ? 'Actualización disponible (v$availableUpdateVersion)'
                       : 'Opciones',
                   icon: Stack(
                     clipBehavior: Clip.none,
@@ -507,7 +400,7 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                         size: 19,
                         color: AppColors.inkSecondary,
                       ),
-                      if (widget.availableUpdateVersion != null)
+                      if (availableUpdateVersion != null)
                         Positioned(
                           right: -2,
                           top: -2,
@@ -524,11 +417,11 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                   ),
                   onSelected: (value) {
                     if (value == 'playlists') {
-                      widget.onOpenPlaylists();
+                      onOpenPlaylists();
                     } else if (value == 'vpn_settings') {
-                      widget.onOpenVpnSettings?.call();
+                      onOpenVpnSettings?.call();
                     } else if (value == 'stremio_addons') {
-                      widget.onOpenStremioAddons?.call();
+                      onOpenStremioAddons?.call();
                     } else if (value == 'hidden') {
                       ctrl.toggleShowHiddenGroups();
                     } else if (value == 'q_tv') {
@@ -548,254 +441,377 @@ class _TopHeaderBarState extends ConsumerState<TopHeaderBar> {
                     } else if (value == 'tv_direct_surface') {
                       ctrl.setAndroidDirectSurfaceMode(true);
                     } else if (value == 'check_updates') {
-                      widget.onCheckUpdates?.call();
+                      onCheckUpdates?.call();
                     }
                   },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(
-                      value: 'playlists',
-                      child: Text('Gestionar listas M3U / Xtream / EPG'),
-                    ),
-                    PopupMenuItem(
-                      value: 'vpn_settings',
-                      child: Row(
-                        children: [
-                          Icon(
-                            vpnSnap.isConnected
-                                ? Icons.verified_user_rounded
-                                : Icons.shield_outlined,
-                            size: 15,
-                            color: vpnSnap.isConnected
-                                ? AppColors.playingGreen
-                                : AppColors.inkSecondary,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            vpnSnap.isConnected
-                                ? 'VPN WARP (Conectada) · Configurar'
-                                : 'VPN rápida (Cloudflare WARP)',
-                          ),
-                        ],
+                  itemBuilder: (_) {
+                    final vpnConnected = ref.read(warpVpnProvider).isConnected;
+                    return [
+                      const PopupMenuItem(
+                        value: 'playlists',
+                        child: Text('Gestionar listas M3U / Xtream / EPG'),
                       ),
-                    ),
-                    const PopupMenuItem(
-                      value: 'stremio_addons',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.extension_outlined,
-                            size: 15,
-                            color: AppColors.inkSecondary,
-                          ),
-                          SizedBox(width: 8),
-                          Text('Addons externos (Stremio)'),
-                        ],
-                      ),
-                    ),
-                    PopupMenuItem(
-                      value: 'hidden',
-                      child: Text(
-                        header.showHiddenGroups
-                            ? 'Ocultar categorías escondidas'
-                            : 'Mostrar categorías ocultas',
-                      ),
-                    ),
-                    const PopupMenuDivider(),
-                    if (PlatformCapabilities.isDesktop) ...[
                       PopupMenuItem(
-                        value: 'q_auto',
+                        value: 'vpn_settings',
                         child: Row(
                           children: [
                             Icon(
-                              header.qualityPreset == VideoQualityPreset.auto
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
+                              vpnConnected
+                                  ? Icons.verified_user_rounded
+                                  : Icons.shield_outlined,
                               size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.auto
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
+                              color: vpnConnected
+                                  ? AppColors.playingGreen
+                                  : AppColors.inkSecondary,
                             ),
                             const SizedBox(width: 8),
-                            const Text('Mejora GPU automática'),
+                            Text(
+                              vpnConnected
+                                  ? 'VPN WARP (Conectada) · Configurar'
+                                  : 'VPN rápida (Cloudflare WARP)',
+                            ),
+                          ],
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        value: 'stremio_addons',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.extension_outlined,
+                              size: 15,
+                              color: AppColors.inkSecondary,
+                            ),
+                            SizedBox(width: 8),
+                            Text('Addons externos (Stremio)'),
                           ],
                         ),
                       ),
                       PopupMenuItem(
-                        value: 'q_lite',
-                        child: Row(
-                          children: [
-                            Icon(
-                              header.qualityPreset == VideoQualityPreset.lite
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.lite
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Mejora GPU ligera'),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'q_raw',
-                        child: Row(
-                          children: [
-                            Icon(
-                              header.qualityPreset ==
-                                      VideoQualityPreset.original
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.original
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Imagen original (sin shaders)'),
-                          ],
-                        ),
-                      ),
-                    ] else ...[
-                      PopupMenuItem(
-                        value: 'q_tv',
-                        child: Row(
-                          children: [
-                            Icon(
-                              header.qualityPreset ==
-                                      VideoQualityPreset.tvEnhance
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.tvEnhance
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Nitidez TV (CAS + Deblock)'),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'q_auto',
-                        child: Row(
-                          children: [
-                            Icon(
-                              header.qualityPreset == VideoQualityPreset.auto
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.auto
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Auto TV (según bitrate)'),
-                          ],
-                        ),
-                      ),
-                      PopupMenuItem(
-                        value: 'q_raw',
-                        child: Row(
-                          children: [
-                            Icon(
-                              header.qualityPreset ==
-                                      VideoQualityPreset.original
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color: header.qualityPreset ==
-                                      VideoQualityPreset.original
-                                  ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Imagen original (sin filtros)'),
-                          ],
+                        value: 'hidden',
+                        child: Text(
+                          header.showHiddenGroups
+                              ? 'Ocultar categorías escondidas'
+                              : 'Mostrar categorías ocultas',
                         ),
                       ),
                       const PopupMenuDivider(),
+                      if (PlatformCapabilities.isDesktop) ...[
+                        PopupMenuItem(
+                          value: 'q_auto',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset == VideoQualityPreset.auto
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.auto
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Mejora GPU automática'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'q_lite',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset == VideoQualityPreset.lite
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.lite
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Mejora GPU ligera'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'q_raw',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset ==
+                                        VideoQualityPreset.original
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.original
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Imagen original (sin shaders)'),
+                            ],
+                          ),
+                        ),
+                      ] else ...[
+                        PopupMenuItem(
+                          value: 'q_tv',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset ==
+                                        VideoQualityPreset.tvEnhance
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.tvEnhance
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Nitidez TV (CAS + Deblock)'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'q_auto',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset == VideoQualityPreset.auto
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.auto
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Auto TV (según bitrate)'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'q_raw',
+                          child: Row(
+                            children: [
+                              Icon(
+                                header.qualityPreset ==
+                                        VideoQualityPreset.original
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: header.qualityPreset ==
+                                        VideoQualityPreset.original
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Imagen original (sin filtros)'),
+                            ],
+                          ),
+                        ),
+                        const PopupMenuDivider(),
+                        PopupMenuItem(
+                          value: 'tv_gpu_fast',
+                          child: Row(
+                            children: [
+                              Icon(
+                                !PlatformCapabilities.androidDirectSurfaceMode
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: !PlatformCapabilities
+                                        .androidDirectSurfaceMode
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Motor hardware directo'),
+                            ],
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'tv_direct_surface',
+                          child: Row(
+                            children: [
+                              Icon(
+                                PlatformCapabilities.androidDirectSurfaceMode
+                                    ? Icons.check_rounded
+                                    : Icons.circle_outlined,
+                                size: 15,
+                                color: PlatformCapabilities
+                                        .androidDirectSurfaceMode
+                                    ? AppColors.signalAmber
+                                    : AppColors.inkMuted,
+                              ),
+                              const SizedBox(width: 8),
+                              const Text('Motor fluido (MediaCodec)'),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const PopupMenuDivider(),
                       PopupMenuItem(
-                        value: 'tv_gpu_fast',
+                        value: 'check_updates',
                         child: Row(
                           children: [
                             Icon(
-                              !PlatformCapabilities.androidDirectSurfaceMode
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
+                              Icons.system_update_alt_rounded,
                               size: 15,
-                              color: !PlatformCapabilities
-                                      .androidDirectSurfaceMode
+                              color: availableUpdateVersion != null
                                   ? AppColors.signalAmber
-                                  : AppColors.inkMuted,
+                                  : AppColors.inkSecondary,
                             ),
                             const SizedBox(width: 8),
-                            const Text('Motor hardware directo'),
+                            Text(
+                              availableUpdateVersion != null
+                                  ? 'Actualizar a v$availableUpdateVersion'
+                                  : 'Buscar actualizaciones (v${AppConstants.appVersion})',
+                              style: TextStyle(
+                                color: availableUpdateVersion != null
+                                    ? AppColors.signalAmber
+                                    : AppColors.ink,
+                                fontWeight: availableUpdateVersion != null
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
+                            ),
                           ],
                         ),
                       ),
-                      PopupMenuItem(
-                        value: 'tv_direct_surface',
-                        child: Row(
-                          children: [
-                            Icon(
-                              PlatformCapabilities.androidDirectSurfaceMode
-                                  ? Icons.check_rounded
-                                  : Icons.circle_outlined,
-                              size: 15,
-                              color:
-                                  PlatformCapabilities.androidDirectSurfaceMode
-                                      ? AppColors.signalAmber
-                                      : AppColors.inkMuted,
-                            ),
-                            const SizedBox(width: 8),
-                            const Text('Motor fluido (MediaCodec)'),
-                          ],
-                        ),
-                      ),
-                    ],
-                    const PopupMenuDivider(),
-                    PopupMenuItem(
-                      value: 'check_updates',
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.system_update_alt_rounded,
-                            size: 15,
-                            color: widget.availableUpdateVersion != null
-                                ? AppColors.signalAmber
-                                : AppColors.inkSecondary,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            widget.availableUpdateVersion != null
-                                ? 'Actualizar a v${widget.availableUpdateVersion}'
-                                : 'Buscar actualizaciones (v${AppConstants.appVersion})',
-                            style: TextStyle(
-                              color: widget.availableUpdateVersion != null
-                                  ? AppColors.signalAmber
-                                  : AppColors.ink,
-                              fontWeight: widget.availableUpdateVersion != null
-                                  ? FontWeight.w600
-                                  : FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                    ];
+                  },
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _HeaderClock extends StatefulWidget {
+  const _HeaderClock();
+
+  @override
+  State<_HeaderClock> createState() => _HeaderClockState();
+}
+
+class _HeaderClockState extends State<_HeaderClock> {
+  late DateTime _now;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _now = DateTime.now();
+    _scheduleNextMinute();
+  }
+
+  void _scheduleNextMinute() {
+    _timer?.cancel();
+    final now = DateTime.now();
+    final delayMs = ((60 - now.second) * 1000 - now.millisecond).clamp(
+      1000,
+      60000,
+    );
+    _timer = Timer(Duration(milliseconds: delayMs), () {
+      if (!mounted) return;
+      setState(() => _now = DateTime.now());
+      _scheduleNextMinute();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final timeStr =
+        '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
+    return Text(
+      timeStr,
+      style: const TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        fontFeatures: [FontFeature.tabularFigures()],
+        color: AppColors.inkMuted,
+      ),
+    );
+  }
+}
+
+class _HeaderAccountButton extends ConsumerWidget {
+  final VoidCallback onOpenAccount;
+
+  const _HeaderAccountButton({required this.onOpenAccount});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final accountSnap = ref.watch(
+      accountSyncProvider.select(
+        (s) => (
+          isSignedIn: s.isSignedIn,
+          isSyncing: s.isSyncing,
+          email: s.session?.email,
+        ),
+      ),
+    );
+    return IconButton(
+      tooltip: accountSnap.isSignedIn
+          ? 'Cuenta: ${accountSnap.email ?? ""}'
+          : 'Cuenta y sincronización',
+      icon: accountSnap.isSyncing
+          ? const SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: AppColors.signalAmber,
+              ),
+            )
+          : Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(
+                  accountSnap.isSignedIn
+                      ? Icons.account_circle_rounded
+                      : Icons.account_circle_outlined,
+                  size: 20,
+                  color: accountSnap.isSignedIn
+                      ? AppColors.ink
+                      : AppColors.inkSecondary,
+                ),
+                if (accountSnap.isSignedIn)
+                  Positioned(
+                    right: -1,
+                    bottom: -1,
+                    child: Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: AppColors.playingGreen,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: AppColors.canvas,
+                          width: 1.2,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+      visualDensity: VisualDensity.compact,
+      onPressed: onOpenAccount,
     );
   }
 }
@@ -830,7 +846,10 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 110),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
           decoration: BoxDecoration(
             color: _hasFocus
                 ? AppColors.surfaceLift
@@ -879,7 +898,10 @@ class _HeaderSectionTab extends StatelessWidget {
         alignment: Alignment.center,
         children: [
           AnimatedContainer(
-            duration: const Duration(milliseconds: 110),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 110),
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
               color: focused
@@ -921,19 +943,19 @@ class _HeaderSectionTab extends StatelessWidget {
   }
 }
 
-class _HeaderWarpSwitch extends StatelessWidget {
-  final WarpVpnSnapshot snapshot;
-  final VoidCallback onToggle;
+class _HeaderWarpSwitch extends ConsumerWidget {
   final VoidCallback? onOpenSettings;
 
   const _HeaderWarpSwitch({
-    required this.snapshot,
-    required this.onToggle,
     this.onOpenSettings,
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final snapshot = ref.watch(warpVpnProvider);
+    final vpnCtrl = ref.read(warpVpnProvider.notifier);
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
     final connected = snapshot.isConnected;
     final connecting = snapshot.isConnecting;
     const connectedGreen = AppColors.playingGreen;
@@ -953,10 +975,28 @@ class _HeaderWarpSwitch extends StatelessWidget {
         onSecondaryTap: onOpenSettings,
         onLongPress: onOpenSettings,
         child: TvFocusable(
-          onTap: onToggle,
+          onTap: () async {
+            final handled = await vpnCtrl.toggle();
+            if (!context.mounted) return;
+            if (!handled) {
+              onOpenSettings?.call();
+              return;
+            }
+            final latest = ref.read(warpVpnProvider);
+            if (latest.lastError != null && latest.lastError!.isNotEmpty) {
+              ctrl.showToast('VPN WARP: ${latest.lastError}');
+            } else if (latest.isConnected) {
+              ctrl.showToast('VPN WARP conectada');
+            } else if (!latest.isConnecting) {
+              ctrl.showToast('VPN WARP desconectada');
+            }
+          },
           ensureVisibleOnFocus: false,
           builder: (context, highlighted, focused) => AnimatedContainer(
-            duration: const Duration(milliseconds: 130),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 130),
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
             decoration: BoxDecoration(
               color: focused

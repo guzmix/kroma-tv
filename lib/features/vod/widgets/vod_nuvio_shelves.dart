@@ -60,16 +60,21 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
     canRequestFocus: false,
     skipTraversal: true,
   );
-  bool _hovered = false;
-  bool _canScrollLeft = false;
-  bool _canScrollRight = true;
+  final ValueNotifier<({bool hovered, bool left, bool right})> _arrowNotifier =
+      ValueNotifier<({bool hovered, bool left, bool right})>(
+    (hovered: false, left: false, right: true),
+  );
+  bool _hasScrollListener = false;
 
   @override
   void initState() {
     super.initState();
     widget.focusHandle?._focusLeftmost = _focusLeftmostItem;
-    _scrollCtrl.addListener(_syncArrowVisibility);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
+    if (!PlatformCapabilities.isAndroid) {
+      _hasScrollListener = true;
+      _scrollCtrl.addListener(_syncArrowVisibility);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
+    }
   }
 
   @override
@@ -81,7 +86,7 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       }
       widget.focusHandle?._focusLeftmost = _focusLeftmostItem;
     }
-    if (oldWidget.itemCount != widget.itemCount) {
+    if (_hasScrollListener && oldWidget.itemCount != widget.itemCount) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
     }
   }
@@ -119,11 +124,16 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
     final pos = _scrollCtrl.position;
     final left = pos.pixels > 8;
     final right = pos.pixels < (pos.maxScrollExtent - 8);
-    if (left != _canScrollLeft || right != _canScrollRight) {
-      setState(() {
-        _canScrollLeft = left;
-        _canScrollRight = right;
-      });
+    final cur = _arrowNotifier.value;
+    if (left != cur.left || right != cur.right) {
+      _arrowNotifier.value = (hovered: cur.hovered, left: left, right: right);
+    }
+  }
+
+  void _setHovered(bool hovered) {
+    final cur = _arrowNotifier.value;
+    if (cur.hovered != hovered) {
+      _arrowNotifier.value = (hovered: hovered, left: cur.left, right: cur.right);
     }
   }
 
@@ -146,7 +156,10 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       widget.focusHandle?._focusLeftmost = null;
     }
     _listFocusNode.dispose();
-    _scrollCtrl.removeListener(_syncArrowVisibility);
+    if (_hasScrollListener) {
+      _scrollCtrl.removeListener(_syncArrowVisibility);
+    }
+    _arrowNotifier.dispose();
     _scrollCtrl.dispose();
     super.dispose();
   }
@@ -267,28 +280,48 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                         SizedBox(width: isAndroid ? 12 : 14),
                     itemBuilder: widget.itemBuilder,
                   ),
-                  if (!isAndroid && _hovered && _canScrollLeft)
-                    Positioned(
-                      left: 8,
-                      top: 0,
-                      bottom: 16,
-                      child: Center(
-                        child: _ScrollArrowButton(
-                          icon: Icons.chevron_left_rounded,
-                          onTap: () => _scrollBy(-widget.itemScrollStep),
-                        ),
-                      ),
-                    ),
-                  if (!isAndroid && _hovered && _canScrollRight)
-                    Positioned(
-                      right: 8,
-                      top: 0,
-                      bottom: 16,
-                      child: Center(
-                        child: _ScrollArrowButton(
-                          icon: Icons.chevron_right_rounded,
-                          onTap: () => _scrollBy(widget.itemScrollStep),
-                        ),
+                  if (!isAndroid)
+                    Positioned.fill(
+                      child: ValueListenableBuilder<
+                          ({bool hovered, bool left, bool right})>(
+                        valueListenable: _arrowNotifier,
+                        builder: (context, arrows, _) {
+                          if (!arrows.hovered ||
+                              (!arrows.left && !arrows.right)) {
+                            return const SizedBox.shrink();
+                          }
+                          return Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              if (arrows.left)
+                                Positioned(
+                                  left: 8,
+                                  top: 0,
+                                  bottom: 16,
+                                  child: Center(
+                                    child: _ScrollArrowButton(
+                                      icon: Icons.chevron_left_rounded,
+                                      onTap: () =>
+                                          _scrollBy(-widget.itemScrollStep),
+                                    ),
+                                  ),
+                                ),
+                              if (arrows.right)
+                                Positioned(
+                                  right: 8,
+                                  top: 0,
+                                  bottom: 16,
+                                  child: Center(
+                                    child: _ScrollArrowButton(
+                                      icon: Icons.chevron_right_rounded,
+                                      onTap: () =>
+                                          _scrollBy(widget.itemScrollStep),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
                       ),
                     ),
                 ],
@@ -330,8 +363,8 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       child: isAndroid
           ? wrapped
           : MouseRegion(
-              onEnter: (_) => setState(() => _hovered = true),
-              onExit: (_) => setState(() => _hovered = false),
+              onEnter: (_) => _setHovered(true),
+              onExit: (_) => _setHovered(false),
               child: wrapped,
             ),
     );
@@ -340,6 +373,15 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
 
 /// Netflix-style outlined rank numeral tucked cleanly to the left of a poster card.
 class RankedPosterCard extends StatelessWidget {
+  static final Paint _top3StrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.6
+    ..color = AppColors.ink.withValues(alpha: 0.72);
+  static final Paint _defaultStrokePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.6
+    ..color = AppColors.inkMuted;
+
   final int rank;
   final Widget posterCard;
 
@@ -355,9 +397,6 @@ class RankedPosterCard extends StatelessWidget {
     final isDoubleDigit = rank >= 10;
     final numeralWidth = isDoubleDigit ? 78.0 : 54.0;
     final fontSize = isDoubleDigit ? 102.0 : 122.0;
-    final strokeColor = rank <= 3
-        ? AppColors.ink.withValues(alpha: 0.72)
-        : AppColors.inkMuted;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -383,10 +422,8 @@ class RankedPosterCard extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                         height: 0.82,
                         letterSpacing: isDoubleDigit ? -4.5 : -2.0,
-                        foreground: Paint()
-                          ..style = PaintingStyle.stroke
-                          ..strokeWidth = 2.6
-                          ..color = strokeColor,
+                        foreground:
+                            rank <= 3 ? _top3StrokePaint : _defaultStrokePaint,
                       ),
                     ),
                     Text(

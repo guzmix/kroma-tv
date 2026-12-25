@@ -42,7 +42,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       MethodChannel('com.kromatv.kroma_tv/remote');
   static const Duration _backLongPressDuration = Duration(milliseconds: 480);
 
-  bool _osdVisible = true;
+  final ValueNotifier<bool> _osdVisibleNotifier = ValueNotifier<bool>(true);
+  DateTime? _lastOsdHoverKickAt;
   bool _isOsFullscreen = false;
   bool _enteredOsFullscreenDirectlyFromGuide = false;
   Timer? _osdTimer;
@@ -188,6 +189,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _osdTimer?.cancel();
     _startupUpdateTimer?.cancel();
     _backHoldTimer?.cancel();
+    _osdVisibleNotifier.dispose();
     _rootFocusNode.dispose();
     _headerBarNode.dispose();
     _liveTabNode.dispose();
@@ -271,8 +273,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _dismissOsdControls() {
     _osdTimer?.cancel();
     _videoSurfaceNode.requestFocus();
-    if (_osdVisible && mounted) {
-      setState(() => _osdVisible = false);
+    if (_osdVisibleNotifier.value && mounted) {
+      _osdVisibleNotifier.value = false;
     }
   }
 
@@ -315,9 +317,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return true;
   }
 
-  void _kickOsdTimer({Duration duration = const Duration(seconds: 4)}) {
-    if (!_osdVisible && mounted) {
-      setState(() => _osdVisible = true);
+  void _kickOsdTimer({
+    Duration duration = const Duration(seconds: 4),
+    bool fromHover = false,
+  }) {
+    if (fromHover && _osdVisibleNotifier.value) {
+      final now = DateTime.now();
+      if (_lastOsdHoverKickAt != null &&
+          now.difference(_lastOsdHoverKickAt!) <
+              const Duration(milliseconds: 400)) {
+        return;
+      }
+      _lastOsdHoverKickAt = now;
+    }
+    if (!_osdVisibleNotifier.value && mounted) {
+      _osdVisibleNotifier.value = true;
     }
     _osdTimer?.cancel();
     _osdTimer = Timer(duration, () {
@@ -330,7 +344,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (_osdBarNode.hasFocus) {
         _videoSurfaceNode.requestFocus();
       }
-      setState(() => _osdVisible = false);
+      _osdVisibleNotifier.value = false;
     });
   }
 
@@ -1051,7 +1065,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.handled;
     }
 
-    if (_osdVisible &&
+    if (_osdVisibleNotifier.value &&
         !_osdBarNode.hasFocus &&
         (key == LogicalKeyboardKey.arrowDown ||
             key == LogicalKeyboardKey.arrowLeft ||
@@ -1317,7 +1331,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   _kickOsdTimer();
                 },
                 child: MouseRegion(
-                  onHover: (_) => _kickOsdTimer(),
+                  onHover: (_) => _kickOsdTimer(fromHover: true),
                   child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1327,51 +1341,63 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     child: Container(
                       color: Colors.black,
                       child: layout.hasActivePlayback
-                          ? Video(
-                              key: _videoKey,
-                              controller: ctrl.videoController,
-                              controls: NoVideoControls,
-                              fill: Colors.black,
-                              subtitleViewConfiguration: layout.subtitleSettings
-                                  .toSubtitleViewConfiguration(),
+                          ? RepaintBoundary(
+                              child: Video(
+                                key: _videoKey,
+                                controller: ctrl.videoController,
+                                controls: NoVideoControls,
+                                fill: Colors.black,
+                                subtitleViewConfiguration: layout.subtitleSettings
+                                    .toSubtitleViewConfiguration(),
+                              ),
                             )
                           : const SizedBox.shrink(),
                     ),
                   ),
                   const _PlayerBufferingOverlay(),
                   const _PlayerErrorBanner(),
-                  _PlayerVodSegmentLayer(
-                    osdVisible: _osdVisible,
-                    skipIntroFocusNode: _skipIntroFocusNode,
-                    nextEpisodeFocusNode: _nextEpisodeFocusNode,
-                    onSkipIntro: ctrl.skipIntro,
-                    onNextEpisode: ctrl.playNextEpisode,
-                    onMoveDownToOsd: _openAndFocusOsd,
-                    onVisibilityChanged: _handleVodSegmentVisibilityChanged,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _osdVisibleNotifier,
+                    builder: (context, osdVisible, _) =>
+                        _PlayerVodSegmentLayer(
+                      osdVisible: osdVisible,
+                      skipIntroFocusNode: _skipIntroFocusNode,
+                      nextEpisodeFocusNode: _nextEpisodeFocusNode,
+                      onSkipIntro: ctrl.skipIntro,
+                      onNextEpisode: ctrl.playNextEpisode,
+                      onMoveDownToOsd: _openAndFocusOsd,
+                      onVisibilityChanged: _handleVodSegmentVisibilityChanged,
+                    ),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     top: 0,
-                    child: OsdTopBackBar(
-                      visible: _osdVisible,
-                      onBack: _exitVideoPlayer,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _osdVisibleNotifier,
+                      builder: (context, osdVisible, _) => OsdTopBackBar(
+                        visible: osdVisible,
+                        onBack: _exitVideoPlayer,
+                      ),
                     ),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    child: OsdChannelBanner(
-                      visible: _osdVisible,
-                      isOsFullscreen: _isOsFullscreen,
-                      onToggleOsFullscreen: _toggleOsFullscreen,
-                      onTitleTap: _handleOsdTitleTap,
-                      osdBarFocusNode: _osdBarNode,
-                      titleFocusNode: _osdTitleNode,
-                      firstControlFocusNode: _osdFirstControlNode,
-                      playButtonFocusNode: _osdPlayButtonNode,
-                      onOsdKeyEvent: _handleOsdKeyEvent,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _osdVisibleNotifier,
+                      builder: (context, osdVisible, _) => OsdChannelBanner(
+                        visible: osdVisible,
+                        isOsFullscreen: _isOsFullscreen,
+                        onToggleOsFullscreen: _toggleOsFullscreen,
+                        onTitleTap: _handleOsdTitleTap,
+                        osdBarFocusNode: _osdBarNode,
+                        titleFocusNode: _osdTitleNode,
+                        firstControlFocusNode: _osdFirstControlNode,
+                        playButtonFocusNode: _osdPlayButtonNode,
+                        onOsdKeyEvent: _handleOsdKeyEvent,
+                      ),
                     ),
                   ),
                 ],

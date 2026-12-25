@@ -489,51 +489,41 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             return SliverList.separated(
               itemCount: events.length,
               separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (_, idx) => _CompactSportsCard(
-                event: events[idx],
-                nowLocal: nowLocal,
-                isMobile: widget.isMobile,
-                expandHeight: false,
-                onTap: () => _handleEventPrimaryAction(events[idx]),
+              itemBuilder: (_, idx) => RepaintBoundary(
+                child: _CompactSportsCard(
+                  event: events[idx],
+                  nowLocal: nowLocal,
+                  isMobile: widget.isMobile,
+                  expandHeight: false,
+                  onTap: () => _handleEventPrimaryAction(events[idx]),
+                ),
               ),
             );
           }
 
-          final rows = <List<SportEvent>>[];
-          for (var i = 0; i < events.length; i += columns) {
-            final end =
-                (i + columns < events.length) ? i + columns : events.length;
-            rows.add(events.sublist(i, end));
-          }
+          final cardWidth =
+              ((width - spacing * (columns - 1)) / columns).clamp(120.0, 900.0);
+          final textScale =
+              MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
+          final cardHeight = (cardWidth * 9 / 16) + (116.0 * textScale);
 
-          return SliverList.separated(
-            itemCount: rows.length,
-            separatorBuilder: (_, _) => const SizedBox(height: spacing),
-            itemBuilder: (_, rowIdx) {
-              final rowItems = rows[rowIdx];
-              return IntrinsicHeight(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var c = 0; c < columns; c++) ...[
-                      if (c > 0) const SizedBox(width: spacing),
-                      Expanded(
-                        child: c < rowItems.length
-                            ? _CompactSportsCard(
-                                event: rowItems[c],
-                                nowLocal: nowLocal,
-                                isMobile: widget.isMobile,
-                                expandHeight: true,
-                                onTap: () =>
-                                    _handleEventPrimaryAction(rowItems[c]),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ],
-                ),
-              );
-            },
+          return SliverGrid.builder(
+            itemCount: events.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              crossAxisSpacing: spacing,
+              mainAxisSpacing: spacing,
+              mainAxisExtent: cardHeight,
+            ),
+            itemBuilder: (_, idx) => RepaintBoundary(
+              child: _CompactSportsCard(
+                event: events[idx],
+                nowLocal: nowLocal,
+                isMobile: widget.isMobile,
+                expandHeight: true,
+                onTap: () => _handleEventPrimaryAction(events[idx]),
+              ),
+            ),
           );
         },
       ),

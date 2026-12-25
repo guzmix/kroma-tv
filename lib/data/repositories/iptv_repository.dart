@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -34,11 +33,14 @@ class ImportProgress {
 }
 
 class IptvRepository {
+  static final http.Client _sharedHttpClient = http.Client();
+
   final AppDatabase _db;
   final http.Client? xtreamHttpClient;
   final Duration xtreamTimeout;
   final Duration xtreamRetryBackoff;
   final int xtreamMaxAttempts;
+  final Map<String, Future<List<VodItem>>> _inFlightSeriesEpisodes = {};
 
   IptvRepository({
     AppDatabase? db,
@@ -219,6 +221,29 @@ class IptvRepository {
       final anyCached = await _db.getEpisodesForSeries(cleanName);
       if (anyCached.isNotEmpty) return anyCached;
     }
+
+    final flightKey = '${preferredPlaylistId ?? 0}|${cleanName.toLowerCase()}';
+    final inFlight = _inFlightSeriesEpisodes[flightKey];
+    if (inFlight != null) return inFlight;
+
+    final future = _fetchAndCacheSeriesEpisodes(
+      cleanName,
+      preferredPlaylistId: preferredPlaylistId,
+      seriesSummary: seriesSummary,
+    );
+    _inFlightSeriesEpisodes[flightKey] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlightSeriesEpisodes.remove(flightKey);
+    }
+  }
+
+  Future<List<VodItem>> _fetchAndCacheSeriesEpisodes(
+    String cleanName, {
+    int? preferredPlaylistId,
+    SeriesSummary? seriesSummary,
+  }) async {
 
     // Resolve the summary on-demand (also from the player path, which does not
     // pass one) so Xtream series can always fetch and cache their episodes.
@@ -449,19 +474,19 @@ class IptvRepository {
     String? secondary, {
     int limit = 15,
   }) {
-    final combined = <String>[
-      ...VodTaxonomy.parsePeopleList(primary),
-      ...VodTaxonomy.parsePeopleList(secondary),
-    ];
-    if (combined.isEmpty) return null;
     final seen = <String>{};
     final out = <String>[];
-    for (final name in combined) {
-      final key = VodTaxonomy.normalizePersonKey(name);
-      if (key.isEmpty || !seen.add(key)) continue;
-      out.add(name);
-      if (out.length >= limit) break;
+    void addFrom(String? raw) {
+      if (raw == null || raw.isEmpty || out.length >= limit) return;
+      for (final entry in VodTaxonomy.parsePeopleWithKeys(raw, limit: limit)) {
+        if (entry.key.isEmpty || !seen.add(entry.key)) continue;
+        out.add(entry.display);
+        if (out.length >= limit) break;
+      }
     }
+
+    addFrom(primary);
+    addFrom(secondary);
     return out.isEmpty ? null : out.join(', ');
   }
 
@@ -583,6 +608,7 @@ class IptvRepository {
 
     final newRank = VodTaxonomy.computeRankScore(
       cleanTitle: item.cleanTitle,
+      normalizedTitle: item.normalizedTitle,
       rawGroup: item.groupName,
       compositeRating: composite,
       imdbRating: imdbScore,
@@ -690,6 +716,7 @@ class IptvRepository {
 
     final newRank = VodTaxonomy.computeRankScore(
       cleanTitle: series.seriesName,
+      normalizedTitle: series.normalizedTitle,
       rawGroup: series.groupName,
       compositeRating: composite,
       imdbRating: imdbScore,
@@ -753,7 +780,7 @@ class IptvRepository {
 
     if (saved.type == PlaylistType.m3uUrl) {
       onProgress?.call(const ImportProgress('Descargando lista M3U...'));
-      final resp = await http
+      final resp = await _sharedHttpClient
           .get(
             Uri.parse(saved.urlOrPath),
             headers: {'User-Agent': saved.userAgent},
@@ -762,12 +789,11 @@ class IptvRepository {
       if (resp.statusCode != 200) {
         throw Exception('No se pudo descargar la lista M3U (HTTP ${resp.statusCode}).');
       }
-      final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
       onProgress?.call(
         const ImportProgress('Analizando TV, Películas y Series en segundo plano...'),
       );
-      final parsed = await M3uParser.parseAsync(
-        body,
+      final parsed = await M3uParser.parseBytesAsync(
+        resp.bodyBytes,
         playlistId: playlistId,
         defaultUserAgent: saved.userAgent,
       );
@@ -810,12 +836,11 @@ class IptvRepository {
         throw Exception('El archivo local no existe: ${saved.urlOrPath}');
       }
       final bytes = await file.readAsBytes();
-      final body = utf8.decode(bytes, allowMalformed: true);
       onProgress?.call(
         const ImportProgress('Analizando TV, Películas y Series en segundo plano...'),
       );
-      final parsed = await M3uParser.parseAsync(
-        body,
+      final parsed = await M3uParser.parseBytesAsync(
+        bytes,
         playlistId: playlistId,
         defaultUserAgent: saved.userAgent,
       );
@@ -916,7 +941,7 @@ class IptvRepository {
     void Function(ImportProgress progress)? onProgress,
   }) async {
     onProgress?.call(const ImportProgress('Descargando guía EPG XMLTV...'));
-    final resp = await http
+    final resp = await _sharedHttpClient
         .get(Uri.parse(epgUrl), headers: {'User-Agent': userAgent})
         .timeout(AppConstants.epgFetchTimeout);
     if (resp.statusCode != 200) {

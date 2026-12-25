@@ -78,6 +78,16 @@ class XtreamVodDetail {
 }
 
 class XtreamClient {
+  static final http.Client _sharedClient = http.Client();
+  static final RegExp _numericStreamIdRegex = RegExp(
+    r'^\d+(?:\.(?:ts|m3u8|mkv|mp4|avi))?$',
+    caseSensitive: false,
+  );
+  static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+  static final RegExp _invisibleCharsRegex = RegExp(
+    r'[\u200B-\u200F\u202A-\u202E\uFEFF]',
+  );
+
   /// Auto-detects Xtream Codes server credentials either from:
   /// 1) An M3U playlist URL like `http://host:8080/get.php?username=U&password=P&type=m3u_plus`, OR
   /// 2) Embedded channel stream URLs inside any custom/Dropbox/local M3U like:
@@ -131,8 +141,7 @@ class XtreamClient {
 
       if (user == null || pass == null || idPart == null) continue;
       // Last segment must be a numeric stream ID (optionally followed by .ts/.m3u8/.mkv/.mp4)
-      if (!RegExp(r'^\d+(?:\.(?:ts|m3u8|mkv|mp4|avi))?$', caseSensitive: false)
-          .hasMatch(idPart)) {
+      if (!_numericStreamIdRegex.hasMatch(idPart)) {
         continue;
       }
       // Exclude obvious static/CDN paths
@@ -188,11 +197,11 @@ class XtreamClient {
     Uri api(String action) =>
         Uri.parse('$base/player_api.php?username=$u&password=$p&action=$action');
 
-    final catResp = await http
+    final catResp = await _sharedClient
         .get(api('get_live_categories'), headers: headers)
         .timeout(AppConstants.playlistFetchTimeout);
     await Future<void>.delayed(const Duration(milliseconds: 250));
-    final streamsResp = await http
+    final streamsResp = await _sharedClient
         .get(api('get_live_streams'), headers: headers)
         .timeout(AppConstants.playlistFetchTimeout);
 
@@ -202,10 +211,77 @@ class XtreamClient {
       );
     }
 
-    final categoryNames = _parseCategoryMap(catResp);
-    final decodedStreams = jsonDecode(utf8.decode(streamsResp.bodyBytes));
+    final catBytes = catResp.statusCode == 200 ? catResp.bodyBytes : null;
+    final streamBytes = streamsResp.bodyBytes;
+    final channels = await Isolate.run(
+      () => _parseLiveChannelsPayload(
+        catBytes: catBytes,
+        streamBytes: streamBytes,
+        base: base,
+        username: username,
+        password: password,
+        playlistId: playlistId,
+        userAgent: userAgent,
+      ),
+    );
+
+    final vodItems = await fetchVodAndSeriesCatalog(
+      serverUrl: base,
+      username: username,
+      password: password,
+      playlistId: playlistId,
+      userAgent: userAgent,
+    );
+
+    final epgUrl = '$base/xmltv.php?username=$u&password=$p';
+    return XtreamFetchResult(
+      channels: channels,
+      vodItems: vodItems,
+      epgUrl: epgUrl,
+    );
+  }
+
+  static Map<String, String> _parseCategoryMapFromJson(String? rawJson) {
+    final map = <String, String>{};
+    if (rawJson == null || rawJson.isEmpty) return map;
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is List) {
+        for (final item in decoded) {
+          if (item is Map) {
+            final id = item['category_id']?.toString();
+            final name = item['category_name']?.toString();
+            if (id != null && name != null && name.isNotEmpty) {
+              map[id] = name;
+            }
+          }
+        }
+      }
+    } catch (e, st) {
+      AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
+    }
+    return map;
+  }
+
+  static List<Channel> _parseLiveChannelsPayload({
+    required List<int>? catBytes,
+    required List<int> streamBytes,
+    required String base,
+    required String username,
+    required String password,
+    required int playlistId,
+    required String userAgent,
+  }) {
+    final categoryNames = _parseCategoryMapFromJson(
+      catBytes != null ? utf8.decode(catBytes, allowMalformed: true) : null,
+    );
+    final decodedStreams = jsonDecode(
+      utf8.decode(streamBytes, allowMalformed: true),
+    );
     if (decodedStreams is! List) {
-      throw Exception('Respuesta Xtream inesperada (no es una lista de canales).');
+      throw Exception(
+        'Respuesta Xtream inesperada (no es una lista de canales).',
+      );
     }
 
     final channels = <Channel>[];
@@ -242,25 +318,11 @@ class XtreamClient {
       );
       numCounter++;
     }
-
-    final vodItems = await fetchVodAndSeriesCatalog(
-      serverUrl: base,
-      username: username,
-      password: password,
-      playlistId: playlistId,
-      userAgent: userAgent,
-    );
-
-    final epgUrl = '$base/xmltv.php?username=$u&password=$p';
-    return XtreamFetchResult(
-      channels: channels,
-      vodItems: vodItems,
-      epgUrl: epgUrl,
-    );
+    return channels;
   }
 
   /// Fetches BOTH Movies (`get_vod_streams`) AND Series (`get_series`) from an Xtream server,
-  /// parsing large JSON catalogs in a background isolate so UI never stutters.
+  /// decoding UTF-8 & parsing large JSON catalogs in a background isolate so UI never stutters.
   static Future<List<VodItem>> fetchVodAndSeriesCatalog({
     required String serverUrl,
     required String username,
@@ -276,13 +338,13 @@ class XtreamClient {
     Uri api(String action) =>
         Uri.parse('$base/player_api.php?username=$u&password=$p&action=$action');
 
-    Future<String?> safeGet(String action) async {
+    Future<List<int>?> safeGetBytes(String action) async {
       try {
-        final r = await http
+        final r = await _sharedClient
             .get(api(action), headers: headers)
             .timeout(const Duration(seconds: 45));
         if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
-          return utf8.decode(r.bodyBytes, allowMalformed: true);
+          return r.bodyBytes;
         }
       } catch (e, st) {
         AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
@@ -292,13 +354,13 @@ class XtreamClient {
 
     // Fetch sequentially with a polite pause so Xtream/Cloudflare anti-flood
     // WAFs never rate-limit the account on player_api.php.
-    final vodCatJson = await safeGet('get_vod_categories');
+    final vodCatBytes = await safeGetBytes('get_vod_categories');
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    final vodStreamsJson = await safeGet('get_vod_streams');
+    final vodStreamsBytes = await safeGetBytes('get_vod_streams');
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    final seriesCatJson = await safeGet('get_series_categories');
+    final seriesCatBytes = await safeGetBytes('get_series_categories');
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    final seriesJson = await safeGet('get_series');
+    final seriesBytes = await safeGetBytes('get_series');
 
     return Isolate.run(
       () => _parseVodAndSeriesPayloads(
@@ -307,10 +369,18 @@ class XtreamClient {
         password: password,
         playlistId: playlistId,
         userAgent: userAgent,
-        vodCatJson: vodCatJson,
-        vodStreamsJson: vodStreamsJson,
-        seriesCatJson: seriesCatJson,
-        seriesJson: seriesJson,
+        vodCatJson: vodCatBytes != null
+            ? utf8.decode(vodCatBytes, allowMalformed: true)
+            : null,
+        vodStreamsJson: vodStreamsBytes != null
+            ? utf8.decode(vodStreamsBytes, allowMalformed: true)
+            : null,
+        seriesCatJson: seriesCatBytes != null
+            ? utf8.decode(seriesCatBytes, allowMalformed: true)
+            : null,
+        seriesJson: seriesBytes != null
+            ? utf8.decode(seriesBytes, allowMalformed: true)
+            : null,
       ),
     );
   }
@@ -385,8 +455,10 @@ class XtreamClient {
               apiGenres: rawGenre,
             );
             final poster = (icon != null && icon.startsWith('http')) ? icon : null;
+            final normalizedTitle = ChannelNameNormalizer.normalize(cls.cleanTitle);
             final rankScore = VodTaxonomy.computeRankScore(
               cleanTitle: cls.cleanTitle,
+              normalizedTitle: normalizedTitle,
               rawGroup: group,
               tmdbRating: score,
               year: cls.year,
@@ -399,7 +471,7 @@ class XtreamClient {
                 contentType: MediaContentType.movie,
                 title: rawName,
                 cleanTitle: cls.cleanTitle,
-                normalizedTitle: ChannelNameNormalizer.normalize(cls.cleanTitle),
+                normalizedTitle: normalizedTitle,
                 groupName: group,
                 platform: platform,
                 canonicalGenre: canonicalGenre,
@@ -479,8 +551,10 @@ class XtreamClient {
               apiGenres: genre,
             );
             final poster = (cover != null && cover.startsWith('http')) ? cover : null;
+            final normalizedTitle = ChannelNameNormalizer.normalize(clean);
             final rankScore = VodTaxonomy.computeRankScore(
               cleanTitle: clean,
+              normalizedTitle: normalizedTitle,
               rawGroup: group,
               tmdbRating: score,
               year: year,
@@ -493,7 +567,7 @@ class XtreamClient {
                 contentType: MediaContentType.series,
                 title: rawName,
                 cleanTitle: clean,
-                normalizedTitle: ChannelNameNormalizer.normalize(clean),
+                normalizedTitle: normalizedTitle,
                 groupName: group,
                 platform: platform,
                 canonicalGenre: canonicalGenre,
@@ -568,59 +642,54 @@ class XtreamClient {
     );
     final hostLabel = _hostLabelOf(uri);
 
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     final attempts = maxAttempts < 1 ? 1 : maxAttempts;
     http.Response? resp;
     XtreamSeriesEpisodesException? lastError;
-    try {
-      for (var attempt = 1; attempt <= attempts; attempt++) {
-        try {
-          final candidate = await client
-              .get(uri, headers: {'User-Agent': userAgent})
-              .timeout(timeout);
-          if (candidate.statusCode == 200) {
-            resp = candidate;
-            break;
-          }
-          // Do NOT retry 400/403/404 with extra requests so we never trigger or
-          // extend provider anti-flood / rate-limit bans on player_api.php.
-          final transient = candidate.statusCode == 408 ||
-              candidate.statusCode == 429 ||
-              candidate.statusCode >= 500;
-          final statusError = XtreamSeriesEpisodesException(
-            transient
-                ? 'El proveedor no está disponible para cargar los episodios (HTTP ${candidate.statusCode} · $hostLabel). Inténtalo de nuevo.'
-                : 'El proveedor rechazó la carga de episodios (HTTP ${candidate.statusCode} · $hostLabel · id=$seriesId).',
-            statusCode: candidate.statusCode,
-          );
-          if (!transient) throw statusError;
-          lastError = statusError;
-        } on XtreamSeriesEpisodesException {
-          rethrow;
-        } on TimeoutException {
-          lastError = const XtreamSeriesEpisodesException(
-            'Tiempo de espera agotado al cargar los episodios. Comprueba tu conexión e inténtalo de nuevo.',
-          );
-        } on SocketException {
-          lastError = const XtreamSeriesEpisodesException(
-            'No se pudo conectar con el proveedor para cargar los episodios. Comprueba tu conexión.',
-          );
-        } on http.ClientException {
-          lastError = const XtreamSeriesEpisodesException(
-            'Se perdió la conexión al cargar los episodios. Inténtalo de nuevo.',
-          );
-        } on Exception {
-          lastError = const XtreamSeriesEpisodesException(
-            'No se pudieron cargar los episodios de esta serie. Inténtalo de nuevo.',
-          );
+    for (var attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        final candidate = await client
+            .get(uri, headers: {'User-Agent': userAgent})
+            .timeout(timeout);
+        if (candidate.statusCode == 200) {
+          resp = candidate;
+          break;
         }
-        if (attempt < attempts) {
-          await Future<void>.delayed(retryBackoff * (1 << (attempt - 1)));
-        }
+        // Do NOT retry 400/403/404 with extra requests so we never trigger or
+        // extend provider anti-flood / rate-limit bans on player_api.php.
+        final transient = candidate.statusCode == 408 ||
+            candidate.statusCode == 429 ||
+            candidate.statusCode >= 500;
+        final statusError = XtreamSeriesEpisodesException(
+          transient
+              ? 'El proveedor no está disponible para cargar los episodios (HTTP ${candidate.statusCode} · $hostLabel). Inténtalo de nuevo.'
+              : 'El proveedor rechazó la carga de episodios (HTTP ${candidate.statusCode} · $hostLabel · id=$seriesId).',
+          statusCode: candidate.statusCode,
+        );
+        if (!transient) throw statusError;
+        lastError = statusError;
+      } on XtreamSeriesEpisodesException {
+        rethrow;
+      } on TimeoutException {
+        lastError = const XtreamSeriesEpisodesException(
+          'Tiempo de espera agotado al cargar los episodios. Comprueba tu conexión e inténtalo de nuevo.',
+        );
+      } on SocketException {
+        lastError = const XtreamSeriesEpisodesException(
+          'No se pudo conectar con el proveedor para cargar los episodios. Comprueba tu conexión.',
+        );
+      } on http.ClientException {
+        lastError = const XtreamSeriesEpisodesException(
+          'Se perdió la conexión al cargar los episodios. Inténtalo de nuevo.',
+        );
+      } on Exception {
+        lastError = const XtreamSeriesEpisodesException(
+          'No se pudieron cargar los episodios de esta serie. Inténtalo de nuevo.',
+        );
       }
-    } finally {
-      if (ownsClient) client.close();
+      if (attempt < attempts) {
+        await Future<void>.delayed(retryBackoff * (1 << (attempt - 1)));
+      }
     }
 
     if (resp == null) {
@@ -763,7 +832,7 @@ class XtreamClient {
       final uri = Uri.parse(
         '$base/player_api.php?username=$u&password=$p&action=get_vod_info&vod_id=$vodId',
       );
-      final resp = await http
+      final resp = await _sharedClient
           .get(uri, headers: {'User-Agent': userAgent})
           .timeout(const Duration(seconds: 10));
       if (resp.statusCode != 200) return null;
@@ -786,7 +855,7 @@ class XtreamClient {
           (rel != null && rel.length >= 4) ? int.tryParse(rel.substring(0, 4)) : null;
       final runRaw = info['duration']?.toString() ?? info['episode_run_time']?.toString();
       final runtime = (runRaw != null && runRaw.trim().isNotEmpty)
-          ? (RegExp(r'^\d+$').hasMatch(runRaw.trim()) ? '${runRaw.trim()} min' : runRaw.trim())
+          ? (_digitsOnlyRegex.hasMatch(runRaw.trim()) ? '${runRaw.trim()} min' : runRaw.trim())
           : null;
 
       final rawCast =
@@ -814,28 +883,6 @@ class XtreamClient {
     }
   }
 
-  static Map<String, String> _parseCategoryMap(http.Response resp) {
-    final map = <String, String>{};
-    if (resp.statusCode != 200) return map;
-    try {
-      final decoded = jsonDecode(utf8.decode(resp.bodyBytes));
-      if (decoded is List) {
-        for (final item in decoded) {
-          if (item is Map) {
-            final id = item['category_id']?.toString();
-            final name = item['category_name']?.toString();
-            if (id != null && name != null && name.isNotEmpty) {
-              map[id] = name;
-            }
-          }
-        }
-      }
-    } catch (e, st) {
-      AppLog.swallowed('lib/data/parsers/xtream_client.dart: swallowed error', e, st);
-    }
-    return map;
-  }
-
   static double? _parseXtreamRating(dynamic rating10, dynamic rating5) {
     final r10 = double.tryParse(rating10?.toString().replaceAll(',', '.') ?? '');
     if (r10 != null && r10 > 0 && r10 <= 10) {
@@ -849,7 +896,7 @@ class XtreamClient {
   }
 
   static String _stripInvisible(String raw) =>
-      raw.replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\uFEFF]'), '').trim();
+      raw.replaceAll(_invisibleCharsRegex, '').trim();
 
   static String _hostLabelOf(Uri uri) {
     final portPart = uri.hasPort &&

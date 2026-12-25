@@ -20,30 +20,48 @@ class ChannelNameNormalizer {
     'ñ': 'n', 'ç': 'c',
   };
 
+  static final RegExp _displayNoiseRegExp = RegExp(
+    r'\s*\[(Geo-blocked|Not 24/7)\]',
+    caseSensitive: false,
+  );
+  static final RegExp _fullHdBadgeRegExp = RegExp(r'\bFULL\s*HD\b');
+  static final RegExp _hdBadgeRegExp = RegExp(r'\bHD\b');
+  static final RegExp _sdBadgeRegExp = RegExp(r'\bSD\b');
+
+  static String _foldAccentsLower(String lower) {
+    var hasNonAscii = false;
+    for (var i = 0; i < lower.length; i++) {
+      if (lower.codeUnitAt(i) >= 128) {
+        hasNonAscii = true;
+        break;
+      }
+    }
+    if (!hasNonAscii) return lower;
+    final sb = StringBuffer();
+    for (var i = 0; i < lower.length; i++) {
+      final code = lower.codeUnitAt(i);
+      if (code < 128) {
+        sb.writeCharCode(code);
+      } else {
+        final ch = lower[i];
+        sb.write(_accentMap[ch] ?? ch);
+      }
+    }
+    return sb.toString();
+  }
+
   /// Lowercases and strips accents while keeping spaces, for SQLite-safe search.
   /// SQLite `LOWER()` is ASCII-only, so `FÚTBOL` / `FÓRMULA 1` never match
   /// `'%fútbol%'` / `'%fórmula 1%'` unless both sides are folded first.
   static String foldForSearch(String raw) {
     if (raw.isEmpty) return '';
-    final lower = raw.toLowerCase();
-    final sb = StringBuffer();
-    for (var i = 0; i < lower.length; i++) {
-      final ch = lower[i];
-      sb.write(_accentMap[ch] ?? ch);
-    }
-    return sb.toString();
+    return _foldAccentsLower(raw.toLowerCase());
   }
 
   /// Produces a compact canonical key for fuzzy channel <-> XMLTV matching.
   static String normalize(String raw) {
     if (raw.isEmpty) return '';
-    var s = raw.toLowerCase().trim();
-    final sb = StringBuffer();
-    for (var i = 0; i < s.length; i++) {
-      final ch = s[i];
-      sb.write(_accentMap[ch] ?? ch);
-    }
-    s = sb.toString();
+    var s = _foldAccentsLower(raw.toLowerCase().trim());
     s = s.replaceAll(_atSuffixRegExp, '');
     s = s.replaceAll(_bracketsRegExp, ' ');
     s = s.replaceAll(_domainSuffixRegExp, '');
@@ -56,9 +74,8 @@ class ChannelNameNormalizer {
 
   /// Strips noisy brackets like [Geo-blocked] or (1080p) for cleaner display names.
   static String cleanDisplayName(String raw) {
-    return raw
-        .replaceAll(RegExp(r'\s*\[(Geo-blocked|Not 24/7)\]', caseSensitive: false), '')
-        .trim();
+    if (!raw.contains('[')) return raw.trim();
+    return raw.replaceAll(_displayNoiseRegExp, '').trim();
   }
 
   /// Extracts a quick pre-tune resolution tag from the M3U channel title.
@@ -69,11 +86,11 @@ class ChannelNameNormalizer {
     }
     if (upper.contains('1080') ||
         upper.contains('FHD') ||
-        RegExp(r'\bFULL\s*HD\b').hasMatch(upper)) {
+        _fullHdBadgeRegExp.hasMatch(upper)) {
       return 'FHD';
     }
-    if (upper.contains('720') || RegExp(r'\bHD\b').hasMatch(upper)) return 'HD';
-    if (upper.contains('576') || upper.contains('480') || RegExp(r'\bSD\b').hasMatch(upper)) {
+    if (upper.contains('720') || _hdBadgeRegExp.hasMatch(upper)) return 'HD';
+    if (upper.contains('576') || upper.contains('480') || _sdBadgeRegExp.hasMatch(upper)) {
       return 'SD';
     }
     return null;

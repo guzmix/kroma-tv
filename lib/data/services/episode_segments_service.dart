@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -101,11 +102,14 @@ typedef SegmentCacheWrite = Future<void> Function(
 class EpisodeSegmentsService {
   static const String introDbBaseUrl = 'https://api.introdb.app/segments';
   static const Duration requestTimeout = Duration(seconds: 4);
+  static const int _maxMemCacheEntries = 200;
 
   final http.Client _http;
   final SegmentCacheRead? readCache;
   final SegmentCacheWrite? writeCache;
-  final Map<String, EpisodeSegments> _memCache = {};
+  final LinkedHashMap<String, EpisodeSegments> _memCache =
+      LinkedHashMap<String, EpisodeSegments>();
+  final Map<String, Future<EpisodeSegments>> _inFlight = {};
 
   EpisodeSegmentsService({
     http.Client? httpClient,
@@ -119,6 +123,14 @@ class EpisodeSegmentsService {
     required int episode,
   }) =>
       '${imdbId.trim().toLowerCase()}|s$season|e$episode';
+
+  void _storeMem(String key, EpisodeSegments segments) {
+    _memCache.remove(key);
+    _memCache[key] = segments;
+    while (_memCache.length > _maxMemCacheEntries) {
+      _memCache.remove(_memCache.keys.first);
+    }
+  }
 
   Future<EpisodeSegments> fetchSegments({
     required String imdbId,
@@ -136,14 +148,40 @@ class EpisodeSegmentsService {
       episode: episode,
     );
 
-    final memHit = _memCache[key];
-    if (memHit != null) return memHit;
+    if (_memCache.containsKey(key)) {
+      final hit = _memCache.remove(key)!;
+      _memCache[key] = hit;
+      return hit;
+    }
 
+    final pending = _inFlight[key];
+    if (pending != null) return pending;
+
+    final future = _fetchSegmentsUncached(
+      key: key,
+      cleanImdb: cleanImdb,
+      season: season,
+      episode: episode,
+    );
+    _inFlight[key] = future;
+    try {
+      return await future;
+    } finally {
+      _inFlight.remove(key);
+    }
+  }
+
+  Future<EpisodeSegments> _fetchSegmentsUncached({
+    required String key,
+    required String cleanImdb,
+    required int season,
+    required int episode,
+  }) async {
     if (readCache != null) {
       try {
         final diskHit = await readCache!(key);
         if (diskHit != null) {
-          _memCache[key] = diskHit;
+          _storeMem(key, diskHit);
           return diskHit;
         }
       } catch (e, st) {
@@ -169,7 +207,7 @@ class EpisodeSegmentsService {
 
       if (resp.statusCode == 200) {
         final parsed = parseIntroDbJson(resp.body);
-        _memCache[key] = parsed;
+        _storeMem(key, parsed);
         if (writeCache != null) {
           try {
             await writeCache!(key, parsed);
@@ -181,7 +219,7 @@ class EpisodeSegmentsService {
       }
 
       if (resp.statusCode == 404) {
-        _memCache[key] = EpisodeSegments.empty;
+        _storeMem(key, EpisodeSegments.empty);
         if (writeCache != null) {
           try {
             await writeCache!(key, EpisodeSegments.empty);

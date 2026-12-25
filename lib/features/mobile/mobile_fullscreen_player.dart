@@ -50,41 +50,50 @@ class MobileFullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _MobileFullscreenPlayerScreenState
     extends ConsumerState<MobileFullscreenPlayerScreen> {
-  bool _osdVisible = true;
+  final ValueNotifier<bool> _osdVisible = ValueNotifier<bool>(true);
   bool _isLocked = false;
   Timer? _osdTimer;
-  double? _scrubValueSec;
+  DateTime? _lastOsdKickAt;
 
   @override
   void initState() {
     super.initState();
     unawaited(PlatformCapabilities.enterMobileLandscapeFullscreen());
-    _kickOsdTimer();
+    _kickOsdTimer(force: true);
   }
 
   @override
   void dispose() {
     _osdTimer?.cancel();
+    _osdVisible.dispose();
     unawaited(PlatformCapabilities.enterMobilePortraitMode());
     super.dispose();
   }
 
-  void _kickOsdTimer() {
+  void _kickOsdTimer({bool force = false}) {
+    final now = DateTime.now();
+    if (!force &&
+        _osdVisible.value &&
+        _lastOsdKickAt != null &&
+        now.difference(_lastOsdKickAt!) < const Duration(milliseconds: 400)) {
+      return;
+    }
+    _lastOsdKickAt = now;
     _osdTimer?.cancel();
-    if (!_osdVisible && mounted) {
-      setState(() => _osdVisible = true);
+    if (!_osdVisible.value) {
+      _osdVisible.value = true;
     }
     _osdTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _osdVisible = false);
+      if (mounted) _osdVisible.value = false;
     });
   }
 
   void _toggleOsd() {
-    if (_osdVisible) {
+    if (_osdVisible.value) {
       _osdTimer?.cancel();
-      setState(() => _osdVisible = false);
+      _osdVisible.value = false;
     } else {
-      _kickOsdTimer();
+      _kickOsdTimer(force: true);
     }
   }
 
@@ -137,7 +146,7 @@ class _MobileFullscreenPlayerScreenState
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_isLocked) {
-          _kickOsdTimer();
+          _kickOsdTimer(force: true);
           return;
         }
         _exitPlayer();
@@ -150,41 +159,54 @@ class _MobileFullscreenPlayerScreenState
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Native libmpv video surface (never rebuilds on 1s position ticks)
-              Video(
-                controller: ctrl.videoController,
-                controls: NoVideoControls,
-                fill: Colors.black,
+              // Native libmpv video surface (isolated from OSD / scrub / 1s ticks)
+              RepaintBoundary(
+                child: Video(
+                  controller: ctrl.videoController,
+                  controls: NoVideoControls,
+                  fill: Colors.black,
+                ),
               ),
 
               // Buffering indicator (isolated via ref.select)
               const _MobileBufferingIndicator(),
 
-              // Skip Intro / Next Episode overlay for Series (isolated via ref.select)
+              // Skip Intro / Next Episode overlay for Series (isolated via ValueNotifier + ref.select)
               if (!_isLocked)
-                _MobileVodSegmentLayer(
-                  osdVisible: _osdVisible,
-                  onSkipIntro: ctrl.skipIntro,
-                  onNextEpisode: ctrl.playNextEpisode,
+                ValueListenableBuilder<bool>(
+                  valueListenable: _osdVisible,
+                  builder: (_, osdVisible, _) => _MobileVodSegmentLayer(
+                    osdVisible: osdVisible,
+                    onSkipIntro: ctrl.skipIntro,
+                    onNextEpisode: ctrl.playNextEpisode,
+                  ),
                 ),
 
-              // Touch controls overlay
-              AnimatedOpacity(
-                opacity: _osdVisible ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 180),
-                child: IgnorePointer(
-                  ignoring: !_osdVisible,
-                  child: _isLocked
-                      ? _buildLockedOverlay()
-                      : _buildControlsOverlay(
-                          context: context,
-                          ctrl: ctrl,
-                          isVod: isVod,
-                          isPlaying: playerState.isPlaying,
-                          isMuted: playerState.isMuted,
-                          title: title,
-                          subtitle: subtitle,
-                        ),
+              // Touch controls overlay (isolated via ValueListenableBuilder)
+              ValueListenableBuilder<bool>(
+                valueListenable: _osdVisible,
+                builder: (context, osdVisible, _) => RepaintBoundary(
+                  child: AnimatedOpacity(
+                    opacity: osdVisible ? 1.0 : 0.0,
+                    duration: AppMotion.duration(
+                      context,
+                      const Duration(milliseconds: 180),
+                    ),
+                    child: IgnorePointer(
+                      ignoring: !osdVisible,
+                      child: _isLocked
+                          ? _buildLockedOverlay()
+                          : _buildControlsOverlay(
+                              context: context,
+                              ctrl: ctrl,
+                              isVod: isVod,
+                              isPlaying: playerState.isPlaying,
+                              isMuted: playerState.isMuted,
+                              title: title,
+                              subtitle: subtitle,
+                            ),
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -203,7 +225,7 @@ class _MobileFullscreenPlayerScreenState
           child: FilledButton.icon(
             onPressed: () {
               setState(() => _isLocked = false);
-              _kickOsdTimer();
+              _kickOsdTimer(force: true);
             },
             style: FilledButton.styleFrom(
               backgroundColor: Colors.black87,
@@ -295,7 +317,7 @@ class _MobileFullscreenPlayerScreenState
                       );
                       return IconButton(
                         onPressed: () {
-                          _kickOsdTimer();
+                          _kickOsdTimer(force: true);
                           final s = ref.read(kromaControllerProvider);
                           final media = isVod && s.playingVod != null
                               ? CastController.fromVod(
@@ -327,7 +349,7 @@ class _MobileFullscreenPlayerScreenState
                   ),
                   IconButton(
                     onPressed: () {
-                      _kickOsdTimer();
+                      _kickOsdTimer(force: true);
                       showDialog<void>(
                         context: context,
                         builder: (_) => const AudioSubtitleDialog(),
@@ -342,7 +364,7 @@ class _MobileFullscreenPlayerScreenState
                   IconButton(
                     onPressed: () {
                       setState(() => _isLocked = true);
-                      _kickOsdTimer();
+                      _kickOsdTimer(force: true);
                     },
                     tooltip: 'Bloquear pantalla',
                     icon: const Icon(
@@ -364,7 +386,7 @@ class _MobileFullscreenPlayerScreenState
                       icon: Icons.replay_10_rounded,
                       onTap: () {
                         ctrl.seekRelative(const Duration(seconds: -10));
-                        _kickOsdTimer();
+                        _kickOsdTimer(force: true);
                       },
                     )
                   else
@@ -372,7 +394,7 @@ class _MobileFullscreenPlayerScreenState
                       icon: Icons.skip_previous_rounded,
                       onTap: () {
                         ctrl.zapRelative(-1);
-                        _kickOsdTimer();
+                        _kickOsdTimer(force: true);
                       },
                     ),
                   const SizedBox(width: 28),
@@ -383,7 +405,7 @@ class _MobileFullscreenPlayerScreenState
                     large: true,
                     onTap: () {
                       ctrl.togglePlayPause();
-                      _kickOsdTimer();
+                      _kickOsdTimer(force: true);
                     },
                   ),
                   const SizedBox(width: 28),
@@ -392,7 +414,7 @@ class _MobileFullscreenPlayerScreenState
                       icon: Icons.forward_10_rounded,
                       onTap: () {
                         ctrl.seekRelative(const Duration(seconds: 10));
-                        _kickOsdTimer();
+                        _kickOsdTimer(force: true);
                       },
                     )
                   else
@@ -400,7 +422,7 @@ class _MobileFullscreenPlayerScreenState
                       icon: Icons.skip_next_rounded,
                       onTap: () {
                         ctrl.zapRelative(1);
-                        _kickOsdTimer();
+                        _kickOsdTimer(force: true);
                       },
                     ),
                 ],
@@ -411,15 +433,10 @@ class _MobileFullscreenPlayerScreenState
               // Bottom bar (VOD scrub bar OR Live TV status bar)
               if (isVod)
                 _MobileVodScrubBar(
-                  scrubValueSec: _scrubValueSec,
-                  onScrubChanged: (v) {
-                    setState(() => _scrubValueSec = v);
-                    _kickOsdTimer();
-                  },
-                  onScrubEnd: (v) {
-                    setState(() => _scrubValueSec = null);
-                    ctrl.seekTo(Duration(seconds: v.round()));
-                    _kickOsdTimer();
+                  onUserInteraction: _kickOsdTimer,
+                  onSeekCommit: (sec) {
+                    ctrl.seekTo(Duration(seconds: sec.round()));
+                    _kickOsdTimer(force: true);
                   },
                 )
               else
@@ -447,7 +464,7 @@ class _MobileFullscreenPlayerScreenState
                     IconButton(
                       onPressed: () {
                         ctrl.toggleMute();
-                        _kickOsdTimer();
+                        _kickOsdTimer(force: true);
                       },
                       icon: Icon(
                         isMuted
@@ -586,19 +603,24 @@ class _MobileVodSegmentLayer extends ConsumerWidget {
   }
 }
 
-class _MobileVodScrubBar extends ConsumerWidget {
-  final double? scrubValueSec;
-  final ValueChanged<double> onScrubChanged;
-  final ValueChanged<double> onScrubEnd;
+class _MobileVodScrubBar extends ConsumerStatefulWidget {
+  final VoidCallback onUserInteraction;
+  final ValueChanged<double> onSeekCommit;
 
   const _MobileVodScrubBar({
-    required this.scrubValueSec,
-    required this.onScrubChanged,
-    required this.onScrubEnd,
+    required this.onUserInteraction,
+    required this.onSeekCommit,
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_MobileVodScrubBar> createState() => _MobileVodScrubBarState();
+}
+
+class _MobileVodScrubBarState extends ConsumerState<_MobileVodScrubBar> {
+  double? _scrubValueSec;
+
+  @override
+  Widget build(BuildContext context) {
     final timing = ref.watch(
       kromaControllerProvider.select(
         (s) => (
@@ -610,7 +632,7 @@ class _MobileVodScrubBar extends ConsumerWidget {
     final totalSec = timing.duration.inSeconds.toDouble();
     if (totalSec <= 0) return const SizedBox.shrink();
     final currentSec =
-        (scrubValueSec ?? timing.position.inSeconds.toDouble())
+        (_scrubValueSec ?? timing.position.inSeconds.toDouble())
             .clamp(0.0, totalSec);
 
     return Column(
@@ -630,8 +652,14 @@ class _MobileVodScrubBar extends ConsumerWidget {
             value: currentSec,
             min: 0,
             max: totalSec,
-            onChanged: onScrubChanged,
-            onChangeEnd: onScrubEnd,
+            onChanged: (v) {
+              setState(() => _scrubValueSec = v);
+              widget.onUserInteraction();
+            },
+            onChangeEnd: (v) {
+              setState(() => _scrubValueSec = null);
+              widget.onSeekCommit(v);
+            },
           ),
         ),
         Padding(
@@ -643,6 +671,7 @@ class _MobileVodScrubBar extends ConsumerWidget {
                 style: const TextStyle(
                   fontFamily: AppFonts.sans,
                   fontSize: 12,
+                  fontFeatures: [FontFeature.tabularFigures()],
                   color: MobileColors.ink,
                 ),
               ),
