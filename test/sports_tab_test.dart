@@ -980,6 +980,205 @@ void main() {
     );
 
     test(
+      'rejects delayed replays, studio shows, and previous-year archive games while matching true live broadcasts and generic competition blocks',
+      () {
+        final kickoff = DateTime.utc(2026, 12, 25, 22, 30);
+        final nowUtc = DateTime.utc(2026, 12, 25, 23, 15);
+
+        final liveNflEvent = SportEvent(
+          id: 'nfl-broncos-bills-2026',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          title: 'Denver Broncos - Buffalo Bills',
+          homeTeam: 'Denver Broncos',
+          awayTeam: 'Buffalo Bills',
+          homeScore: '14',
+          awayScore: '10',
+          statusDetail: 'Q2 07:12',
+          startTimeUtc: kickoff,
+          endTimeUtc: kickoff.add(const Duration(hours: 3, minutes: 15)),
+          status: SportEventStatus.live,
+          officialBroadcasts: const ['Netflix'],
+          searchQuery: 'Broncos',
+        );
+
+        final nflNetwork = _makeChannel(
+          id: 10,
+          name: 'NFL NETWORK FHD',
+          tvgId: 'nflnet.us',
+        );
+        final studioChannel = _makeChannel(
+          id: 11,
+          name: 'NFL STUDIO HD',
+          tvgId: 'nflstudio.us',
+        );
+        final archiveChannel = _makeChannel(
+          id: 12,
+          name: 'NFL CLASSICS HD',
+          tvgId: 'nflarchive.us',
+        );
+
+        // Case 1 (user bug): NFL NETWORK airs 2025 Rams@Seahawks at 23:15 and
+        // delayed replays of Bills@Broncos at 01:00 and 09:00 next day; studio
+        // channel airs NFL GameDay mentioning both teams in description; archive
+        // channel airs "2025: Buffalo Bills at Denver Broncos" in 2026.
+        final badEpgMap = <String, List<EpgProgram>>{
+          'nflnet.us': [
+            EpgProgram(
+              epgChannelId: 'nflnet.us',
+              normalizedChannelKey: 'nflnetwork',
+              title: '2025: Los Angeles Rams at Seattle Seahawks',
+              description: 'Next up: Buffalo Bills at Denver Broncos replay.',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 25, 22, 0)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 25, 23, 30)
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'nflnet.us',
+              normalizedChannelKey: 'nflnetwork',
+              title: 'Buffalo Bills at Denver Broncos',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 26, 1, 0)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 26, 4, 0)
+                  .millisecondsSinceEpoch,
+            ),
+            EpgProgram(
+              epgChannelId: 'nflnet.us',
+              normalizedChannelKey: 'nflnetwork',
+              title: 'Buffalo Bills at Denver Broncos',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 26, 9, 0)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 26, 12, 0)
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+          'nflstudio.us': [
+            EpgProgram(
+              epgChannelId: 'nflstudio.us',
+              normalizedChannelKey: 'nflstudio',
+              title: 'NFL GameDay',
+              description:
+                  'Live studio breakdown of Buffalo Bills vs Denver Broncos.',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 25, 22, 0)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 25, 23, 30)
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+          'nflarchive.us': [
+            EpgProgram(
+              epgChannelId: 'nflarchive.us',
+              normalizedChannelKey: 'nflclassics',
+              title: '2025: Buffalo Bills at Denver Broncos',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 25, 22, 25)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 26, 1, 30)
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final noMatchMerged = SportsEventsService.mergeApiAndEpgEvents(
+          apiEvents: [liveNflEvent],
+          channels: [nflNetwork, studioChannel, archiveChannel],
+          sportsEpgWindowMap: badEpgMap,
+          nowUtc: nowUtc,
+        );
+        expect(noMatchMerged, hasLength(1));
+        expect(noMatchMerged.first.matchedChannels, isEmpty);
+        expect(noMatchMerged.first.hasChannels, isFalse);
+        expect(noMatchMerged.first.officialBroadcasts, ['Netflix']);
+
+        // Case 2: real live broadcast + generic competition block with teams in
+        // description MUST match, and duplicate slots on the same channel pick
+        // the program closest to kickoff without duplicating variants.
+        final realDirectCh = _makeChannel(
+          id: 20,
+          name: 'M+ Deportes FHD',
+          tvgId: 'mdep.es',
+        );
+        final genericBlockCh = _makeChannel(
+          id: 21,
+          name: 'ESPN FHD',
+          tvgId: 'espn.es',
+        );
+        final closestProgram = EpgProgram(
+          epgChannelId: 'mdep.es',
+          normalizedChannelKey: 'mdeportes',
+          title: 'DIRECTO: Denver Broncos vs Buffalo Bills',
+          category: 'Sports',
+          startUtcMs: DateTime.utc(2026, 12, 25, 22, 25)
+              .millisecondsSinceEpoch,
+          endUtcMs: DateTime.utc(2026, 12, 26, 1, 40).millisecondsSinceEpoch,
+        );
+        final earlierProgram = EpgProgram(
+          epgChannelId: 'mdep.es',
+          normalizedChannelKey: 'mdeportes',
+          title: 'DIRECTO: Denver Broncos vs Buffalo Bills',
+          category: 'Sports',
+          startUtcMs: DateTime.utc(2026, 12, 25, 21, 45)
+              .millisecondsSinceEpoch,
+          endUtcMs: DateTime.utc(2026, 12, 26, 1, 30).millisecondsSinceEpoch,
+        );
+        final goodEpgMap = <String, List<EpgProgram>>{
+          ...badEpgMap,
+          'mdep.es': [earlierProgram, closestProgram],
+          'espn.es': [
+            EpgProgram(
+              epgChannelId: 'espn.es',
+              normalizedChannelKey: 'espn',
+              title: 'DIRECTO NFL',
+              description: 'Partido en directo: Denver Broncos vs Buffalo Bills',
+              category: 'Sports',
+              startUtcMs: DateTime.utc(2026, 12, 25, 22, 25)
+                  .millisecondsSinceEpoch,
+              endUtcMs: DateTime.utc(2026, 12, 26, 1, 30)
+                  .millisecondsSinceEpoch,
+            ),
+          ],
+        };
+
+        final matched = SportsEventsService.mergeApiAndEpgEvents(
+          apiEvents: [liveNflEvent],
+          channels: [
+            nflNetwork,
+            studioChannel,
+            archiveChannel,
+            realDirectCh,
+            genericBlockCh,
+          ],
+          sportsEpgWindowMap: goodEpgMap,
+          nowUtc: nowUtc,
+        );
+        expect(matched, hasLength(1));
+        expect(matched.first.matchedChannels, hasLength(2));
+        final mdepGroup = matched.first.matchedChannels.firstWhere(
+          (g) => g.primaryChannel.id == 20,
+        );
+        expect(mdepGroup.versionCount, 1);
+        expect(
+          mdepGroup.matchedProgram?.startUtcMs,
+          closestProgram.startUtcMs,
+        );
+        expect(
+          matched.first.matchedChannels.any((g) => g.primaryChannel.id == 21),
+          isTrue,
+        );
+        expect(
+          matched.first.matchedChannels.any((g) => g.primaryChannel.id == 10),
+          isFalse,
+        );
+      },
+    );
+
+    test(
       'persists API sports batch in SharedPreferences and hydrates stale-while-revalidate snapshot merged with local EPG',
       () async {
         SharedPreferences.setMockInitialValues({});
@@ -1252,6 +1451,22 @@ void main() {
         expect(find.textContaining('DAZN 1 (3)'), findsNothing);
         expect(find.text('Ver ahora'), findsNothing);
         expect(find.text('Buscar canal'), findsNothing);
+
+        // Compact sports card paints its rounded border via foregroundDecoration
+        // on top of the clipped artwork so full-bleed corners never bleed over
+        // the border.
+        final cardContainer = tester
+            .widgetList<AnimatedContainer>(find.byType(AnimatedContainer))
+            .where((c) => c.clipBehavior == Clip.antiAlias)
+            .first;
+        expect(
+          (cardContainer.decoration as BoxDecoration?)?.border,
+          isNull,
+        );
+        expect(
+          (cardContainer.foregroundDecoration as BoxDecoration?)?.border,
+          isNotNull,
+        );
 
         // Clean broken channel prefixes like "() M+ VAMOS"
         expect(

@@ -432,12 +432,36 @@ int _compareChannelPriority(
   return (a.id ?? 0).compareTo(b.id ?? 0);
 }
 
+/// Picks the single highest-priority variant from [catalogChannels] for each
+/// logical key in [targetKeys], ignoring every unrelated channel so scanning
+/// 30k+ IPTV channels allocates O(|targetKeys|) memory instead of O(N).
+Map<String, Channel> resolvePreferredHomeChannelsByKey({
+  required Set<String> targetKeys,
+  required List<Channel> catalogChannels,
+  required Map<String, int> groupPriorityMap,
+}) {
+  if (targetKeys.isEmpty || catalogChannels.isEmpty) return const {};
+  final bestByKey = <String, Channel>{};
+  for (final ch in catalogChannels) {
+    if (ch.isHidden) continue;
+    final key = logicalHomeChannelKey(ch);
+    if (key.isEmpty || !targetKeys.contains(key)) continue;
+    final existing = bestByKey[key];
+    if (existing == null ||
+        _compareChannelPriority(ch, existing, groupPriorityMap) < 0) {
+      bestByKey[key] = ch;
+    }
+  }
+  return Map<String, Channel>.unmodifiable(bestByKey);
+}
+
 /// Deduplicates channels in Home so multiple variants of the same logical
 /// channel (`DAZN 1 FHD`, `DAZN 1 HD`, `DAZN 1 4K`, `DAZN 1 Backup`) collapse
 /// into a single tile. Preserves the recency ordering of [primaryChannels]
 /// while picking the best variant from [primaryChannels] + [catalogChannels]
 /// prioritizing earlier IPTV groups in [groups] (then favorite, quality, and
-/// channel number).
+/// channel number). Only keys present in [primaryChannels] (capped at [limit])
+/// are tracked when scanning [catalogChannels].
 List<Channel> deduplicateHomeChannels({
   required List<Channel> primaryChannels,
   List<Channel> catalogChannels = const [],
@@ -447,51 +471,44 @@ List<Channel> deduplicateHomeChannels({
   if (primaryChannels.isEmpty || limit <= 0) return const [];
 
   final groupPriorityMap = buildIptvGroupPriorityMap(groups);
-  final candidatesByKey = <String, List<Channel>>{};
-  final seenCandidateIds = <String>{};
-
-  void registerCandidate(Channel ch) {
-    if (ch.isHidden) return;
-    final uniqId = '${ch.id ?? ch.streamUrl}|${ch.groupName}|${ch.name}';
-    if (!seenCandidateIds.add(uniqId)) return;
-    final key = logicalHomeChannelKey(ch);
-    if (key.isEmpty) return;
-    (candidatesByKey[key] ??= <Channel>[]).add(ch);
-  }
-
-  for (final ch in primaryChannels) {
-    registerCandidate(ch);
-  }
-  for (final ch in catalogChannels) {
-    registerCandidate(ch);
-  }
-
-  final out = <Channel>[];
-  final emittedKeys = <String>{};
+  final orderedKeys = <String>[];
+  final primaryKeys = <String>{};
+  final bestByKey = <String, Channel>{};
 
   for (final ch in primaryChannels) {
     if (ch.isHidden) continue;
     final key = logicalHomeChannelKey(ch);
-    if (key.isEmpty || !emittedKeys.add(key)) continue;
-
-    final pool = candidatesByKey[key];
-    if (pool == null || pool.isEmpty) {
-      out.add(ch);
-    } else if (pool.length == 1) {
-      out.add(pool.first);
+    if (key.isEmpty) continue;
+    if (!primaryKeys.contains(key)) {
+      if (orderedKeys.length >= limit) continue;
+      primaryKeys.add(key);
+      orderedKeys.add(key);
+      bestByKey[key] = ch;
     } else {
-      var best = pool.first;
-      for (var i = 1; i < pool.length; i++) {
-        if (_compareChannelPriority(pool[i], best, groupPriorityMap) < 0) {
-          best = pool[i];
-        }
+      final existing = bestByKey[key];
+      if (existing == null ||
+          _compareChannelPriority(ch, existing, groupPriorityMap) < 0) {
+        bestByKey[key] = ch;
       }
-      out.add(best);
     }
-    if (out.length >= limit) break;
+  }
+  if (orderedKeys.isEmpty) return const [];
+
+  for (final ch in catalogChannels) {
+    if (ch.isHidden) continue;
+    final key = logicalHomeChannelKey(ch);
+    if (key.isEmpty || !primaryKeys.contains(key)) continue;
+    final existing = bestByKey[key];
+    if (existing == null ||
+        _compareChannelPriority(ch, existing, groupPriorityMap) < 0) {
+      bestByKey[key] = ch;
+    }
   }
 
-  return List<Channel>.unmodifiable(out);
+  return List<Channel>.unmodifiable([
+    for (final key in orderedKeys)
+      if (bestByKey[key] != null) bestByKey[key]!,
+  ]);
 }
 
 class _ArtworkCacheEntry {
