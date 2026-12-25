@@ -68,7 +68,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
 
   void _handleEventPrimaryAction(SportEvent event) {
     if (!event.hasChannels) {
-      widget.onSearchChannel(event.searchQuery);
+      _showChannelPicker(event);
       return;
     }
     final allVariants = event.allChannelVariants;
@@ -993,15 +993,18 @@ class _CompactSportsCard extends StatelessWidget {
   }
 
   String? _buildSecondaryLine() {
+    if (!event.hasChannels) {
+      final broadcast = formatOfficialBroadcastLine(event);
+      if (broadcast != null) return broadcast;
+      final venue = event.venue?.trim();
+      if (venue != null && venue.isNotEmpty) {
+        return venue;
+      }
+      return 'Pulsa para buscar en tu lista IPTV';
+    }
     final venue = event.venue?.trim();
     if (venue != null && venue.isNotEmpty) {
       return venue;
-    }
-    if (!event.hasChannels) {
-      return 'Sin canal en el EPG · Pulsa para buscar';
-    }
-    if (!event.hasDirectEpgChannel) {
-      return 'Canal sugerido';
     }
     if (event.isUpcoming) {
       return formatRelativeCountdown(event.startTimeLocal, nowLocal);
@@ -1028,8 +1031,10 @@ class _TvChannelPickerDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final headline = formatModalEventTitle(event);
-    final subtitle =
-        '${formatShortCompetitionName(event.competition)} · Elegir señal';
+    final hasChannels = event.hasChannels;
+    final subtitle = hasChannels
+        ? '${formatShortCompetitionName(event.competition)} · Elegir señal'
+        : '${formatShortCompetitionName(event.competition)} · Sin canal en tu EPG';
 
     return Dialog(
       backgroundColor: AppColors.surface,
@@ -1098,50 +1103,58 @@ class _TvChannelPickerDialog extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 16),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 4),
-                  children: [
-                    for (var gIdx = 0;
-                        gIdx < event.matchedChannels.length;
-                        gIdx++) ...[
-                      if (gIdx > 0) const SizedBox(height: 16),
-                      _ChannelGroupSection(
-                        group: event.matchedChannels[gIdx],
-                        isPrimaryGroup: gIdx == 0,
-                        isMobile: false,
-                        onSelect: onSelect,
-                      ),
+              if (hasChannels) ...[
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 4),
+                    children: [
+                      for (var gIdx = 0;
+                          gIdx < event.matchedChannels.length;
+                          gIdx++) ...[
+                        if (gIdx > 0) const SizedBox(height: 16),
+                        _ChannelGroupSection(
+                          group: event.matchedChannels[gIdx],
+                          isPrimaryGroup: gIdx == 0,
+                          isMobile: false,
+                          onSelect: onSelect,
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Container(height: 1, color: AppColors.hairline),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: onSearch,
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.inkSecondary,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                  ),
-                  icon: const Icon(Icons.search_rounded, size: 15),
-                  label: const Text(
-                    'Buscar otro canal',
-                    style: TextStyle(
-                      fontFamily: AppFonts.sans,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
                   ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                Container(height: 1, color: AppColors.hairline),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: onSearch,
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.inkSecondary,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                    ),
+                    icon: const Icon(Icons.search_rounded, size: 15),
+                    label: const Text(
+                      'Buscar otro canal',
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ] else ...[
+                _NoEpgOfficialBroadcastBody(
+                  event: event,
+                  isMobile: false,
+                  onSearch: onSearch,
+                ),
+              ],
             ],
           ),
         ),
@@ -1164,8 +1177,10 @@ class _MobileChannelPickerSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final headline = formatModalEventTitle(event);
-    final subtitle =
-        '${formatShortCompetitionName(event.competition)} · Elegir señal';
+    final hasChannels = event.hasChannels;
+    final subtitle = hasChannels
+        ? '${formatShortCompetitionName(event.competition)} · Elegir señal'
+        : '${formatShortCompetitionName(event.competition)} · Sin canal en tu EPG';
 
     return SafeArea(
       child: ConstrainedBox(
@@ -1242,50 +1257,230 @@ class _MobileChannelPickerSheet extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 14),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.only(bottom: 6),
-                  children: [
-                    for (var gIdx = 0;
-                        gIdx < event.matchedChannels.length;
-                        gIdx++) ...[
-                      if (gIdx > 0) const SizedBox(height: 14),
-                      _ChannelGroupSection(
-                        group: event.matchedChannels[gIdx],
-                        isPrimaryGroup: gIdx == 0,
-                        isMobile: true,
-                        onSelect: onSelect,
-                      ),
+              if (hasChannels) ...[
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.only(bottom: 6),
+                    children: [
+                      for (var gIdx = 0;
+                          gIdx < event.matchedChannels.length;
+                          gIdx++) ...[
+                        if (gIdx > 0) const SizedBox(height: 14),
+                        _ChannelGroupSection(
+                          group: event.matchedChannels[gIdx],
+                          isPrimaryGroup: gIdx == 0,
+                          isMobile: true,
+                          onSelect: onSelect,
+                        ),
+                      ],
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Container(height: 1, color: MobileColors.hairline),
-              const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton.icon(
-                  onPressed: onSearch,
-                  style: TextButton.styleFrom(
-                    foregroundColor: MobileColors.inkSecondary,
                   ),
-                  icon: const Icon(Icons.search_rounded, size: 16),
-                  label: const Text(
-                    'Buscar otro canal',
-                    style: TextStyle(
-                      fontFamily: AppFonts.sans,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
+                ),
+                const SizedBox(height: 14),
+                Container(height: 1, color: MobileColors.hairline),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton.icon(
+                    onPressed: onSearch,
+                    style: TextButton.styleFrom(
+                      foregroundColor: MobileColors.inkSecondary,
+                    ),
+                    icon: const Icon(Icons.search_rounded, size: 16),
+                    label: const Text(
+                      'Buscar otro canal',
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ] else ...[
+                _NoEpgOfficialBroadcastBody(
+                  event: event,
+                  isMobile: true,
+                  onSearch: onSearch,
+                ),
+              ],
             ],
           ),
         ),
       ),
+    );
+  }
+}
+
+class _NoEpgOfficialBroadcastBody extends StatelessWidget {
+  final SportEvent event;
+  final bool isMobile;
+  final VoidCallback onSearch;
+
+  const _NoEpgOfficialBroadcastBody({
+    required this.event,
+    required this.isMobile,
+    required this.onSearch,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = isMobile ? MobileColors.surface : AppColors.canvas;
+    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final accent = isMobile ? MobileColors.accent : AppColors.signalAmber;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(color: hairline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 16, color: accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Sin canal en tu EPG',
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: ink,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Este evento no aparece en la guía EPG de tu lista IPTV actual, así que no se abrirá ningún canal al azar.',
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 13,
+                  color: inkSecondary,
+                  height: 1.4,
+                ),
+              ),
+              if (event.hasOfficialBroadcasts) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(AppRadii.md),
+                    border: Border.all(color: accent.withValues(alpha: 0.34)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.tv_rounded, size: 15, color: accent),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Dónde verlo: ${event.officialBroadcastSummary}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: ink,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (isMobile)
+          OutlinedButton.icon(
+            onPressed: onSearch,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: ink,
+              side: BorderSide(color: hairline),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadii.md),
+              ),
+            ),
+            icon: const Icon(Icons.search_rounded, size: 16),
+            label: const Text(
+              'Buscar en tu lista IPTV',
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          )
+        else
+          Align(
+            alignment: Alignment.centerRight,
+            child: TvFocusable(
+              autofocus: true,
+              onTap: onSearch,
+              builder: (context, highlighted, focused) => AnimatedContainer(
+                duration: AppMotion.duration(
+                  context,
+                  const Duration(milliseconds: 110),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: focused
+                      ? AppColors.surfaceLift
+                      : (highlighted
+                          ? AppColors.surfaceElevated
+                          : Colors.transparent),
+                  borderRadius: BorderRadius.circular(AppRadii.md),
+                  border: Border.all(
+                    color: focused
+                        ? AppColors.focusRing
+                        : AppColors.hairlineStrong,
+                    width: focused ? 1.8 : 1.0,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.search_rounded, size: 15, color: ink),
+                    const SizedBox(width: 6),
+                    Text(
+                      'Buscar en tu lista IPTV',
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

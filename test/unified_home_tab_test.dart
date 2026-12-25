@@ -1,15 +1,19 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
+import 'package:kroma_tv/core/constants/app_constants.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
 import 'package:kroma_tv/data/models/sport_event.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/account_sync_service.dart';
 import 'package:kroma_tv/data/services/live_movies_epg_service.dart';
 import 'package:kroma_tv/data/services/media_metadata_service.dart';
@@ -118,6 +122,35 @@ class _StaticLiveMoviesNotifier extends HomeLiveMoviesNotifier {
 class _TestWarpController extends WarpVpnController {
   @override
   WarpVpnSnapshot build() => const WarpVpnSnapshot();
+}
+
+class _SlowVodLookupRepository extends IptvRepository {
+  final List<Channel> channels;
+  final Map<String, EpgProgram> nowMap;
+  final Completer<List<VodItem>> vodSearchCompleter;
+
+  _SlowVodLookupRepository({
+    required this.channels,
+    required this.nowMap,
+    required this.vodSearchCompleter,
+  });
+
+  @override
+  Future<List<Channel>> getChannelsForGroup(
+    String groupKey, {
+    int? playlistId,
+  }) async =>
+      channels;
+
+  @override
+  Future<Map<String, EpgProgram>> getNowPlayingMap() async => nowMap;
+
+  @override
+  Future<List<VodItem>> searchVodItems(
+    String query, {
+    MediaContentType? contentType,
+  }) =>
+      vodSearchCompleter.future;
 }
 
 class _TestAccountController extends AccountSyncNotifier {
@@ -811,6 +844,426 @@ void main() {
         await tester.pump();
         expect(headerFocusedFromHero, 1);
         expect(homeNode.hasPrimaryFocus, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Rendimiento, Hero rotatorio, emisión oficial y deduplicación de canales', () {
+    test(
+      'HomeLiveMoviesNotifier emite de inmediato con semilla en memoria sin bloquear en searchVodItems y actualiza luego en segundo plano',
+      () async {
+        final now = DateTime.now().toUtc();
+        final movieProg = EpgProgram(
+          epgChannelId: 'es.estrenos',
+          normalizedChannelKey: 'mestrenosfhd',
+          title: 'Cine: Interstellar (2014)',
+          category: 'Movie',
+          startUtcMs:
+              now.subtract(const Duration(minutes: 20)).millisecondsSinceEpoch,
+          endUtcMs: now.add(const Duration(minutes: 100)).millisecondsSinceEpoch,
+        );
+        final vodCompleter = Completer<List<VodItem>>();
+        final fakeRepo = _SlowVodLookupRepository(
+          channels: const [_cinemaChannelFhd],
+          nowMap: {'es.estrenos': movieProg},
+          vodSearchCompleter: vodCompleter,
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(fakeRepo),
+            kromaControllerProvider.overrideWith(
+              () => _TestKromaController(
+                KromaAppState(
+                  isLoadingData: false,
+                  playlists: const [_samplePlaylist],
+                  activePlaylistId: 1,
+                  nowPlayingEpg: {'es.estrenos': movieProg},
+                ),
+              ),
+            ),
+            liveMoviesEpgServiceProvider.overrideWithValue(
+              LiveMoviesEpgService(
+                metadataFetcher: ({
+                  required MediaContentType type,
+                  required String title,
+                  int? year,
+                }) async =>
+                    null,
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        // refresh() MUST resolve immediately even while searchVodItems is still pending.
+        await container.read(homeLiveMoviesProvider.notifier).refresh();
+        final immediate = container.read(homeLiveMoviesProvider);
+        expect(immediate.isLoading, isFalse);
+        expect(immediate.movies, hasLength(1));
+        expect(immediate.movies.first.cleanTitle, 'Interstellar');
+        expect(immediate.movies.first.matchedVodMovie, isNull);
+
+        // Complete the background SQLite search -> notifier updates with VodItem & art.
+        vodCompleter.complete(const [_xtreamInterstellar]);
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+
+        final enriched = container.read(homeLiveMoviesProvider);
+        expect(enriched.movies.first.matchedVodMovie?.id, _xtreamInterstellar.id);
+        expect(enriched.movies.first.backdropUrl, _xtreamInterstellar.backdropUrl);
+      },
+    );
+
+    test(
+      'selectHomeHeroSlides devuelve lista diversa y deduplicada con deporte, cine TV, seguir viendo, película y serie',
+      () {
+        final now = DateTime.utc(2026, 12, 25, 20, 0);
+        final liveSportEpg = SportEvent(
+          id: 'sp-epg',
+          sport: SportKind.football,
+          source: SportEventSource.hybrid,
+          competition: 'LaLiga',
+          title: 'Real Madrid vs Barcelona',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'Barcelona',
+          startTimeUtc: now.subtract(const Duration(minutes: 30)),
+          status: SportEventStatus.live,
+          searchQuery: 'Real Madrid',
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'daznlaliga',
+              displayName: 'DAZN LaLiga',
+              primaryChannel: _sportsChannel,
+              variants: [_sportsChannel],
+            ),
+          ],
+        );
+        final liveSportOfficial = SportEvent(
+          id: 'sp-netflix',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          title: 'Chiefs vs Steelers',
+          homeTeam: 'Steelers',
+          awayTeam: 'Chiefs',
+          startTimeUtc: now.subtract(const Duration(minutes: 20)),
+          status: SportEventStatus.live,
+          officialBroadcasts: const ['Netflix'],
+          searchQuery: 'NFL',
+        );
+        final liveMovie = LiveMovieOnTv(
+          channel: _cinemaChannelFhd,
+          program: EpgProgram(
+            epgChannelId: 'es.estrenos',
+            normalizedChannelKey: 'mestrenosfhd',
+            title: 'Interstellar',
+            category: 'Movie',
+            startUtcMs: now
+                .subtract(const Duration(minutes: 25))
+                .millisecondsSinceEpoch,
+            endUtcMs:
+                now.add(const Duration(minutes: 95)).millisecondsSinceEpoch,
+          ),
+          cleanTitle: 'Interstellar',
+          year: 2014,
+          matchedVodMovie: _xtreamInterstellar,
+          posterUrl: _xtreamInterstellar.posterUrl,
+          backdropUrl: _xtreamInterstellar.backdropUrl,
+          isLive: true,
+        );
+        const secondXtreamMovie = VodItem(
+          id: 903,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Blade Runner 2049 (2017)',
+          cleanTitle: 'Blade Runner 2049',
+          normalizedTitle: 'bladerunner2049',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/vod/903.mp4',
+          posterUrl: 'https://images.example.com/br-poster.jpg',
+          backdropUrl: 'https://images.example.com/br-bg.jpg',
+          year: 2017,
+        );
+
+        final slides = selectHomeHeroSlides(
+          sportsEvents: [liveSportEpg, liveSportOfficial],
+          liveMovies: [liveMovie],
+          continueWatching: const [_continueMovie],
+          topMovies: const [_xtreamInterstellar, secondXtreamMovie],
+          topSeries: const [_sampleSeries],
+          maxSlides: 6,
+        );
+
+        expect(slides.length, 6);
+        expect(slides[0], isA<LiveSportHeroItem>());
+        expect(slides[1], isA<LiveTvMovieHeroItem>());
+        expect(slides[2], isA<ContinueWatchingHeroItem>());
+        // Interstellar ya entró por Cine en TV -> Xtream deduplica y toma Blade Runner 2049.
+        expect(slides[3], isA<FeaturedVodHeroItem>());
+        expect(
+          (slides[3] as FeaturedVodHeroItem).movie.id,
+          secondXtreamMovie.id,
+        );
+        expect(slides[4], isA<FeaturedSeriesHeroItem>());
+        expect(
+          (slides[4] as FeaturedSeriesHeroItem).series.seriesName,
+          'Severance',
+        );
+        // 6º slide rellena con el partido NFL en directo emitido oficialmente en Netflix.
+        expect(slides[5], isA<LiveSportHeroItem>());
+        expect((slides[5] as LiveSportHeroItem).event.id, 'sp-netflix');
+      },
+    );
+
+    test(
+      'deduplicateHomeChannels colapsa versiones DAZN 1 priorizando los primeros grupos de la IPTV y conservando el orden de recencia',
+      () {
+        const groups = [
+          ChannelGroupSummary(
+            key: AppConstants.groupFavorites,
+            title: 'Favoritos',
+            channelCount: 2,
+            isVirtual: true,
+          ),
+          ChannelGroupSummary(
+            key: AppConstants.groupAll,
+            title: 'Todos',
+            channelCount: 6,
+            isVirtual: true,
+          ),
+          ChannelGroupSummary(
+            key: '2 DEPORTES FAVORITOS',
+            title: '2 DEPORTES FAVORITOS',
+            channelCount: 2,
+          ),
+          ChannelGroupSummary(
+            key: '10 DEPORTES GENERAL',
+            title: '10 DEPORTES GENERAL',
+            channelCount: 3,
+          ),
+          ChannelGroupSummary(
+            key: '20 CINE',
+            title: '20 CINE',
+            channelCount: 2,
+          ),
+        ];
+
+        const daznGeneral4k = Channel(
+          id: 10,
+          playlistId: 1,
+          channelNumber: 100,
+          name: 'DAZN 1 4K',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/10.ts',
+          groupName: '10 DEPORTES GENERAL',
+        );
+        const daznGeneralHd = Channel(
+          id: 11,
+          playlistId: 1,
+          channelNumber: 101,
+          name: 'DAZN 1 HD',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/11.ts',
+          groupName: '10 DEPORTES GENERAL',
+        );
+        const daznGeneralBackup = Channel(
+          id: 12,
+          playlistId: 1,
+          channelNumber: 102,
+          name: 'DAZN 1 Backup',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/12.ts',
+          groupName: '10 DEPORTES GENERAL',
+        );
+        const daznFirstGroupFhd = Channel(
+          id: 13,
+          playlistId: 1,
+          channelNumber: 12,
+          name: 'DAZN 1 FHD',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/13.ts',
+          groupName: '2 DEPORTES FAVORITOS',
+        );
+        const cineChannel = Channel(
+          id: 14,
+          playlistId: 1,
+          channelNumber: 50,
+          name: 'M+ Estrenos FHD',
+          normalizedName: 'mestrenos',
+          streamUrl: 'https://iptv.example.com/14.ts',
+          groupName: '20 CINE',
+        );
+
+        // Usuario vio primero DAZN 1 HD (grupo 10), luego M+ Estrenos, luego DAZN 1 4K y Backup.
+        final deduped = deduplicateHomeChannels(
+          primaryChannels: const [
+            daznGeneralHd,
+            cineChannel,
+            daznGeneral4k,
+            daznGeneralBackup,
+          ],
+          catalogChannels: const [
+            daznFirstGroupFhd,
+            daznGeneral4k,
+            daznGeneralHd,
+            daznGeneralBackup,
+            cineChannel,
+          ],
+          groups: groups,
+        );
+
+        // Solo 2 canales lógicos; DAZN 1 conserva su posición #0 de recencia
+        // pero elige la versión del primer grupo ("2 DEPORTES FAVORITOS").
+        expect(deduped, hasLength(2));
+        expect(deduped[0].id, daznFirstGroupFhd.id);
+        expect(deduped[0].groupName, '2 DEPORTES FAVORITOS');
+        expect(deduped[1].id, cineChannel.id);
+
+        // También LiveMoviesEpgService prioriza el primer grupo de la IPTV.
+        final now = DateTime.utc(2026, 12, 25, 20, 0);
+        final movieProg = EpgProgram(
+          epgChannelId: 'es.cine',
+          normalizedChannelKey: 'dazn1',
+          title: 'Cine: Arrival (2016)',
+          category: 'Movie',
+          startUtcMs:
+              now.subtract(const Duration(minutes: 15)).millisecondsSinceEpoch,
+          endUtcMs: now.add(const Duration(minutes: 95)).millisecondsSinceEpoch,
+        );
+        final liveMovies = LiveMoviesEpgService.extractLiveMovies(
+          channels: const [daznGeneral4k, daznFirstGroupFhd],
+          nowPlayingEpg: {'norm:dazn1': movieProg},
+          groupPriorityMap: buildIptvGroupPriorityMap(groups),
+          nowUtc: now,
+        );
+        expect(liveMovies, hasLength(1));
+        expect(liveMovies.first.channel.id, daznFirstGroupFhd.id);
+      },
+    );
+
+    testWidgets(
+      'Hero carrusel navega con botones ◀/▶ y ArrowLeft/ArrowRight, muestra Serie con Ver serie y deporte sin EPG con Dónde verlo',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime.now().toUtc();
+        final liveSportNoEpg = SportEvent(
+          id: 'nfl-live-netflix',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          title: 'Steelers vs Chiefs',
+          homeTeam: 'Steelers',
+          awayTeam: 'Chiefs',
+          homeScore: '14',
+          awayScore: '17',
+          statusDetail: 'Q2 05:10',
+          startTimeUtc: now.subtract(const Duration(minutes: 40)),
+          status: SportEventStatus.live,
+          officialBroadcasts: const ['Netflix'],
+          searchQuery: 'NFL',
+        );
+
+        SeriesSummary? selectedSeries;
+        String? searchedQuery;
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            activeSection: AppSection.home,
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+            seriesHomeData: const VodHomeData(topSeries: [_sampleSeries]),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(events: [liveSportNoEpg]),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(const HomeLiveMoviesState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(1280, 800),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: false,
+                    autoLoad: false,
+                    onPlayChannel: (_) {},
+                    onSearchChannel: (q) => searchedQuery = q,
+                    onSelectMovie: (_) {},
+                    onSelectSeries: (s) => selectedSeries = s,
+                    onResumeVod: (_) {},
+                    onSeeAllSports: () {},
+                    onSeeAllTv: () {},
+                    onSeeAllMovies: () {},
+                    onSeeAllSeries: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Slides esperados: [0] Deporte NFL (Netflix), [1] Película (Interstellar), [2] Serie (Severance).
+        expect(find.byKey(const Key('unified_home_hero_prev')), findsOneWidget);
+        expect(find.byKey(const Key('unified_home_hero_next')), findsOneWidget);
+        expect(find.textContaining('DEPORTE EN DIRECTO'), findsOneWidget);
+        expect(
+          find.textContaining('Sin canal en tu EPG · Dónde verlo: Netflix'),
+          findsOneWidget,
+        );
+
+        // Pulsar CTA "Dónde verlo" abre modal informativo con búsqueda manual.
+        await tester.tap(find.byKey(const Key('unified_home_hero_primary_cta')));
+        await tester.pumpAndSettle();
+        expect(find.text('Dónde verlo: Netflix'), findsWidgets);
+        await tester.tap(find.text('Buscar en tu lista IPTV'));
+        await tester.pumpAndSettle();
+        expect(searchedQuery, 'NFL');
+
+        // Pulsar ▶ avanza a Película ("Interstellar").
+        await tester.tap(find.byKey(const Key('unified_home_hero_next')));
+        await tester.pump();
+        expect(find.text('PELÍCULA'), findsOneWidget);
+        expect(find.text('Interstellar'), findsWidgets);
+
+        // ArrowRight desde el CTA del Hero avanza a Serie ("Severance").
+        final movieCtaFocus = Focus.of(tester.element(find.text('Ver ficha')));
+        movieCtaFocus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+
+        expect(find.text('SERIE'), findsOneWidget);
+        expect(find.text('Ver serie'), findsOneWidget);
+
+        // Pulsar "Ver serie" dispara onSelectSeries.
+        await tester.tap(find.byKey(const Key('unified_home_hero_primary_cta')));
+        await tester.pump();
+        expect(selectedSeries?.seriesName, 'Severance');
+
+        // Pulsar ◀ vuelve a Película ("Interstellar").
+        await tester.tap(find.byKey(const Key('unified_home_hero_prev')));
+        await tester.pump();
+        expect(find.text('PELÍCULA'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

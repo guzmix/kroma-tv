@@ -86,6 +86,7 @@ class SportEvent {
   final DateTime? endTimeUtc;
   final SportEventStatus status;
   final List<SportChannelGroup> matchedChannels;
+  final List<String> officialBroadcasts;
   final String searchQuery;
 
   const SportEvent({
@@ -111,6 +112,7 @@ class SportEvent {
     this.endTimeUtc,
     required this.status,
     this.matchedChannels = const [],
+    this.officialBroadcasts = const [],
     required this.searchQuery,
   });
 
@@ -135,6 +137,10 @@ class SportEvent {
 
   bool get hasDirectEpgChannel =>
       matchedChannels.any((g) => g.isDirectEpgMatch);
+
+  bool get hasOfficialBroadcasts => officialBroadcasts.isNotEmpty;
+
+  String get officialBroadcastSummary => officialBroadcasts.join(' · ');
 
   int get totalChannelVariants =>
       matchedChannels.fold<int>(0, (sum, g) => sum + g.versionCount);
@@ -174,8 +180,11 @@ class SportEvent {
     String? awayLogoUrl,
     String? homeColorHex,
     String? awayColorHex,
+    String? statusDetail,
     String? venue,
+    SportEventStatus? status,
     List<SportChannelGroup>? matchedChannels,
+    List<String>? officialBroadcasts,
     String? searchQuery,
   }) {
     return SportEvent(
@@ -195,13 +204,117 @@ class SportEvent {
       awayColorHex: awayColorHex ?? this.awayColorHex,
       homeScore: homeScore,
       awayScore: awayScore,
-      statusDetail: statusDetail,
+      statusDetail: statusDetail ?? this.statusDetail,
       venue: venue ?? this.venue,
       startTimeUtc: startTimeUtc,
       endTimeUtc: endTimeUtc,
-      status: status,
+      status: status ?? this.status,
       matchedChannels: matchedChannels ?? this.matchedChannels,
+      officialBroadcasts: officialBroadcasts ?? this.officialBroadcasts,
       searchQuery: searchQuery ?? this.searchQuery,
+    );
+  }
+
+  /// Serializes API-sourced fields for local stale-while-revalidate caching.
+  /// Local IPTV channel matches are always recomputed fresh against the EPG.
+  Map<String, dynamic> toCacheJson() => {
+        'id': id,
+        'sport': sport.name,
+        'source': source.name,
+        'competition': competition,
+        if (competitionLogoUrl != null)
+          'competitionLogoUrl': competitionLogoUrl,
+        'title': title,
+        if (homeTeam != null) 'homeTeam': homeTeam,
+        if (awayTeam != null) 'awayTeam': awayTeam,
+        if (homeAbbr != null) 'homeAbbr': homeAbbr,
+        if (awayAbbr != null) 'awayAbbr': awayAbbr,
+        if (homeLogoUrl != null) 'homeLogoUrl': homeLogoUrl,
+        if (awayLogoUrl != null) 'awayLogoUrl': awayLogoUrl,
+        if (homeColorHex != null) 'homeColorHex': homeColorHex,
+        if (awayColorHex != null) 'awayColorHex': awayColorHex,
+        if (homeScore != null) 'homeScore': homeScore,
+        if (awayScore != null) 'awayScore': awayScore,
+        if (statusDetail != null) 'statusDetail': statusDetail,
+        if (venue != null) 'venue': venue,
+        'startUtcMs': startTimeUtc.millisecondsSinceEpoch,
+        if (endTimeUtc != null) 'endUtcMs': endTimeUtc!.millisecondsSinceEpoch,
+        'status': status.name,
+        if (officialBroadcasts.isNotEmpty)
+          'officialBroadcasts': officialBroadcasts,
+        'searchQuery': searchQuery,
+      };
+
+  static SportEvent? fromCacheJson(Map<String, dynamic> json) {
+    final id = json['id'] as String?;
+    final competition = json['competition'] as String?;
+    final title = json['title'] as String?;
+    final startUtcMs = json['startUtcMs'] as int?;
+    final searchQuery = json['searchQuery'] as String?;
+    if (id == null ||
+        competition == null ||
+        title == null ||
+        startUtcMs == null ||
+        searchQuery == null) {
+      return null;
+    }
+
+    final sportName = json['sport'] as String?;
+    final sourceName = json['source'] as String?;
+    final statusName = json['status'] as String?;
+
+    final sport = SportKind.values
+            .where((v) => v.name == sportName)
+            .firstOrNull ??
+        SportKind.other;
+    final source = SportEventSource.values
+            .where((v) => v.name == sourceName)
+            .firstOrNull ??
+        SportEventSource.espn;
+    final status = SportEventStatus.values
+            .where((v) => v.name == statusName)
+            .firstOrNull ??
+        SportEventStatus.upcoming;
+
+    final endUtcMs = json['endUtcMs'] as int?;
+    final rawBroadcasts = json['officialBroadcasts'];
+    final broadcasts = rawBroadcasts is List
+        ? rawBroadcasts
+            .whereType<String>()
+            .map((s) => s.trim())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+
+    return SportEvent(
+      id: id,
+      sport: sport,
+      source: source,
+      competition: competition,
+      competitionLogoUrl: json['competitionLogoUrl'] as String?,
+      title: title,
+      homeTeam: json['homeTeam'] as String?,
+      awayTeam: json['awayTeam'] as String?,
+      homeAbbr: json['homeAbbr'] as String?,
+      awayAbbr: json['awayAbbr'] as String?,
+      homeLogoUrl: json['homeLogoUrl'] as String?,
+      awayLogoUrl: json['awayLogoUrl'] as String?,
+      homeColorHex: json['homeColorHex'] as String?,
+      awayColorHex: json['awayColorHex'] as String?,
+      homeScore: json['homeScore'] as String?,
+      awayScore: json['awayScore'] as String?,
+      statusDetail: json['statusDetail'] as String?,
+      venue: json['venue'] as String?,
+      startTimeUtc: DateTime.fromMillisecondsSinceEpoch(
+        startUtcMs,
+        isUtc: true,
+      ),
+      endTimeUtc: endUtcMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(endUtcMs, isUtc: true)
+          : null,
+      status: status,
+      officialBroadcasts: broadcasts,
+      searchQuery: searchQuery,
     );
   }
 }

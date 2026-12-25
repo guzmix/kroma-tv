@@ -26,6 +26,8 @@ import '../data/services/episode_segments_service.dart';
 import '../data/services/media_metadata_service.dart';
 import '../data/services/stremio_addon_service.dart';
 import '../data/services/vod_taxonomy.dart';
+import '../features/home/home_live_movies_provider.dart';
+import '../features/sports/sports_provider.dart';
 import 'video_quality_engine.dart';
 import 'vod_stream_headers.dart';
 import '../core/utils/app_log.dart';
@@ -540,6 +542,7 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _enrichmentFlushTimer;
   Timer? _deferredEpgTimer;
   Timer? _deferredVodTimer;
+  Timer? _homePrewarmTimer;
   final Map<int, VodItem> _pendingEnrichedMovies = {};
   final Map<String, SeriesSummary> _pendingEnrichedSeries = {};
   int _creditsHydrationToken = 0;
@@ -830,6 +833,43 @@ class KromaController extends Notifier<KromaAppState> {
     _resumeSaveTimer = Timer.periodic(const Duration(seconds: 12), (_) {
       if (!state.isGuideOpen && state.playingVod != null) {
         _persistActiveVodResume();
+      }
+    });
+
+    _scheduleHomeBackgroundPrewarm();
+  }
+
+  /// Warms up Home rails (VOD home summaries, live TV movies, and sports
+  /// schedule) after a short idle delay so initial TV startup and first video
+  /// frame stay uncontested, making the Home tab open near-instantly.
+  void _scheduleHomeBackgroundPrewarm() {
+    _homePrewarmTimer?.cancel();
+    if (_isDisposed || !state.hasPlaylists) return;
+    _homePrewarmTimer = Timer(const Duration(milliseconds: 1600), () {
+      if (_isDisposed || !state.hasPlaylists) return;
+      unawaited(
+        ensureMoviesLoaded(includeExplorerList: false, silent: true),
+      );
+      unawaited(
+        ensureSeriesLoaded(includeExplorerList: false, silent: true),
+      );
+      try {
+        unawaited(ref.read(homeLiveMoviesProvider.notifier).ensureLoaded());
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/player/iptv_player_controller.dart: home live movies prewarm skipped',
+          e,
+          st,
+        );
+      }
+      try {
+        unawaited(ref.read(sportsScheduleProvider.notifier).ensureLoaded());
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/player/iptv_player_controller.dart: sports prewarm skipped',
+          e,
+          st,
+        );
       }
     });
   }
@@ -4401,6 +4441,7 @@ class KromaController extends Notifier<KromaAppState> {
     _enrichmentFlushTimer?.cancel();
     _deferredEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
+    _homePrewarmTimer?.cancel();
     for (final s in _subs) {
       s.cancel();
     }
