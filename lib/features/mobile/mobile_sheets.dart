@@ -486,15 +486,23 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
                 }
               },
             ),
-            _SettingsRow(
-              icon: Icons.refresh_rounded,
-              title: 'Actualizar guía EPG',
-              subtitle: state.isSyncingEpg
-                  ? 'Actualizando en segundo plano...'
-                  : 'Descargar programación actualizada',
-              onTap: () {
-                Navigator.pop(context);
-                ctrl.refreshAllEpg();
+            FutureBuilder(
+              future: ref.read(iptvRepositoryProvider).getEpgUpdateStatus(),
+              builder: (context, snap) {
+                final status = snap.data;
+                final subtitle = state.isSyncingEpg
+                    ? 'Actualizando en segundo plano...'
+                    : (status?.displayLine ??
+                        'Descargar programación actualizada');
+                return _SettingsRow(
+                  icon: Icons.refresh_rounded,
+                  title: 'Actualizar guía EPG',
+                  subtitle: subtitle,
+                  onTap: () {
+                    Navigator.pop(context);
+                    ctrl.refreshAllEpg();
+                  },
+                );
               },
             ),
             _SettingsRow(
@@ -588,6 +596,8 @@ class _SettingsRow extends StatelessWidget {
       ),
       subtitle: Text(
         subtitle,
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
         style: const TextStyle(
           fontFamily: AppFonts.sans,
           fontSize: 12,

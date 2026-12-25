@@ -4047,15 +4047,13 @@ class KromaController extends Notifier<KromaAppState> {
     state = state.copyWith(isSyncingEpg: true);
     showToast('Actualizando guía EPG en segundo plano...');
     try {
-      var total = 0;
-      for (final u in epgUrls) {
-        total += await _repo.syncEpgUrl(u);
-      }
+      final total = await _repo.syncEpgUrls(epgUrls.toList());
       await _refreshEpgMapsFromDb();
       showToast('Guía EPG actualizada ($total programas)');
     } catch (e, st) {
-      AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
-      showToast('Error al actualizar la EPG');
+      AppLog.swallowed('EPG refresh failed', e, st);
+      final message = e.toString().replaceFirst('Exception: ', '');
+      showToast('Error al actualizar la EPG: $message');
     } finally {
       state = state.copyWith(isSyncingEpg: false);
     }
