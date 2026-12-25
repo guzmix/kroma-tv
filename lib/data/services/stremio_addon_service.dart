@@ -12,14 +12,25 @@ import '../../core/utils/app_log.dart';
 class StremioAddonService {
   StremioAddonService._();
   static final StremioAddonService instance = StremioAddonService._();
+  static final http.Client _sharedClient = http.Client();
 
   static const String prefsKey = 'kroma_stremio_addons_v1';
+
+  String? _cachedRawJson;
+  List<StremioAddon>? _cachedAddons;
 
   Future<List<StremioAddon>> loadAddons() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(prefsKey);
-      if (raw == null || raw.trim().isEmpty) return <StremioAddon>[];
+      if (raw == null || raw.trim().isEmpty) {
+        _cachedRawJson = raw;
+        _cachedAddons = const <StremioAddon>[];
+        return <StremioAddon>[];
+      }
+      if (raw == _cachedRawJson && _cachedAddons != null) {
+        return List<StremioAddon>.of(_cachedAddons!);
+      }
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <StremioAddon>[];
       final addons = <StremioAddon>[];
@@ -35,6 +46,8 @@ class StremioAddonService {
           addons.add(addon);
         }
       }
+      _cachedRawJson = raw;
+      _cachedAddons = List<StremioAddon>.unmodifiable(addons);
       return addons;
     } catch (e, st) {
       AppLog.swallowed('lib/data/services/stremio_addon_service.dart: swallowed error', e, st);
@@ -44,10 +57,10 @@ class StremioAddonService {
 
   Future<void> _saveAddons(List<StremioAddon> addons) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      prefsKey,
-      jsonEncode(addons.map((a) => a.toStorageMap()).toList()),
-    );
+    final encoded = jsonEncode(addons.map((a) => a.toStorageMap()).toList());
+    await prefs.setString(prefsKey, encoded);
+    _cachedRawJson = encoded;
+    _cachedAddons = List<StremioAddon>.unmodifiable(addons);
   }
 
   Future<StremioAddon> addAddon(
@@ -70,8 +83,7 @@ class StremioAddonService {
       );
     }
 
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     http.Response resp;
     try {
       resp = await client
@@ -100,8 +112,6 @@ class StremioAddonService {
       throw const StremioAddonException(
         'No se pudo validar el manifest del addon.',
       );
-    } finally {
-      if (ownsClient) client.close();
     }
 
     if (resp.statusCode != 200) {
@@ -167,8 +177,7 @@ class StremioAddonService {
   }) async {
     if (!addon.supportsStream || !addon.supportsMovieType) return const [];
     final uri = addon.streamUriForMovie(imdbId);
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     http.Response resp;
     try {
       resp = await client
@@ -197,8 +206,6 @@ class StremioAddonService {
       throw const StremioAddonException(
         'No se pudieron cargar los enlaces del addon.',
       );
-    } finally {
-      if (ownsClient) client.close();
     }
 
     if (resp.statusCode != 200) {
@@ -277,8 +284,7 @@ class StremioAddonService {
   }) async {
     if (!addon.supportsSubtitles || !addon.supportsMovieType) return const [];
     final uri = addon.subtitleUriForMovie(imdbId);
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     http.Response resp;
     try {
       resp = await client
@@ -307,8 +313,6 @@ class StremioAddonService {
       throw const StremioAddonException(
         'No se pudieron cargar los subtítulos del addon.',
       );
-    } finally {
-      if (ownsClient) client.close();
     }
 
     if (resp.statusCode != 200) {
@@ -401,8 +405,7 @@ class StremioAddonService {
     final hasUa = headers.keys.any((k) => k.toLowerCase() == 'user-agent');
     if (!hasUa) headers['User-Agent'] = AppConstants.defaultUserAgent;
     headers.putIfAbsent('Accept', () => '*/*');
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     http.Response resp;
     try {
       resp = await client.get(uri, headers: headers).timeout(timeout);
@@ -423,8 +426,6 @@ class StremioAddonService {
       throw const StremioAddonException(
         'No se pudo descargar el subtítulo.',
       );
-    } finally {
-      if (ownsClient) client.close();
     }
     if (resp.statusCode != 200) {
       throw StremioAddonException(

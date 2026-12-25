@@ -89,6 +89,7 @@ class VodDetailArtwork extends StatelessWidget {
   final BoxFit fit;
   final VodDetailPalette palette;
   final IconData fallbackIcon;
+  final int? cacheWidth;
 
   const VodDetailArtwork({
     super.key,
@@ -97,20 +98,25 @@ class VodDetailArtwork extends StatelessWidget {
     required this.palette,
     this.fit = BoxFit.cover,
     this.fallbackIcon = Icons.movie_rounded,
+    this.cacheWidth,
   });
 
   @override
   Widget build(BuildContext context) {
     final url = imageUrl?.trim() ?? '';
+    final resolvedCacheWidth =
+        cacheWidth ?? (PlatformCapabilities.isAndroid ? 720 : 1280);
     if (url.startsWith('file://')) {
       final file = File(url.substring(7));
       if (file.existsSync()) {
-        return Image.memory(
-          file.readAsBytesSync(),
+        return Image.file(
+          file,
           fit: fit,
           width: double.infinity,
           height: double.infinity,
+          cacheWidth: resolvedCacheWidth,
           gaplessPlayback: true,
+          errorBuilder: (_, _, _) => _fallback(),
         );
       }
     }
@@ -120,10 +126,14 @@ class VodDetailArtwork extends StatelessWidget {
         fit: fit,
         width: double.infinity,
         height: double.infinity,
-        memCacheWidth: PlatformCapabilities.isAndroid ? 720 : 1280,
+        memCacheWidth: resolvedCacheWidth,
+        maxWidthDiskCache: resolvedCacheWidth,
+        filterQuality: PlatformCapabilities.isAndroid
+            ? FilterQuality.low
+            : FilterQuality.medium,
         fadeInDuration: PlatformCapabilities.isAndroid
             ? Duration.zero
-            : const Duration(milliseconds: 160),
+            : const Duration(milliseconds: 140),
         fadeOutDuration: Duration.zero,
         errorWidget: (_, _, _) => _fallback(),
         placeholder: (_, _) => _fallback(),
@@ -242,10 +252,11 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
           titleSize: widget.titleSize,
         );
       }
-      return Image.memory(
-        file.readAsBytesSync(),
+      return Image.file(
+        file,
         fit: BoxFit.contain,
         alignment: Alignment.centerLeft,
+        cacheHeight: 180,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -263,7 +274,12 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
       imageUrl: widget.url,
       fit: BoxFit.contain,
       alignment: Alignment.centerLeft,
-      fadeInDuration: const Duration(milliseconds: 140),
+      memCacheHeight: 180,
+      maxHeightDiskCache: 220,
+      fadeInDuration: PlatformCapabilities.isAndroid
+          ? Duration.zero
+          : const Duration(milliseconds: 120),
+      fadeOutDuration: Duration.zero,
       errorWidget: (_, _, _) => _TitleText(
         title: widget.title,
         palette: widget.palette,
@@ -567,6 +583,10 @@ class VodSeasonTabs extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bySeason = <int, List<VodItem>>{};
+    for (final ep in episodes) {
+      (bySeason[ep.effectiveSeasonNumber] ??= <VodItem>[]).add(ep);
+    }
     return SizedBox(
       height: 44,
       child: FocusTraversalGroup(
@@ -578,10 +598,7 @@ class VodSeasonTabs extends StatelessWidget {
           itemBuilder: (_, idx) {
             final season = seasons[idx];
             final active = season == selectedSeason;
-            final tabEpisodes = VodDetailLogic.episodesForSeason(
-              episodes,
-              season,
-            );
+            final tabEpisodes = bySeason[season] ?? const <VodItem>[];
             final fullyWatched = tabEpisodes.isNotEmpty &&
                 tabEpisodes.every((e) => e.isWatched);
 
@@ -720,125 +737,125 @@ class VodEpisodeCard extends StatelessWidget {
         : episode.cleanTitle;
 
     Widget card(bool highlighted, bool focused) {
-      return AnimatedContainer(
-        duration: AppMotion.duration(
-          context,
-          const Duration(milliseconds: 110),
-        ),
-        width: 248,
-        height: double.infinity,
-        decoration: BoxDecoration(
-          color: focused || highlighted
-              ? palette.surfaceLift
-              : palette.surface,
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          border: Border.all(
-            color: focused ? palette.focusRing : palette.hairline,
-            width: focused ? 2 : 1,
+      return RepaintBoundary(
+        child: AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
           ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: SizedBox(
-                width: double.infinity,
-                child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _maybeBlur(
-                    hideSpoilers,
-                    VodDetailArtwork(
-                      imageUrl: art,
-                      fallbackTitle: episode.episodeCode,
-                      palette: palette,
-                      fallbackIcon: Icons.live_tv_rounded,
-                    ),
+          width: 248,
+          height: double.infinity,
+          decoration: BoxDecoration(
+            color: focused || highlighted
+                ? palette.surfaceLift
+                : palette.surface,
+            borderRadius: BorderRadius.circular(AppRadii.lg),
+            border: Border.all(
+              color: focused ? palette.focusRing : palette.hairline,
+              width: focused ? 2 : 1,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _maybeBlur(
+                        hideSpoilers,
+                        VodDetailArtwork(
+                          imageUrl: art,
+                          fallbackTitle: episode.episodeCode,
+                          palette: palette,
+                          fallbackIcon: Icons.live_tv_rounded,
+                          cacheWidth: PlatformCapabilities.isAndroid ? 360 : 520,
+                        ),
+                      ),
+                      if (episode.watchProgress > 0)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: episode.watchProgress,
+                            minHeight: 3,
+                            backgroundColor: palette.hairline,
+                            valueColor: AlwaysStoppedAnimation<Color>(
+                              palette.accent,
+                            ),
+                          ),
+                        ),
+                      if (episode.isWatched)
+                        Positioned(
+                          top: 8,
+                          right: 8,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.playingGreen.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(AppRadii.xs),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 13,
+                                  color: palette.playingGreen,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Visto',
+                                  style: TextStyle(
+                                    fontFamily: AppFonts.sans,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.playingGreen,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                  if (episode.watchProgress > 0)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: LinearProgressIndicator(
-                        value: episode.watchProgress,
-                        minHeight: 3,
-                        backgroundColor: palette.hairline,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          palette.accent,
-                        ),
-                      ),
-                    ),
-                  if (episode.isWatched)
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.playingGreen.withValues(alpha: 0.18),
-                          borderRadius: BorderRadius.circular(AppRadii.xs),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.check_circle_rounded,
-                              size: 13,
-                              color: palette.playingGreen,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Visto',
-                              style: TextStyle(
-                                fontFamily: AppFonts.sans,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: palette.playingGreen,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                ],
+                ),
               ),
-            ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    episode.episodeCode,
-                    style: TextStyle(
-                      fontFamily: AppFonts.sans,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: focused ? palette.accent : palette.inkMuted,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      episode.episodeCode,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: focused ? palette.accent : palette.inkMuted,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    episode.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontFamily: AppFonts.sans,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: palette.ink,
+                    const SizedBox(height: 2),
+                    Text(
+                      episode.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: palette.ink,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  _maybeBlur(
-                    hideSpoilers,
+                    const SizedBox(height: 4),
                     Text(
                       hideSpoilers ? 'Sinopsis oculta' : synopsis,
                       maxLines: 2,
@@ -847,14 +864,18 @@ class VodEpisodeCard extends StatelessWidget {
                         fontFamily: AppFonts.sans,
                         fontSize: 12,
                         height: 1.3,
-                        color: palette.inkSecondary,
+                        fontStyle:
+                            hideSpoilers ? FontStyle.italic : FontStyle.normal,
+                        color: hideSpoilers
+                            ? palette.inkMuted
+                            : palette.inkSecondary,
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }
@@ -1004,12 +1025,16 @@ class VodCastRail extends StatelessWidget {
       ],
     );
   }
-
 }
 
+final RegExp _vodPersonWhitespaceRegex = RegExp(r'\s+');
+
 String vodPersonInitials(String name) {
-  final parts =
-      name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+  final parts = name
+      .trim()
+      .split(_vodPersonWhitespaceRegex)
+      .where((p) => p.isNotEmpty)
+      .toList();
   if (parts.isEmpty) return '?';
   if (parts.length == 1) {
     return parts.first.substring(0, 1).toUpperCase();
@@ -1090,16 +1115,19 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
     final url = _url?.trim() ?? '';
     if (_imageFailed || url.isEmpty || !_isAllowedPhotoUrl(url)) return fallback;
 
+    final cacheDim = (widget.radius * 4).round().clamp(80, 200);
     Widget image;
     if (url.startsWith('file://')) {
       final file = File(url.substring(7));
       if (!file.existsSync()) return fallback;
-      image = Image.memory(
-        file.readAsBytesSync(),
+      image = Image.file(
+        file,
         fit: BoxFit.cover,
         alignment: const Alignment(0, -0.35),
         width: widget.radius * 2,
         height: widget.radius * 2,
+        cacheWidth: cacheDim,
+        cacheHeight: cacheDim,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1115,7 +1143,15 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
         alignment: const Alignment(0, -0.35),
         width: widget.radius * 2,
         height: widget.radius * 2,
-        fadeInDuration: const Duration(milliseconds: 120),
+        memCacheWidth: cacheDim,
+        memCacheHeight: cacheDim,
+        maxWidthDiskCache: cacheDim,
+        maxHeightDiskCache: cacheDim,
+        filterQuality: FilterQuality.low,
+        fadeInDuration: PlatformCapabilities.isAndroid
+            ? Duration.zero
+            : const Duration(milliseconds: 100),
+        fadeOutDuration: Duration.zero,
         placeholder: (_, _) => fallback,
         errorWidget: (_, _, _) => fallback,
       );
@@ -1204,45 +1240,48 @@ class VodSimilarPoster extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget poster(bool highlighted, bool focused) {
-      return SizedBox(
-        width: 96,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: AnimatedContainer(
-                duration: AppMotion.duration(
-                  context,
-                  const Duration(milliseconds: 110),
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  border: Border.all(
-                    color: focused ? palette.focusRing : palette.hairline,
-                    width: focused ? 2 : 1,
+      return RepaintBoundary(
+        child: SizedBox(
+          width: 96,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: AnimatedContainer(
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 110),
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadii.md),
+                    border: Border.all(
+                      color: focused ? palette.focusRing : palette.hairline,
+                      width: focused ? 2 : 1,
+                    ),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: VodDetailArtwork(
+                    imageUrl: posterUrl,
+                    fallbackTitle: title,
+                    palette: palette,
+                    cacheWidth: PlatformCapabilities.isAndroid ? 200 : 280,
                   ),
                 ),
-                clipBehavior: Clip.antiAlias,
-                child: VodDetailArtwork(
-                  imageUrl: posterUrl,
-                  fallbackTitle: title,
-                  palette: palette,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: palette.ink,
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: palette.ink,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     }

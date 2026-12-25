@@ -147,4 +147,50 @@ class StreamMetrics {
           activeEnhancementMode ?? this.activeEnhancementMode,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! StreamMetrics) return false;
+    if (width != other.width ||
+        height != other.height ||
+        fps.round() != other.fps.round() ||
+        containerFps.round() != other.containerFps.round() ||
+        videoCodec != other.videoCodec ||
+        audioCodec != other.audioCodec ||
+        pixelFormat != other.pixelFormat ||
+        isInterlaced != other.isInterlaced ||
+        isHdr != other.isHdr ||
+        videoBitrateKbps != other.videoBitrateKbps ||
+        droppedFrames != other.droppedFrames ||
+        hwdecCurrent != other.hwdecCurrent ||
+        autoDecisionSummary != other.autoDecisionSummary ||
+        activeEnhancementMode != other.activeEnhancementMode ||
+        activeShaderNames.length != other.activeShaderNames.length) {
+      return false;
+    }
+    for (var i = 0; i < activeShaderNames.length; i++) {
+      if (activeShaderNames[i] != other.activeShaderNames[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        width,
+        height,
+        fps.round(),
+        containerFps.round(),
+        videoCodec,
+        audioCodec,
+        pixelFormat,
+        isInterlaced,
+        isHdr,
+        videoBitrateKbps,
+        droppedFrames,
+        hwdecCurrent,
+        autoDecisionSummary,
+        activeEnhancementMode,
+        Object.hashAll(activeShaderNames),
+      );
 }

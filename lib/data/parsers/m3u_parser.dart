@@ -88,6 +88,43 @@ class M3uParser {
     caseSensitive: false,
   );
 
+  static final RegExp _trailingYearBracketRegex = RegExp(
+    r'[\(\[]\s*(?:19\d{2}|20[0-3]\d)\s*[\)\]]',
+  );
+  static final RegExp _starRatingRegex = RegExp(
+    r'(?:★|⭐)\s*\d(?:\.\d)?(?:/10)?',
+  );
+  static final RegExp _bracketDecimalRatingRegex = RegExp(r'\[\s*\d\.\d\s*\]');
+  static final RegExp _trailingTitlePunctRegex = RegExp(r'[\|\-:\s]+$');
+  static final RegExp _multiSpaceRegex = RegExp(r'\s{2,}');
+
+  /// Decodes UTF-8 bytes (stripping optional BOM) and parses an M3U/M3U8
+  /// playlist completely off the UI isolate.
+  static Future<ParsedM3uResult> parseBytesAsync(
+    List<int> rawBytes, {
+    required int playlistId,
+    String? defaultUserAgent,
+  }) {
+    return Isolate.run(() {
+      var start = 0;
+      if (rawBytes.length >= 3 &&
+          rawBytes[0] == 0xEF &&
+          rawBytes[1] == 0xBB &&
+          rawBytes[2] == 0xBF) {
+        start = 3;
+      }
+      final content = utf8.decode(
+        start == 0 ? rawBytes : rawBytes.sublist(start),
+        allowMalformed: true,
+      );
+      return parseSync(
+        content,
+        playlistId: playlistId,
+        defaultUserAgent: defaultUserAgent,
+      );
+    });
+  }
+
   /// Parses an M3U/M3U8 string in a background isolate and classifies Live TV, Movies, and Series.
   static Future<ParsedM3uResult> parseAsync(
     String content, {
@@ -263,6 +300,7 @@ class M3uParser {
           final rankScore = VodTaxonomy.computeRankScore(
             cleanTitle: seriesName ?? clean,
             rawGroup: cleanGroup,
+            normalizedTitle: normKey,
             tmdbRating: score,
             year: classification.year,
             hasPoster: pendingLogo != null && pendingLogo.startsWith('http'),
@@ -440,11 +478,11 @@ class M3uParser {
     s = s.replaceAll(_prefixTagRegex, '');
     s = s.replaceAll(_noiseBracketRegex, ' ');
     // Strip trailing year in parentheses and inline rating tags for cleaner display & IMDb search
-    s = s.replaceAll(RegExp(r'[\(\[]\s*(?:19\d{2}|20[0-3]\d)\s*[\)\]]'), ' ');
-    s = s.replaceAll(RegExp(r'(?:★|⭐)\s*\d(?:\.\d)?(?:/10)?'), ' ');
-    s = s.replaceAll(RegExp(r'\[\s*\d\.\d\s*\]'), ' ');
-    s = s.replaceAll(RegExp(r'[\|\-:\s]+$'), '');
-    s = s.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    s = s.replaceAll(_trailingYearBracketRegex, ' ');
+    s = s.replaceAll(_starRatingRegex, ' ');
+    s = s.replaceAll(_bracketDecimalRatingRegex, ' ');
+    s = s.replaceAll(_trailingTitlePunctRegex, '');
+    s = s.replaceAll(_multiSpaceRegex, ' ').trim();
     return s.isEmpty ? raw.trim() : s;
   }
 

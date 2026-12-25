@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -68,11 +69,23 @@ class MediaMetadataService {
   MediaMetadataService._();
   static final MediaMetadataService instance = MediaMetadataService._();
 
+  static final http.Client _sharedClient = http.Client();
+  static final RegExp _imdbIdRegex = RegExp(r'^tt\d+$');
+  static final RegExp _letterboxdRatingRegex = RegExp(
+    r'"ratingValue"\s*:\s*([0-9]+(?:\.[0-9]+)?).*?"ratingCount"\s*:\s*(\d+)',
+    dotAll: true,
+  );
+  static final RegExp _htmlTagRegex = RegExp(r'<[^>]*>');
+
+  static const int _maxCacheEntries = 250;
   static int get _maxConcurrent => PlatformCapabilities.isAndroid ? 1 : 3;
   static const String _browserUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
   int _activeRequests = 0;
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
+  final LinkedHashMap<String, EnrichedMediaMetadata?> _resultCache =
+      LinkedHashMap<String, EnrichedMediaMetadata?>();
   final Map<String, Future<EnrichedMediaMetadata?>> _inFlight = {};
 
   Future<EnrichedMediaMetadata?> fetchMetadata({
@@ -85,8 +98,14 @@ class MediaMetadataService {
     final cleanQuery = title.trim();
     if (cleanQuery.length < 2) return null;
 
+    final tmdbKey = existingTmdbRating?.toStringAsFixed(1) ?? '';
     final cacheKey =
-        '${type.name}|${cleanQuery.toLowerCase()}|${year ?? ""}|$includeLetterboxd';
+        '${type.name}|${cleanQuery.toLowerCase()}|${year ?? ""}|$includeLetterboxd|$tmdbKey';
+    if (_resultCache.containsKey(cacheKey)) {
+      final hit = _resultCache.remove(cacheKey);
+      _resultCache[cacheKey] = hit;
+      return hit;
+    }
     final existing = _inFlight[cacheKey];
     if (existing != null) return existing;
 
@@ -99,9 +118,37 @@ class MediaMetadataService {
     );
     _inFlight[cacheKey] = future;
     try {
-      return await future;
+      final result = await future;
+      if (result != null) {
+        _resultCache.remove(cacheKey);
+        _resultCache[cacheKey] = result;
+        while (_resultCache.length > _maxCacheEntries) {
+          _resultCache.remove(_resultCache.keys.first);
+        }
+      }
+      return result;
     } finally {
       _inFlight.remove(cacheKey);
+    }
+  }
+
+  Future<void> _acquireSlot() async {
+    if (_activeRequests < _maxConcurrent) {
+      _activeRequests++;
+      return;
+    }
+    final waiter = Completer<void>();
+    _waiters.add(waiter);
+    await waiter.future;
+  }
+
+  void _releaseSlot() {
+    if (_waiters.isNotEmpty) {
+      _waiters.removeFirst().complete();
+      return;
+    }
+    if (_activeRequests > 0) {
+      _activeRequests--;
     }
   }
 
@@ -112,14 +159,7 @@ class MediaMetadataService {
     double? existingTmdbRating,
     required bool includeLetterboxd,
   }) async {
-    while (_activeRequests >= _maxConcurrent) {
-      await Future<void>.delayed(
-        PlatformCapabilities.isAndroid
-            ? const Duration(milliseconds: 160)
-            : const Duration(milliseconds: 90),
-      );
-    }
-    _activeRequests++;
+    await _acquireSlot();
     try {
       final isSeries = type == MediaContentType.series;
       final cinemeta = await _fetchFromCinemeta(
@@ -192,7 +232,7 @@ class MediaMetadataService {
       AppLog.swallowed('lib/data/services/media_metadata_service.dart: swallowed error', e, st);
       return null;
     } finally {
-      _activeRequests--;
+      _releaseSlot();
     }
   }
 
@@ -206,8 +246,7 @@ class MediaMetadataService {
     final cleanQuery = query.trim();
     if (cleanQuery.length < 2) return const [];
 
-    final client = httpClient ?? http.Client();
-    final ownsClient = httpClient == null;
+    final client = httpClient ?? _sharedClient;
     http.Response resp;
     try {
       final encoded = Uri.encodeComponent(cleanQuery);
@@ -226,8 +265,6 @@ class MediaMetadataService {
       throw const MediaMetadataException(
         'No se pudo conectar con Cinemeta. Comprueba tu conexión.',
       );
-    } finally {
-      if (ownsClient) client.close();
     }
 
     if (resp.statusCode != 200) {
@@ -261,7 +298,7 @@ class MediaMetadataService {
       if (type.isNotEmpty && type != 'movie') continue;
       final imdbId =
           (raw['imdb_id']?.toString() ?? raw['id']?.toString() ?? '').trim();
-      if (!RegExp(r'^tt\d+$').hasMatch(imdbId) || !seen.add(imdbId)) continue;
+      if (!_imdbIdRegex.hasMatch(imdbId) || !seen.add(imdbId)) continue;
       final name = (raw['name']?.toString() ?? '').trim();
       if (name.isEmpty) continue;
       final ratingRaw = raw['imdbRating']?.toString().replaceAll(',', '.');
@@ -292,15 +329,12 @@ class MediaMetadataService {
   ) async {
     try {
       final uri = Uri.parse('https://letterboxd.com/imdb/$imdbId/');
-      final resp = await http
-          .get(uri, headers: {'User-Agent': _browserUa, 'Accept': 'text/html'})
+      final resp = await _sharedClient
+          .get(uri, headers: const {'User-Agent': _browserUa, 'Accept': 'text/html'})
           .timeout(const Duration(seconds: 7));
       if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
       final html = utf8.decode(resp.bodyBytes, allowMalformed: true);
-      final match = RegExp(
-        r'"ratingValue"\s*:\s*([0-9]+(?:\.[0-9]+)?).*?"ratingCount"\s*:\s*(\d+)',
-        dotAll: true,
-      ).firstMatch(html);
+      final match = _letterboxdRatingRegex.firstMatch(html);
       if (match == null) return null;
       final val5 = double.tryParse(match.group(1) ?? '');
       final cnt = int.tryParse(match.group(2) ?? '') ?? 0;
@@ -322,8 +356,8 @@ class MediaMetadataService {
     final searchUri = Uri.parse(
       'https://v3-cinemeta.strem.io/catalog/$kind/top/search=$encoded.json',
     );
-    final searchResp = await http
-        .get(searchUri, headers: {'Accept': 'application/json'})
+    final searchResp = await _sharedClient
+        .get(searchUri, headers: const {'Accept': 'application/json'})
         .timeout(const Duration(seconds: 7));
     if (searchResp.statusCode != 200) return null;
 
@@ -352,8 +386,8 @@ class MediaMetadataService {
     final metaUri = Uri.parse(
       'https://v3-cinemeta.strem.io/meta/$kind/$imdbId.json',
     );
-    final metaResp = await http
-        .get(metaUri, headers: {'Accept': 'application/json'})
+    final metaResp = await _sharedClient
+        .get(metaUri, headers: const {'Accept': 'application/json'})
         .timeout(const Duration(seconds: 7));
     if (metaResp.statusCode != 200) {
       return EnrichedMediaMetadata(
@@ -400,7 +434,7 @@ class MediaMetadataService {
     final uri = Uri.parse(
       'https://api.tvmaze.com/singlesearch/shows?q=${Uri.encodeQueryComponent(query)}&embed=cast',
     );
-    final resp = await http.get(uri).timeout(const Duration(seconds: 7));
+    final resp = await _sharedClient.get(uri).timeout(const Duration(seconds: 7));
     if (resp.statusCode != 200) return null;
     final data = jsonDecode(utf8.decode(resp.bodyBytes));
     if (data is! Map) return null;
@@ -413,7 +447,7 @@ class MediaMetadataService {
         ? (imageMap['original']?.toString() ?? imageMap['medium']?.toString())
         : null;
     final rawSummary = data['summary']?.toString();
-    final cleanPlot = rawSummary?.replaceAll(RegExp(r'<[^>]*>'), '').trim();
+    final cleanPlot = rawSummary?.replaceAll(_htmlTagRegex, '').trim();
     final genresList = data['genres'];
     final genresStr = genresList is List
         ? genresList.map((e) => e.toString()).take(4).join(' · ')
@@ -460,10 +494,9 @@ class MediaMetadataService {
         }
       }
     } else if (raw is String && raw.trim().isNotEmpty) {
-      for (final cleaned in VodTaxonomy.parsePeopleList(raw, limit: limit)) {
-        final key = VodTaxonomy.normalizePersonKey(cleaned);
-        if (key.isNotEmpty && seen.add(key)) {
-          names.add(cleaned);
+      for (final entry in VodTaxonomy.parsePeopleWithKeys(raw, limit: limit)) {
+        if (seen.add(entry.key)) {
+          names.add(entry.display);
           if (names.length >= limit) break;
         }
       }

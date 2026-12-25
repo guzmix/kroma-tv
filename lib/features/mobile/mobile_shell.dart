@@ -33,6 +33,7 @@ class KromaMobileShell extends ConsumerStatefulWidget {
 
 class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
   MobileNavTab _activeTab = MobileNavTab.home;
+  final Set<MobileNavTab> _visitedTabs = {MobileNavTab.home};
   final MobileLiveTvController _liveTvController = MobileLiveTvController();
 
   void _selectTab(MobileNavTab tab) {
@@ -59,13 +60,19 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       unawaited(ctrl.ensureSeriesLoaded(includeExplorerList: true));
     }
 
-    setState(() => _activeTab = tab);
+    setState(() {
+      _visitedTabs.add(tab);
+      _activeTab = tab;
+    });
   }
 
   Future<void> _openLiveChannel(Channel channel) async {
     final ctrl = ref.read(kromaControllerProvider.notifier);
     ctrl.setMobileVodTabActive(movies: false, series: false);
-    setState(() => _activeTab = MobileNavTab.liveTv);
+    setState(() {
+      _visitedTabs.add(MobileNavTab.liveTv);
+      _activeTab = MobileNavTab.liveTv;
+    });
     _liveTvController.showPlayingChannel();
     await ctrl.playChannel(channel, keepGuideOpen: true);
   }
@@ -233,34 +240,49 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                   onSeeAllSeries: () => _selectTab(MobileNavTab.series),
                   onSeeAllTv: () => _selectTab(MobileNavTab.liveTv),
                 ),
-                SportsTabView(
-                  isMobile: true,
-                  autoLoad: false,
-                  onPlayChannel: _openLiveChannel,
-                  onSearchChannel: (q) => _openSearch(initialQuery: q),
-                ),
-                MobileLiveTvTab(
-                  controller: _liveTvController,
-                  onOpenSearch: _openSearch,
-                  onOpenFullscreen: () => MobileFullscreenPlayerScreen.open(
-                    context,
-                    stopVodOnExit: false,
-                  ),
-                ),
-                MobileMoviesTab(
-                  onOpenSearch: _openSearch,
-                  onSelectMovie: _openMovieDetail,
-                ),
-                MobileSeriesTab(
-                  onOpenSearch: _openSearch,
-                  onSelectSeries: _openSeriesDetail,
-                ),
-                MobileFavoritesTab(
-                  onOpenSearch: _openSearch,
-                  onSelectChannel: _openLiveChannel,
-                  onSelectMovie: _openMovieDetail,
-                  onSelectSeries: _openSeriesDetail,
-                ),
+                if (_visitedTabs.contains(MobileNavTab.sports))
+                  SportsTabView(
+                    isMobile: true,
+                    autoLoad: false,
+                    onPlayChannel: _openLiveChannel,
+                    onSearchChannel: (q) => _openSearch(initialQuery: q),
+                  )
+                else
+                  const SizedBox.shrink(),
+                if (_visitedTabs.contains(MobileNavTab.liveTv))
+                  MobileLiveTvTab(
+                    controller: _liveTvController,
+                    onOpenSearch: _openSearch,
+                    onOpenFullscreen: () => MobileFullscreenPlayerScreen.open(
+                      context,
+                      stopVodOnExit: false,
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
+                if (_visitedTabs.contains(MobileNavTab.movies))
+                  MobileMoviesTab(
+                    onOpenSearch: _openSearch,
+                    onSelectMovie: _openMovieDetail,
+                  )
+                else
+                  const SizedBox.shrink(),
+                if (_visitedTabs.contains(MobileNavTab.series))
+                  MobileSeriesTab(
+                    onOpenSearch: _openSearch,
+                    onSelectSeries: _openSeriesDetail,
+                  )
+                else
+                  const SizedBox.shrink(),
+                if (_visitedTabs.contains(MobileNavTab.favorites))
+                  MobileFavoritesTab(
+                    onOpenSearch: _openSearch,
+                    onSelectChannel: _openLiveChannel,
+                    onSelectMovie: _openMovieDetail,
+                    onSelectSeries: _openSeriesDetail,
+                  )
+                else
+                  const SizedBox.shrink(),
               ],
             ),
 

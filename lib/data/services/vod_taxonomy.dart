@@ -79,58 +79,100 @@ class VodTaxonomy {
     'tbd',
   };
 
+  static final RegExp _multiSpaceRegExp = RegExp(r'\s+');
+  static final RegExp _parenNoteRegExp = RegExp(r'\([^)]*\)');
+  static final RegExp _quoteBracketsRegExp = RegExp(r'["“”«»\[\]]');
+  static final RegExp _trimEdgePunctRegExp = RegExp(r'^[-–—•·:\s]+|[-–—•·:\s]+$');
+  static final RegExp _digitsOnlyRegExp = RegExp(r'^\d+$');
+  static final RegExp _personKeyPunctRegExp = RegExp(r"[^\w\s'-]");
+  static final RegExp _peopleDelimRegExp = RegExp(r'[,;|/\n]');
+
   /// Lowercases, repairs mojibake, folds Latin diacritics, and collapses whitespace.
   static String foldDiacritics(String raw) {
+    if (raw.isEmpty) return '';
     final fixed = repairMojibake(raw).toLowerCase();
-    final sb = StringBuffer();
+    var hasNonAscii = false;
     for (var i = 0; i < fixed.length; i++) {
-      final ch = fixed[i];
-      sb.write(_diacriticMap[ch] ?? ch);
+      if (fixed.codeUnitAt(i) >= 128) {
+        hasNonAscii = true;
+        break;
+      }
     }
-    return sb.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+    String folded;
+    if (!hasNonAscii) {
+      folded = fixed;
+    } else {
+      final sb = StringBuffer();
+      for (var i = 0; i < fixed.length; i++) {
+        final code = fixed.codeUnitAt(i);
+        if (code < 128) {
+          sb.writeCharCode(code);
+        } else {
+          final ch = fixed[i];
+          sb.write(_diacriticMap[ch] ?? ch);
+        }
+      }
+      folded = sb.toString();
+    }
+    return folded.replaceAll(_multiSpaceRegExp, ' ').trim();
+  }
+
+  static String _personKeyFromFolded(String folded) {
+    return folded
+        .replaceAll(_personKeyPunctRegExp, ' ')
+        .replaceAll(_multiSpaceRegExp, ' ')
+        .trim();
+  }
+
+  static ({String display, String key})? _cleanPersonWithKey(String raw) {
+    var s = repairMojibake(raw)
+        .replaceAll(_parenNoteRegExp, ' ')
+        .replaceAll(_quoteBracketsRegExp, '')
+        .replaceAll(_multiSpaceRegExp, ' ')
+        .trim();
+    s = s.replaceAll(_trimEdgePunctRegExp, '').trim();
+    if (s.length < 2 || _digitsOnlyRegExp.hasMatch(s)) return null;
+    final folded = foldDiacritics(s);
+    if (folded.length < 2 || _junkPersonKeys.contains(folded)) return null;
+    final key = _personKeyFromFolded(folded);
+    if (key.isEmpty) return null;
+    return (display: s, key: key);
   }
 
   /// Cleans a raw actor or director token (strips parenthetical role notes, quotes, junk).
   static String? cleanPersonDisplayName(String raw) {
-    var s = repairMojibake(raw)
-        .replaceAll(RegExp(r'\([^)]*\)'), ' ')
-        .replaceAll(RegExp(r'["“”«»\[\]]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    s = s.replaceAll(RegExp(r'^[-–—•·:\s]+|[-–—•·:\s]+$'), '').trim();
-    if (s.length < 2) return null;
-    if (RegExp(r'^\d+$').hasMatch(s)) return null;
-    final folded = foldDiacritics(s);
-    if (folded.length < 2 || _junkPersonKeys.contains(folded)) return null;
-    return s;
+    return _cleanPersonWithKey(raw)?.display;
   }
 
   /// Accent- and punctuation-insensitive canonical key for matching/merging people
   /// across Xtream, Cinemeta, and TVMaze (`Penélope Cruz` == `Penelope Cruz`).
   static String normalizePersonKey(String raw) {
-    final clean = cleanPersonDisplayName(raw);
-    if (clean == null) return '';
-    return foldDiacritics(clean)
-        .replaceAll(RegExp(r"[^\w\s'-]"), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    return _cleanPersonWithKey(raw)?.key ?? '';
+  }
+
+  /// Parses a delimited credits string into clean, deduplicated `(display, key)` pairs.
+  static List<({String display, String key})> parsePeopleWithKeys(
+    String? raw, {
+    int? limit,
+  }) {
+    if (raw == null || raw.trim().isEmpty) return const [];
+    final fixed = repairMojibake(raw);
+    final seen = <String>{};
+    final out = <({String display, String key})>[];
+    for (final part in fixed.split(_peopleDelimRegExp)) {
+      final parsed = _cleanPersonWithKey(part);
+      if (parsed == null || !seen.add(parsed.key)) continue;
+      out.add(parsed);
+      if (limit != null && out.length >= limit) break;
+    }
+    return out;
   }
 
   /// Parses a delimited credits string into clean, deduplicated display names.
   static List<String> parsePeopleList(String? raw, {int? limit}) {
-    if (raw == null || raw.trim().isEmpty) return const [];
-    final fixed = repairMojibake(raw);
-    final seen = <String>{};
-    final out = <String>[];
-    for (final part in fixed.split(RegExp(r'[,;|/\n]'))) {
-      final cleaned = cleanPersonDisplayName(part);
-      if (cleaned == null) continue;
-      final key = normalizePersonKey(cleaned);
-      if (key.isEmpty || !seen.add(key)) continue;
-      out.add(cleaned);
-      if (limit != null && out.length >= limit) break;
-    }
-    return out;
+    final pairs = parsePeopleWithKeys(raw, limit: limit);
+    if (pairs.isEmpty) return const [];
+    return [for (final p in pairs) p.display];
   }
 
   /// Returns true if any credit in [creditsField] matches [queryPerson] accent-insensitively.
@@ -138,9 +180,8 @@ class VodTaxonomy {
     if (creditsField == null || creditsField.trim().isEmpty) return false;
     final targetKey = normalizePersonKey(queryPerson);
     if (targetKey.isEmpty) return false;
-    for (final person in parsePeopleList(creditsField)) {
-      final key = normalizePersonKey(person);
-      if (key == targetKey || key.contains(targetKey)) {
+    for (final parsed in parsePeopleWithKeys(creditsField)) {
+      if (parsed.key == targetKey || parsed.key.contains(targetKey)) {
         return true;
       }
     }
@@ -261,6 +302,7 @@ class VodTaxonomy {
   static double computeRankScore({
     required String cleanTitle,
     required String rawGroup,
+    String? normalizedTitle,
     double? compositeRating,
     double? imdbRating,
     double? letterboxdRating5,
@@ -269,7 +311,9 @@ class VodTaxonomy {
     int? year,
     bool hasPoster = false,
   }) {
-    final norm = ChannelNameNormalizer.normalize(cleanTitle);
+    final norm = (normalizedTitle != null && normalizedTitle.isNotEmpty)
+        ? normalizedTitle
+        : ChannelNameNormalizer.normalize(cleanTitle);
     final canonicalAcclaim = _iconicAcclaimScores[norm];
 
     // 1. If we have real verified multi-source rating + real voteCount (e.g. Letterboxd/IMDb)

@@ -185,6 +185,18 @@ class XmltvParser {
     }
   }
 
+  static final RegExp _tzOffsetRegex = RegExp(r'^([+-])(\d{2}):?(\d{2})$');
+
+  static int? _parseDigits(String s, int start, int length) {
+    var acc = 0;
+    for (var i = 0; i < length; i++) {
+      final d = s.codeUnitAt(start + i) - 48;
+      if (d < 0 || d > 9) return null;
+      acc = acc * 10 + d;
+    }
+    return acc;
+  }
+
   /// Parses XMLTV timestamps like `20261224124500 +0100` or `20261224124500`.
   /// Offset-less and `UTC`/`Z` values are treated as UTC. Returns epoch millis.
   static int? parseXmltvTimestamp(String? raw) {
@@ -192,14 +204,12 @@ class XmltvParser {
     final s = raw.trim();
     if (s.length < 12) return null;
 
-    final year = int.tryParse(s.substring(0, 4));
-    final month = int.tryParse(s.substring(4, 6));
-    final day = int.tryParse(s.substring(6, 8));
-    final hour = int.tryParse(s.substring(8, 10));
-    final minute = int.tryParse(s.substring(10, 12));
-    final second = s.length >= 14
-        ? (int.tryParse(s.substring(12, 14)) ?? 0)
-        : 0;
+    final year = _parseDigits(s, 0, 4);
+    final month = _parseDigits(s, 4, 2);
+    final day = _parseDigits(s, 6, 2);
+    final hour = _parseDigits(s, 8, 2);
+    final minute = _parseDigits(s, 10, 2);
+    final second = s.length >= 14 ? (_parseDigits(s, 12, 2) ?? 0) : 0;
 
     if (year == null ||
         month == null ||
@@ -209,24 +219,28 @@ class XmltvParser {
       return null;
     }
 
-    var utc = DateTime.utc(year, month, day, hour, minute, second);
-    final rest = s.length > 14 ? s.substring(14).trim() : '';
-    if (rest.isEmpty ||
-        rest.toUpperCase() == 'UTC' ||
-        rest.toUpperCase() == 'Z') {
-      return utc.millisecondsSinceEpoch;
+    var utcMs = DateTime.utc(year, month, day, hour, minute, second)
+        .millisecondsSinceEpoch;
+
+    if (s.length > 14) {
+      final rest = s.substring(14).trim();
+      if (rest.isEmpty ||
+          rest.toUpperCase() == 'UTC' ||
+          rest.toUpperCase() == 'Z') {
+        return utcMs;
+      }
+
+      final tzMatch = _tzOffsetRegex.firstMatch(rest);
+      if (tzMatch != null) {
+        final sign = tzMatch.group(1) == '+' ? 1 : -1;
+        final tzH = _parseDigits(tzMatch.group(2)!, 0, 2) ?? 0;
+        final tzM = _parseDigits(tzMatch.group(3)!, 0, 2) ?? 0;
+        final offsetMs = (tzH * 60 + tzM) * 60000;
+        utcMs = sign > 0 ? utcMs - offsetMs : utcMs + offsetMs;
+      }
     }
 
-    final tzMatch = RegExp(r'^([+-])(\d{2}):?(\d{2})$').firstMatch(rest);
-    if (tzMatch != null) {
-      final sign = tzMatch.group(1) == '+' ? 1 : -1;
-      final tzH = int.tryParse(tzMatch.group(2)!) ?? 0;
-      final tzM = int.tryParse(tzMatch.group(3)!) ?? 0;
-      final offset = Duration(hours: tzH, minutes: tzM);
-      utc = sign > 0 ? utc.subtract(offset) : utc.add(offset);
-    }
-
-    return utc.millisecondsSinceEpoch;
+    return utcMs;
   }
 
   /// Converts an XMLTV timestamp to the device local timezone.

@@ -14,7 +14,7 @@ import 'volume_scroll_listener.dart';
 /// Live TV stage:
 /// Left (~44%): Borderless pure-black 16:9 live video preview
 /// Right (~56%): Open editorial program details directly on canvas (zero surrounding card)
-class HeroPreviewSection extends ConsumerStatefulWidget {
+class HeroPreviewSection extends StatelessWidget {
   final double height;
   final VoidCallback onEnterMonitorFullscreen;
 
@@ -25,44 +25,9 @@ class HeroPreviewSection extends ConsumerStatefulWidget {
   });
 
   @override
-  ConsumerState<HeroPreviewSection> createState() => _HeroPreviewSectionState();
-}
-
-class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
-  final GlobalKey<VideoState> _miniVideoKey = GlobalKey<VideoState>();
-  bool _hoveringPlayer = false;
-
-  @override
   Widget build(BuildContext context) {
-    final hero = ref.watch(
-      kromaControllerProvider.select(
-        (s) => (
-          highlightedChannel: s.highlightedChannel,
-          playingChannel: s.playingChannel,
-          selectedProgram: s.selectedProgram,
-          subtitleSettings: s.subtitleSettings,
-          isBuffering: s.isBuffering,
-          isMuted: s.isMuted,
-          resolutionBadge: s.streamMetrics.resolutionBadge,
-          fpsBadge: s.streamMetrics.fpsBadge,
-        ),
-      ),
-    );
-    final ctrl = ref.read(kromaControllerProvider.notifier);
-    ref.listen<SubtitleSettings>(
-      kromaControllerProvider.select((s) => s.subtitleSettings),
-      (previous, next) {
-        if (previous?.padding != next.padding) {
-          _miniVideoKey.currentState?.setSubtitleViewPadding(next.padding);
-        }
-      },
-    );
-
-    final channel = hero.highlightedChannel ?? hero.playingChannel;
-    final program = hero.selectedProgram;
-
     return Container(
-      height: widget.height,
+      height: height,
       padding: const EdgeInsets.fromLTRB(20, 12, 24, 12),
       color: AppColors.canvas,
       child: LayoutBuilder(
@@ -77,132 +42,244 @@ class _HeroPreviewSectionState extends ConsumerState<HeroPreviewSection> {
           return Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // LEFT: Exact 16:9 Borderless Live Video Preview
               Align(
                 alignment: Alignment.centerLeft,
                 child: SizedBox(
                   width: playerW,
                   height: playerH,
-                  child: VolumeScrollListener(
-                    enabled: hero.playingChannel != null,
-                    onVolumeDelta: ctrl.adjustVolume,
-                    child: MouseRegion(
-                      onEnter: (_) => setState(() => _hoveringPlayer = true),
-                      onExit: (_) => setState(() => _hoveringPlayer = false),
-                      child: GestureDetector(
-                        onDoubleTap: () {
-                          if (hero.playingChannel != null) {
-                            widget.onEnterMonitorFullscreen();
-                          }
-                        },
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            color: hero.playingChannel != null
-                                ? Colors.black
-                                : AppColors.surface,
-                            child: hero.playingChannel == null
-                                ? const Center(
-                                    child: Padding(
-                                      padding: EdgeInsets.all(20),
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            'Sin reproducción activa',
-                                            style: TextStyle(
-                                              fontSize: 14.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: AppColors.ink,
-                                            ),
-                                          ),
-                                          SizedBox(height: 5),
-                                          Text(
-                                            'Elige un canal en la guía inferior para comenzar.',
-                                            textAlign: TextAlign.center,
-                                            style: TextStyle(
-                                              fontSize: 12.5,
-                                              color: AppColors.inkMuted,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  )
-                                : Stack(
-                                    fit: StackFit.expand,
-                                    children: [
-                                      Video(
-                                        key: _miniVideoKey,
-                                        controller: ctrl.videoController,
-                                        controls: NoVideoControls,
-                                        fill: Colors.black,
-                                        fit: BoxFit.cover,
-                                        subtitleViewConfiguration: hero
-                                            .subtitleSettings
-                                            .toSubtitleViewConfiguration(),
-                                      ),
-                                      if (hero.isBuffering)
-                                        const Center(
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: AppColors.ink,
-                                          ),
-                                        ),
-                                      AnimatedOpacity(
-                                        opacity: _hoveringPlayer ? 1.0 : 0.0,
-                                        duration:
-                                            const Duration(milliseconds: 150),
-                                        child: Align(
-                                          alignment: Alignment.bottomCenter,
-                                          child: MiniPlayerControlBar(
-                                            channelName:
-                                                hero.playingChannel!.name,
-                                            resolutionBadge:
-                                                hero.resolutionBadge,
-                                            fpsBadge: hero.fpsBadge,
-                                            isMuted: hero.isMuted,
-                                            onStop: () => ctrl.stopLivePlayback(
-                                              showFeedback: true,
-                                            ),
-                                            onToggleMute: ctrl.toggleMute,
-                                            onVideoOnly: () =>
-                                                ctrl.toggleGuide(false),
-                                            onEnterMonitorFullscreen: widget
-                                                .onEnterMonitorFullscreen,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                          ),
-                        ),
-                      ),
-                    ),
+                  child: _HeroMiniPlayer(
+                    onEnterMonitorFullscreen: onEnterMonitorFullscreen,
                   ),
                 ),
               ),
-
               const SizedBox(width: 26),
-
-              // RIGHT: Unboxed Program Synopsis directly on canvas (no redundant playback buttons)
-              Expanded(
-                child: _ProgramSynopsisPanel(
-                  channel: channel,
-                  program: program,
-                  isPlayingThisChannel:
-                      channel != null && hero.playingChannel?.id == channel.id,
-                  liveResolutionBadge: hero.resolutionBadge,
-                  liveFpsBadge: hero.fpsBadge,
-                  onToggleFavorite: channel != null
-                      ? () => ctrl.toggleFavorite(channel)
-                      : null,
-                ),
-              ),
+              const Expanded(child: _HeroSynopsisContainer()),
             ],
           );
         },
       ),
+    );
+  }
+}
+
+class _HeroMiniPlayer extends ConsumerStatefulWidget {
+  final VoidCallback onEnterMonitorFullscreen;
+
+  const _HeroMiniPlayer({required this.onEnterMonitorFullscreen});
+
+  @override
+  ConsumerState<_HeroMiniPlayer> createState() => _HeroMiniPlayerState();
+}
+
+class _HeroMiniPlayerState extends ConsumerState<_HeroMiniPlayer> {
+  final GlobalKey<VideoState> _miniVideoKey = GlobalKey<VideoState>();
+  final ValueNotifier<bool> _hoveringNotifier = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _hoveringNotifier.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final videoState = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          hasPlayingChannel: s.playingChannel != null,
+          subtitleSettings: s.subtitleSettings,
+        ),
+      ),
+    );
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    ref.listen<SubtitleSettings>(
+      kromaControllerProvider.select((s) => s.subtitleSettings),
+      (previous, next) {
+        if (previous?.padding != next.padding) {
+          _miniVideoKey.currentState?.setSubtitleViewPadding(next.padding);
+        }
+      },
+    );
+
+    return VolumeScrollListener(
+      enabled: videoState.hasPlayingChannel,
+      onVolumeDelta: ctrl.adjustVolume,
+      child: MouseRegion(
+        onEnter: (_) => _hoveringNotifier.value = true,
+        onExit: (_) => _hoveringNotifier.value = false,
+        child: GestureDetector(
+          onDoubleTap: () {
+            if (videoState.hasPlayingChannel) {
+              widget.onEnterMonitorFullscreen();
+            }
+          },
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              color: videoState.hasPlayingChannel
+                  ? Colors.black
+                  : AppColors.surface,
+              child: !videoState.hasPlayingChannel
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(20),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Sin reproducción activa',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.ink,
+                              ),
+                            ),
+                            SizedBox(height: 5),
+                            Text(
+                              'Elige un canal en la guía inferior para comenzar.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AppColors.inkMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RepaintBoundary(
+                          child: Video(
+                            key: _miniVideoKey,
+                            controller: ctrl.videoController,
+                            controls: NoVideoControls,
+                            fill: Colors.black,
+                            fit: BoxFit.cover,
+                            subtitleViewConfiguration: videoState
+                                .subtitleSettings
+                                .toSubtitleViewConfiguration(),
+                          ),
+                        ),
+                        const _HeroMiniBufferingSpinner(),
+                        _HeroMiniHoverControls(
+                          hoveringNotifier: _hoveringNotifier,
+                          onEnterMonitorFullscreen:
+                              widget.onEnterMonitorFullscreen,
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroMiniBufferingSpinner extends ConsumerWidget {
+  const _HeroMiniBufferingSpinner();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isBuffering = ref.watch(
+      kromaControllerProvider.select((s) => s.isBuffering),
+    );
+    if (!isBuffering) return const SizedBox.shrink();
+    return const Center(
+      child: CircularProgressIndicator(
+        strokeWidth: 2,
+        color: AppColors.ink,
+      ),
+    );
+  }
+}
+
+class _HeroMiniHoverControls extends ConsumerWidget {
+  final ValueNotifier<bool> hoveringNotifier;
+  final VoidCallback onEnterMonitorFullscreen;
+
+  const _HeroMiniHoverControls({
+    required this.hoveringNotifier,
+    required this.onEnterMonitorFullscreen,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final bar = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          channelName: s.playingChannel?.name ?? '',
+          resolutionBadge: s.streamMetrics.resolutionBadge,
+          fpsBadge: s.streamMetrics.fpsBadge,
+          isMuted: s.isMuted,
+        ),
+      ),
+    );
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: hoveringNotifier,
+      builder: (context, hovering, child) {
+        return IgnorePointer(
+          ignoring: !hovering,
+          child: AnimatedOpacity(
+            opacity: hovering ? 1.0 : 0.0,
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 150),
+            ),
+            child: child,
+          ),
+        );
+      },
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: MiniPlayerControlBar(
+          channelName: bar.channelName,
+          resolutionBadge: bar.resolutionBadge,
+          fpsBadge: bar.fpsBadge,
+          isMuted: bar.isMuted,
+          onStop: () => ctrl.stopLivePlayback(showFeedback: true),
+          onToggleMute: ctrl.toggleMute,
+          onVideoOnly: () => ctrl.toggleGuide(false),
+          onEnterMonitorFullscreen: onEnterMonitorFullscreen,
+        ),
+      ),
+    );
+  }
+}
+
+class _HeroSynopsisContainer extends ConsumerWidget {
+  const _HeroSynopsisContainer();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final info = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          highlightedChannel: s.highlightedChannel,
+          playingChannel: s.playingChannel,
+          selectedProgram: s.selectedProgram,
+          resolutionBadge: s.streamMetrics.resolutionBadge,
+          fpsBadge: s.streamMetrics.fpsBadge,
+        ),
+      ),
+    );
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    final channel = info.highlightedChannel ?? info.playingChannel;
+
+    return _ProgramSynopsisPanel(
+      channel: channel,
+      program: info.selectedProgram,
+      isPlayingThisChannel:
+          channel != null && info.playingChannel?.id == channel.id,
+      liveResolutionBadge: info.resolutionBadge,
+      liveFpsBadge: info.fpsBadge,
+      onToggleFavorite:
+          channel != null ? () => ctrl.toggleFavorite(channel) : null,
     );
   }
 }
@@ -480,6 +557,12 @@ class _HeroLogo extends StatelessWidget {
           ? CachedNetworkImage(
               imageUrl: logoUrl!,
               fit: BoxFit.contain,
+              memCacheWidth: 96,
+              memCacheHeight: 68,
+              maxWidthDiskCache: 128,
+              maxHeightDiskCache: 96,
+              fadeInDuration: Duration.zero,
+              filterQuality: FilterQuality.low,
               errorWidget: (_, _, _) => _fallback(initials),
             )
           : _fallback(initials),

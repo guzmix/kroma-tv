@@ -121,6 +121,17 @@ class WarpVpnManager(private val appContext: Context) {
         )
     }
 
+    fun getStatusAsync(onComplete: (Map<String, Any?>) -> Unit) {
+        executor.execute {
+            val status = getStatusMap()
+            mainHandler.post { onComplete(status) }
+        }
+    }
+
+    fun dispose() {
+        executor.shutdownNow()
+    }
+
     fun preparePermissionIntent(activity: Activity): Intent? {
         return try {
             VpnService.prepare(activity)

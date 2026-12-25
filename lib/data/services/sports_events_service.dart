@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -42,6 +43,7 @@ class _ChannelProgramEntry {
   final String normalizedChannelKey;
   final String normalizedTitle;
   final String normalizedCombined;
+  final String paddedCombined;
 
   const _ChannelProgramEntry({
     required this.channel,
@@ -49,7 +51,30 @@ class _ChannelProgramEntry {
     required this.normalizedChannelKey,
     required this.normalizedTitle,
     required this.normalizedCombined,
+    required this.paddedCombined,
   });
+}
+
+class _PreparedTeamMatcher {
+  final List<String> paddedCandidates;
+  final List<String> paddedSigTokens;
+
+  const _PreparedTeamMatcher({
+    required this.paddedCandidates,
+    required this.paddedSigTokens,
+  });
+
+  bool matchesPadded(String paddedHaystack) {
+    if (paddedHaystack.isEmpty) return false;
+    for (final cand in paddedCandidates) {
+      if (paddedHaystack.contains(cand)) return true;
+    }
+    if (paddedSigTokens.isEmpty) return false;
+    for (final tok in paddedSigTokens) {
+      if (!paddedHaystack.contains(tok)) return false;
+    }
+    return true;
+  }
 }
 
 /// API-first sports schedule engine:
@@ -65,6 +90,31 @@ class _ChannelProgramEntry {
 /// 4. Deduplicates multi-variant IPTV channels (e.g. DAZN 1 4K/FHD/HD/SD) into
 ///    a single logical channel entry per event.
 class SportsEventsService {
+  static final http.Client _sharedClient = http.Client();
+  static const int _maxDynamicLogoCacheEntries = 300;
+  static final RegExp _acbTeamRefRegex = RegExp(r':teams:(\d+)$');
+  static final RegExp _whitespaceRegex = RegExp(r'\s+');
+  static final RegExp _hex6Regex = RegExp(r'^[0-9A-F]{6}$');
+  static final RegExp _channelQualitySuffixRegex = RegExp(
+    r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _emptyBracketsRegex =
+      RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]');
+  static final RegExp _leadingSepRegex = RegExp(r'^[\|\-:\s]+');
+  static final RegExp _trailingSepRegex = RegExp(r'[\|\-:\s]+$');
+  static final RegExp _multiSpaceRegex = RegExp(r'\s{2,}');
+  static final RegExp _previaWordRegex = RegExp(r'\bprevia\b');
+  static final RegExp _padelWordRegex = RegExp(r'\bpadel\b');
+  static final RegExp _nonAlphaNumSearchRegex = RegExp(r'[^a-z0-9]+');
+  static final RegExp _seasonTagRegex =
+      RegExp(r'\bT\d{2}/\d{2}\b', caseSensitive: false);
+  static final RegExp _roundPrefixRegex = RegExp(
+    r'^(?:jornada\s+\d+|j\.?\s*\d+|ronda\s+\d+|octavos|cuartos|semifinal(?:es)?|final|fase\s+de\s+grupos|liga\s+regular|previa)\s*:\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _slashSpaceRegex = RegExp(r'\s*/\s*');
+
   static const List<EspnCompetitionConfig> competitions = [
     EspnCompetitionConfig(
       slug: 'soccer/esp.1',
@@ -149,7 +199,9 @@ class SportsEventsService {
   final bool _enableDynamicLogoLookup;
 
   _CachedApiBatch? _apiCache;
-  final Map<String, SportTeamBranding?> _dynamicLogoCache = {};
+  Future<_CachedApiBatch>? _inFlightBatch;
+  final LinkedHashMap<String, SportTeamBranding?> _dynamicLogoCache =
+      LinkedHashMap<String, SportTeamBranding?>();
   final _HttpGate _httpGate = _HttpGate(httpConcurrency);
 
   /// Total primary schedule feeds queried in a single batch (ESPN leagues +
@@ -168,6 +220,14 @@ class SportsEventsService {
 
   void clearCache() {
     _apiCache = null;
+  }
+
+  void _storeDynamicLogo(String key, SportTeamBranding? branding) {
+    _dynamicLogoCache.remove(key);
+    _dynamicLogoCache[key] = branding;
+    while (_dynamicLogoCache.length > _maxDynamicLogoCacheEntries) {
+      _dynamicLogoCache.remove(_dynamicLogoCache.keys.first);
+    }
   }
 
   Future<http.Response> _gatedGet(
@@ -255,40 +315,49 @@ class SportsEventsService {
       return cached;
     }
 
-    final ownsClient = httpClient == null;
-    final client = httpClient ?? http.Client();
+    if (!forceRefresh && _inFlightBatch != null) {
+      return _inFlightBatch!;
+    }
+
+    final future = _fetchEspnBatchUncached(nowUtc);
+    _inFlightBatch = future;
     try {
-      final tasks = <Future<({List<SportEvent> events, bool ok})> Function()>[
-        ...competitions.map(
-          (cfg) => () => _fetchSingleCompetition(client, cfg, nowUtc),
-        ),
-        () => _fetchEuroLeagueGames(client, nowUtc),
-        () => _fetchAcbGames(client, nowUtc),
-        () => _fetchMotoGpEvents(client, nowUtc),
-      ];
-      final results = await _mapPool(tasks, httpConcurrency);
-
-      final all = <SportEvent>[];
-      var anyOk = false;
-      for (final res in results) {
-        if (res.ok) anyOk = true;
-        all.addAll(res.events);
-      }
-
-      final batch = _CachedApiBatch(
-        events: all,
-        fetchedAtUtc: nowUtc,
-        anySucceeded: anyOk,
-      );
-      if (anyOk) {
-        _apiCache = batch;
-      }
-      return batch;
+      return await future;
     } finally {
-      if (ownsClient) {
-        client.close();
+      if (identical(_inFlightBatch, future)) {
+        _inFlightBatch = null;
       }
     }
+  }
+
+  Future<_CachedApiBatch> _fetchEspnBatchUncached(DateTime nowUtc) async {
+    final client = httpClient ?? _sharedClient;
+    final tasks = <Future<({List<SportEvent> events, bool ok})> Function()>[
+      ...competitions.map(
+        (cfg) => () => _fetchSingleCompetition(client, cfg, nowUtc),
+      ),
+      () => _fetchEuroLeagueGames(client, nowUtc),
+      () => _fetchAcbGames(client, nowUtc),
+      () => _fetchMotoGpEvents(client, nowUtc),
+    ];
+    final results = await _mapPool(tasks, httpConcurrency);
+
+    final all = <SportEvent>[];
+    var anyOk = false;
+    for (final res in results) {
+      if (res.ok) anyOk = true;
+      all.addAll(res.events);
+    }
+
+    final batch = _CachedApiBatch(
+      events: all,
+      fetchedAtUtc: nowUtc,
+      anySucceeded: anyOk,
+    );
+    if (anyOk) {
+      _apiCache = batch;
+    }
+    return batch;
   }
 
   Future<({List<SportEvent> events, bool ok})> _fetchEuroLeagueGames(
@@ -502,11 +571,10 @@ class SportsEventsService {
     if (rawTeams is! List || rawRounds is! List) return const [];
 
     final teams = rawTeams.whereType<Map<String, dynamic>>().toList();
-    final teamRefRegex = RegExp(r':teams:(\d+)$');
     Map<String, dynamic>? resolveTeam(Object? raw) {
       if (raw is Map<String, dynamic>) return raw;
       if (raw is String) {
-        final match = teamRefRegex.firstMatch(raw);
+        final match = _acbTeamRefRegex.firstMatch(raw);
         if (match != null) {
           final idx = int.tryParse(match.group(1)!);
           if (idx != null && idx >= 0 && idx < teams.length) {
@@ -783,7 +851,7 @@ class SportsEventsService {
     if (raw == raw.toUpperCase() && raw.length > 3) {
       return raw
           .toLowerCase()
-          .split(RegExp(r'\s+'))
+          .split(_whitespaceRegex)
           .where((w) => w.isNotEmpty)
           .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
           .join(' ');
@@ -821,30 +889,23 @@ class SportsEventsService {
     }
 
     if (pendingQueries.isNotEmpty) {
-      final ownsClient = httpClient == null;
-      final client = httpClient ?? http.Client();
-      try {
-        // Gentle cap per refresh to stay well inside free-tier rate limits.
-        final batch = pendingQueries.take(4).toList();
-        for (var i = 0; i < batch.length; i++) {
-          if (i > 0) {
-            await Future<void>.delayed(const Duration(milliseconds: 350));
-          }
-          final item = batch[i];
-          final lookup = await _lookupTeamLogoOnTheSportsDb(
-            client,
-            item.teamName,
-            item.sport,
-          );
-          // Cache genuine hits and genuine misses, but never persist a network
-          // failure as a permanent negative result.
-          if (lookup.cacheable) {
-            _dynamicLogoCache[item.cacheKey] = lookup.branding;
-          }
+      final client = httpClient ?? _sharedClient;
+      // Gentle cap per refresh to stay well inside free-tier rate limits.
+      final batch = pendingQueries.take(4).toList();
+      for (var i = 0; i < batch.length; i++) {
+        if (i > 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 350));
         }
-      } finally {
-        if (ownsClient) {
-          client.close();
+        final item = batch[i];
+        final lookup = await _lookupTeamLogoOnTheSportsDb(
+          client,
+          item.teamName,
+          item.sport,
+        );
+        // Cache genuine hits and genuine misses, but never persist a network
+        // failure as a permanent negative result.
+        if (lookup.cacheable) {
+          _storeDynamicLogo(item.cacheKey, lookup.branding);
         }
       }
     }
@@ -1227,7 +1288,7 @@ class SportsEventsService {
     String? clean(Object? raw) {
       if (raw == null) return null;
       final s = raw.toString().trim().replaceAll('#', '').toUpperCase();
-      if (!RegExp(r'^[0-9A-F]{6}$').hasMatch(s)) return null;
+      if (!_hex6Regex.hasMatch(s)) return null;
       return s;
     }
 
@@ -1561,14 +1622,15 @@ class SportsEventsService {
         final normTitle = normalizeSearchText(p.title);
         final normDesc =
             p.description != null ? normalizeSearchText(p.description!) : '';
+        final combined = normDesc.isEmpty ? normTitle : '$normTitle $normDesc';
         entries.add(
           _ChannelProgramEntry(
             channel: ch,
             program: p,
             normalizedChannelKey: normKey,
             normalizedTitle: normTitle,
-            normalizedCombined:
-                normDesc.isEmpty ? normTitle : '$normTitle $normDesc',
+            normalizedCombined: combined,
+            paddedCombined: combined.isEmpty ? '' : ' $combined ',
           ),
         );
       }
@@ -1579,9 +1641,51 @@ class SportsEventsService {
     // 2. Cross-reference each authoritative API event against local EPG entries
     for (final apiEvent in apiEvents) {
       final matchedByGroup = <String, List<_ChannelProgramEntry>>{};
+      final winStartMs = apiEvent.startTimeUtc
+          .subtract(const Duration(minutes: 90))
+          .millisecondsSinceEpoch;
+      final winEndMs = apiEvent.startTimeUtc
+          .add(const Duration(minutes: 180))
+          .millisecondsSinceEpoch;
+      final compNorm = normalizeSearchText(apiEvent.competition);
+      final isMotorsport = apiEvent.sport == SportKind.motorsport;
+      final isMotoGp = isMotorsport && compNorm.contains('motogp');
+      final gpTokens = isMotorsport
+          ? _significantTokens(apiEvent.title)
+              .where((t) =>
+                  t != 'grand' &&
+                  t != 'prix' &&
+                  t != 'formula' &&
+                  t != 'motogp')
+              .toList(growable: false)
+          : const <String>[];
+      final singleTokens = (!isMotorsport && !apiEvent.hasMatchup)
+          ? _significantTokens(apiEvent.title)
+          : const <String>[];
+      final homeMatcher = (!isMotorsport && apiEvent.hasMatchup)
+          ? _prepareTeamMatcher(apiEvent.homeTeam!)
+          : null;
+      final awayMatcher = (!isMotorsport && apiEvent.hasMatchup)
+          ? _prepareTeamMatcher(apiEvent.awayTeam!)
+          : null;
 
       for (final entry in entries) {
-        if (_doesEpgEntryMatchApiEvent(apiEvent, entry)) {
+        if (entry.program.endUtcMs <= winStartMs ||
+            entry.program.startUtcMs >= winEndMs) {
+          continue;
+        }
+        final matched = _doesEpgEntryMatchPreparedEvent(
+          apiEvent: apiEvent,
+          entry: entry,
+          compNorm: compNorm,
+          isMotorsport: isMotorsport,
+          isMotoGp: isMotoGp,
+          gpTokens: gpTokens,
+          singleTokens: singleTokens,
+          homeMatcher: homeMatcher,
+          awayMatcher: awayMatcher,
+        );
+        if (matched) {
           matchedByGroup
               .putIfAbsent(
                 entry.normalizedChannelKey,
@@ -1801,19 +1905,13 @@ class SportsEventsService {
     final cleaned = ChannelNameNormalizer.cleanDisplayName(rawName);
     var result = cleaned;
     if (variantCount > 1) {
-      result = result.replaceAll(
-        RegExp(
-          r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
-          caseSensitive: false,
-        ),
-        '',
-      );
+      result = result.replaceAll(_channelQualitySuffixRegex, '');
     }
     final sanitized = result
-        .replaceAll(RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]'), ' ')
-        .replaceAll(RegExp(r'^[\|\-:\s]+'), '')
-        .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
-        .replaceAll(RegExp(r'\s{2,}'), ' ')
+        .replaceAll(_emptyBracketsRegex, ' ')
+        .replaceAll(_leadingSepRegex, '')
+        .replaceAll(_trailingSepRegex, '')
+        .replaceAll(_multiSpaceRegex, ' ')
         .trim();
     return sanitized.isNotEmpty ? sanitized : cleaned;
   }
@@ -1874,7 +1972,7 @@ class SportsEventsService {
       return true;
     }
     // Exclude standalone "Previa" studio programs when there is no actual match
-    if (RegExp(r'\bprevia\b').hasMatch(normTitle) && !hasMatchup) {
+    if (_previaWordRegex.hasMatch(normTitle) && !hasMatchup) {
       return true;
     }
     return false;
@@ -1927,7 +2025,7 @@ class SportsEventsService {
         norm.contains('fip platinum') ||
         norm.contains('fip gold') ||
         norm.contains('fip finals') ||
-        RegExp(r'\bpadel\b').hasMatch(norm);
+        _padelWordRegex.hasMatch(norm);
   }
 
   static bool _looksSportsTitle(String norm) {
@@ -1953,26 +2051,20 @@ class SportsEventsService {
         norm.contains('futbol');
   }
 
-  static bool _doesEpgEntryMatchApiEvent(
-    SportEvent apiEvent,
-    _ChannelProgramEntry entry,
-  ) {
-    // 1. Time window check: program must overlap [start - 90m, start + 180m]
-    final winStartMs = apiEvent.startTimeUtc
-        .subtract(const Duration(minutes: 90))
-        .millisecondsSinceEpoch;
-    final winEndMs = apiEvent.startTimeUtc
-        .add(const Duration(minutes: 180))
-        .millisecondsSinceEpoch;
-    if (entry.program.endUtcMs <= winStartMs ||
-        entry.program.startUtcMs >= winEndMs) {
-      return false;
-    }
-
-    // 2. Motorsport (F1 / MotoGP) matching
-    if (apiEvent.sport == SportKind.motorsport) {
+  static bool _doesEpgEntryMatchPreparedEvent({
+    required SportEvent apiEvent,
+    required _ChannelProgramEntry entry,
+    required String compNorm,
+    required bool isMotorsport,
+    required bool isMotoGp,
+    required List<String> gpTokens,
+    required List<String> singleTokens,
+    required _PreparedTeamMatcher? homeMatcher,
+    required _PreparedTeamMatcher? awayMatcher,
+  }) {
+    // 1. Motorsport (F1 / MotoGP) matching
+    if (isMotorsport) {
       final text = entry.normalizedCombined;
-      final isMotoGp = normalizeSearchText(apiEvent.competition).contains('motogp');
       if (isMotoGp) {
         final matchesMoto = text.contains('motogp') ||
             text.contains('moto gp') ||
@@ -1986,17 +2078,13 @@ class SportsEventsService {
         if (!isF1) return false;
       }
 
-      final gpTokens = _significantTokens(apiEvent.title)
-          .where((t) => t != 'grand' && t != 'prix' && t != 'formula' && t != 'motogp')
-          .toList();
       if (gpTokens.isEmpty) return true;
       return gpTokens.any(text.contains) ||
           entry.normalizedChannelKey.contains(isMotoGp ? 'motogp' : 'f1');
     }
 
-    // 3. Single-entity events (UFC, ATP/WTA Tennis) matching
+    // 2. Single-entity events (UFC, ATP/WTA Tennis) matching
     if (!apiEvent.hasMatchup) {
-      final compNorm = normalizeSearchText(apiEvent.competition);
       final text = entry.normalizedCombined;
       if (compNorm.contains('ufc')) {
         return text.contains('ufc');
@@ -2009,46 +2097,57 @@ class SportsEventsService {
             text.contains('wimbledon') ||
             text.contains('roland garros');
         if (!isTennis) return false;
-        final tokens = _significantTokens(apiEvent.title);
-        return tokens.isEmpty || tokens.any(text.contains);
+        return singleTokens.isEmpty || singleTokens.any(text.contains);
       }
       return false;
     }
 
-    // 4. Team-vs-team matching using canonical aliases + normalized tokens
-    final homeMatched = teamMatchesText(
-      apiEvent.homeTeam!,
-      entry.normalizedCombined,
-    );
-    final awayMatched = teamMatchesText(
-      apiEvent.awayTeam!,
-      entry.normalizedCombined,
-    );
-    return homeMatched && awayMatched;
+    // 3. Team-vs-team matching using precomputed canonical matchers
+    if (homeMatcher == null || awayMatcher == null) return false;
+    return homeMatcher.matchesPadded(entry.paddedCombined) &&
+        awayMatcher.matchesPadded(entry.paddedCombined);
   }
+
+  static const Map<int, String> _accentReplacements = {
+    0x00E1: 'a', 0x00E0: 'a', 0x00E4: 'a', 0x00E2: 'a', 0x00E3: 'a',
+    0x00E9: 'e', 0x00E8: 'e', 0x00EB: 'e', 0x00EA: 'e',
+    0x00ED: 'i', 0x00EC: 'i', 0x00EF: 'i', 0x00EE: 'i',
+    0x00F3: 'o', 0x00F2: 'o', 0x00F6: 'o', 0x00F4: 'o', 0x00F5: 'o',
+    0x00FA: 'u', 0x00F9: 'u', 0x00FC: 'u', 0x00FB: 'u',
+    0x00F1: 'n', 0x00E7: 'c', 0x00DF: 'ss',
+  };
 
   /// Normalizes free text: lowercases, removes accents/diacritics, and collapses
   /// punctuation to single spaces.
   static String normalizeSearchText(String raw) {
     if (raw.isEmpty) return '';
-    const accents = {
-      'á': 'a', 'à': 'a', 'ä': 'a', 'â': 'a', 'ã': 'a',
-      'é': 'e', 'è': 'e', 'ë': 'e', 'ê': 'e',
-      'í': 'i', 'ì': 'i', 'ï': 'i', 'î': 'i',
-      'ó': 'o', 'ò': 'o', 'ö': 'o', 'ô': 'o', 'õ': 'o',
-      'ú': 'u', 'ù': 'u', 'ü': 'u', 'û': 'u',
-      'ñ': 'n', 'ç': 'c', 'ß': 'ss',
-    };
     final lower = raw.toLowerCase();
-    final sb = StringBuffer();
+    var hasNonAscii = false;
     for (var i = 0; i < lower.length; i++) {
-      final ch = lower[i];
-      sb.write(accents[ch] ?? ch);
+      if (lower.codeUnitAt(i) > 0x7F) {
+        hasNonAscii = true;
+        break;
+      }
     }
-    return sb
-        .toString()
-        .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
+    String folded;
+    if (!hasNonAscii) {
+      folded = lower;
+    } else {
+      final sb = StringBuffer();
+      for (var i = 0; i < lower.length; i++) {
+        final code = lower.codeUnitAt(i);
+        final repl = code > 0x7F ? _accentReplacements[code] : null;
+        if (repl != null) {
+          sb.write(repl);
+        } else {
+          sb.writeCharCode(code);
+        }
+      }
+      folded = sb.toString();
+    }
+    return folded
+        .replaceAll(_nonAlphaNumSearchRegex, ' ')
+        .replaceAll(_whitespaceRegex, ' ')
         .trim();
   }
 
@@ -2386,6 +2485,22 @@ class SportsEventsService {
     'basket', 'baloncesto', 'football', 'futbol',
   };
 
+  static final Map<String, String> _aliasToCanonical = () {
+    final map = <String, String>{};
+    for (final entry in _canonicalTeamAliases.entries) {
+      map.putIfAbsent(entry.key, () => entry.key);
+      for (final alias in entry.value) {
+        map.putIfAbsent(alias, () => entry.key);
+      }
+    }
+    return map;
+  }();
+
+  static const Set<String> _clubAffixWords = {
+    'fc', 'cf', 'cd', 'ud', 'sd', 'rcd', 'rc', 'ca', 'ac', 'as', 'sc',
+    'afc', 'ssc', 'bk', 'bc', 'club', 'baloncesto', 'basket',
+  };
+
   /// Canonicalizes a team name by stripping accents, club prefixes/suffixes,
   /// and resolving well-known aliases (e.g. `R. Madrid` -> `real madrid`,
   /// `Barça` -> `barcelona`).
@@ -2393,18 +2508,12 @@ class SportsEventsService {
     final norm = normalizeSearchText(raw);
     if (norm.isEmpty) return '';
 
-    for (final entry in _canonicalTeamAliases.entries) {
-      for (final alias in entry.value) {
-        if (norm == alias) return entry.key;
-      }
-    }
+    final direct = _aliasToCanonical[norm];
+    if (direct != null) return direct;
 
     final stripped = _stripClubAffixes(norm);
-    for (final entry in _canonicalTeamAliases.entries) {
-      for (final alias in entry.value) {
-        if (stripped == alias) return entry.key;
-      }
-    }
+    final strippedMatch = _aliasToCanonical[stripped];
+    if (strippedMatch != null) return strippedMatch;
     return stripped.isNotEmpty ? stripped : norm;
   }
 
@@ -2412,39 +2521,48 @@ class SportsEventsService {
     final tokens = norm.split(' ').where((t) => t.isNotEmpty).toList();
     if (tokens.length <= 1) return norm;
     final filtered = tokens
-        .where(
-          (t) => !const {
-            'fc', 'cf', 'cd', 'ud', 'sd', 'rcd', 'rc', 'ca', 'ac', 'as', 'sc',
-            'afc', 'ssc', 'bk', 'bc', 'club', 'baloncesto', 'basket',
-          }.contains(t),
-        )
+        .where((t) => !_clubAffixWords.contains(t))
         .toList();
     return filtered.isEmpty ? norm : filtered.join(' ');
+  }
+
+  static _PreparedTeamMatcher? _prepareTeamMatcher(String teamName) {
+    if (teamName.isEmpty) return null;
+    final norm = normalizeSearchText(teamName);
+    if (norm.isEmpty) return null;
+    final canonical = _aliasToCanonical[norm] ??
+        (() {
+          final stripped = _stripClubAffixes(norm);
+          return _aliasToCanonical[stripped] ??
+              (stripped.isNotEmpty ? stripped : norm);
+        })();
+    if (canonical.isEmpty) return null;
+
+    final candidateSet = <String>{
+      canonical,
+      norm,
+      ...?_canonicalTeamAliases[canonical],
+    };
+    final paddedCandidates = <String>[
+      for (final cand in candidateSet)
+        if (cand.length >= 3) ' $cand ',
+    ];
+    final paddedSigTokens = <String>[
+      for (final tok in _significantTokens(canonical)) ' $tok ',
+    ];
+    return _PreparedTeamMatcher(
+      paddedCandidates: paddedCandidates,
+      paddedSigTokens: paddedSigTokens,
+    );
   }
 
   /// Checks whether [teamName] appears in [normalizedHaystack] using exact
   /// word-boundary matching over canonical aliases or distinctive team tokens.
   static bool teamMatchesText(String teamName, String normalizedHaystack) {
     if (teamName.isEmpty || normalizedHaystack.isEmpty) return false;
-    final padded = ' $normalizedHaystack ';
-    final canonical = canonicalTeamName(teamName);
-    if (canonical.isEmpty) return false;
-
-    final candidates = <String>{
-      canonical,
-      normalizeSearchText(teamName),
-      ...?_canonicalTeamAliases[canonical],
-    };
-
-    for (final cand in candidates) {
-      if (cand.length < 3) continue;
-      if (padded.contains(' $cand ')) return true;
-    }
-
-    // Fallback: match distinctive tokens (>= 4 chars, not generic club words)
-    final sigTokens = _significantTokens(canonical);
-    if (sigTokens.isEmpty) return false;
-    return sigTokens.every((tok) => padded.contains(' $tok '));
+    final matcher = _prepareTeamMatcher(teamName);
+    if (matcher == null) return false;
+    return matcher.matchesPadded(' $normalizedHaystack ');
   }
 
   static List<String> _significantTokens(String raw) {
@@ -2459,21 +2577,18 @@ class SportsEventsService {
   static String stripDirectoNoise(String rawTitle) {
     var s = rawTitle.trim();
     s = s.replaceFirst(_directoPrefixRegex, '');
-    s = s.replaceAll(RegExp(r'\bT\d{2}/\d{2}\b', caseSensitive: false), '');
+    s = s.replaceAll(_seasonTagRegex, '');
     // Cut trailing metadata after middle dot (e.g. "· Previa Euroliga de baloncesto")
     final dotIdx = s.indexOf('·');
     if (dotIdx > 0) {
       s = s.substring(0, dotIdx);
     }
     // Strip leading round/stage prefix before colon (e.g. "Jornada 19: Virtus - Real Madrid")
-    final colonMatch = RegExp(
-      r'^(?:jornada\s+\d+|j\.?\s*\d+|ronda\s+\d+|octavos|cuartos|semifinal(?:es)?|final|fase\s+de\s+grupos|liga\s+regular|previa)\s*:\s*',
-      caseSensitive: false,
-    ).firstMatch(s);
+    final colonMatch = _roundPrefixRegex.firstMatch(s);
     if (colonMatch != null) {
       s = s.substring(colonMatch.end);
     }
-    return s.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    return s.replaceAll(_multiSpaceRegex, ' ').trim();
   }
 
   static ParsedEpgEvent? parseEpgSportsProgram(EpgProgram program) {
@@ -2532,8 +2647,8 @@ class SportsEventsService {
   static String _normalizePairDisplay(String raw) {
     return raw
         .trim()
-        .replaceAll(RegExp(r'\s*/\s*'), ' / ')
-        .replaceAll(RegExp(r'\s{2,}'), ' ');
+        .replaceAll(_slashSpaceRegex, ' / ')
+        .replaceAll(_multiSpaceRegex, ' ');
   }
 
   static SportKind _detectSportKind(String norm) {
@@ -2720,7 +2835,7 @@ class _HttpGate {
 
   final int maxConcurrent;
   int _active = 0;
-  final List<Completer<void>> _waiters = [];
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
 
   Future<T> run<T>(Future<T> Function() action) async {
     if (_active >= maxConcurrent) {
@@ -2734,7 +2849,7 @@ class _HttpGate {
     } finally {
       _active -= 1;
       if (_waiters.isNotEmpty) {
-        _waiters.removeAt(0).complete();
+        _waiters.removeFirst().complete();
       }
     }
   }

@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/channel.dart';
+import '../../data/models/epg_update_status.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/account_sync_service.dart';
 import '../../data/services/app_update_service.dart';
@@ -86,22 +87,33 @@ class _MobileSearchSheetState extends ConsumerState<MobileSearchSheet> {
     super.dispose();
   }
 
+  int _searchSeq = 0;
+
   void _onQueryChanged(String value) {
     _debounce?.cancel();
     final trimmed = value.trim();
     if (trimmed.length < 2) {
-      setState(() {
-        _searching = false;
-        _results = const UnifiedSearchResults();
-      });
+      _searchSeq++;
+      if (_searching ||
+          _results.liveHits.isNotEmpty ||
+          _results.movies.isNotEmpty ||
+          _results.series.isNotEmpty) {
+        setState(() {
+          _searching = false;
+          _results = const UnifiedSearchResults();
+        });
+      }
       return;
     }
-    setState(() => _searching = true);
+    if (!_searching) {
+      setState(() => _searching = true);
+    }
+    final seq = ++_searchSeq;
     _debounce = Timer(const Duration(milliseconds: 220), () async {
       final repo = ref.read(iptvRepositoryProvider);
       final plId = ref.read(kromaControllerProvider).activePlaylistId;
       final res = await repo.searchUnified(trimmed, playlistId: plId);
-      if (!mounted) return;
+      if (!mounted || seq != _searchSeq) return;
       setState(() {
         _results = res;
         _searching = false;
@@ -387,6 +399,14 @@ class MobileSettingsSheet extends ConsumerStatefulWidget {
 class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
   bool _checkingUpdates = false;
   bool _directSurface = PlatformCapabilities.androidDirectSurfaceMode;
+  late Future<EpgUpdateStatus> _epgStatusFuture;
+  bool _wasSyncingEpg = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _epgStatusFuture = ref.read(iptvRepositoryProvider).getEpgUpdateStatus();
+  }
 
   Future<void> _checkUpdates() async {
     if (_checkingUpdates) return;
@@ -419,7 +439,18 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final state = ref.watch(kromaControllerProvider);
+    final settingsSlice = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          playlistCount: s.playlists.length,
+          isSyncingEpg: s.isSyncingEpg,
+        ),
+      ),
+    );
+    if (_wasSyncingEpg && !settingsSlice.isSyncingEpg) {
+      _epgStatusFuture = ref.read(iptvRepositoryProvider).getEpgUpdateStatus();
+    }
+    _wasSyncingEpg = settingsSlice.isSyncingEpg;
     final accountSnap = ref.watch(accountSyncProvider);
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
@@ -468,9 +499,9 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
             _SettingsRow(
               icon: Icons.playlist_play_rounded,
               title: 'Listas M3U / Xtream',
-              subtitle: state.playlists.isEmpty
+              subtitle: settingsSlice.playlistCount == 0
                   ? 'Sin listas configuradas'
-                  : '${state.playlists.length} lista(s) activa(s)',
+                  : '${settingsSlice.playlistCount} lista(s) activa(s)',
               onTap: () {
                 final host = widget.hostContext;
                 Navigator.pop(context);
@@ -486,11 +517,11 @@ class _MobileSettingsSheetState extends ConsumerState<MobileSettingsSheet> {
                 }
               },
             ),
-            FutureBuilder(
-              future: ref.read(iptvRepositoryProvider).getEpgUpdateStatus(),
+            FutureBuilder<EpgUpdateStatus>(
+              future: _epgStatusFuture,
               builder: (context, snap) {
                 final status = snap.data;
-                final subtitle = state.isSyncingEpg
+                final subtitle = settingsSlice.isSyncingEpg
                     ? 'Actualizando en segundo plano...'
                     : (status?.displayLine ??
                         'Descargar programación actualizada');

@@ -216,7 +216,12 @@ class KromaAppState {
     this.errorMessage,
     this.statusToast,
     this.isLoadingData = true,
+    this._nextEpisodeComputed = false,
+    this._cachedNextEpisode,
   }) : timelineStartLocal = timelineStartLocal ?? _defaultTimelineAnchor();
+
+  bool _nextEpisodeComputed;
+  VodItem? _cachedNextEpisode;
 
   static DateTime _defaultTimelineAnchor() {
     final now = DateTime.now();
@@ -228,13 +233,18 @@ class KromaAppState {
   bool get isPlayingVod => playingVod != null;
 
   VodItem? get nextEpisode {
+    if (_nextEpisodeComputed) return _cachedNextEpisode;
+    _nextEpisodeComputed = true;
     final cur = playingVod;
     if (cur == null ||
         cur.contentType != MediaContentType.series ||
         playingSeriesEpisodes.isEmpty) {
+      _cachedNextEpisode = null;
       return null;
     }
-    return VodSeriesProgressHelper.findNextEpisode(cur, playingSeriesEpisodes);
+    _cachedNextEpisode =
+        VodSeriesProgressHelper.findNextEpisode(cur, playingSeriesEpisodes);
+    return _cachedNextEpisode;
   }
 
   PlaylistSource? get activePlaylist {
@@ -470,6 +480,16 @@ class KromaAppState {
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       statusToast: clearToast ? null : (statusToast ?? this.statusToast),
       isLoadingData: isLoadingData ?? this.isLoadingData,
+      nextEpisodeComputed: !clearPlayingVod &&
+              playingVod == null &&
+              playingSeriesEpisodes == null
+          ? _nextEpisodeComputed
+          : false,
+      cachedNextEpisode: !clearPlayingVod &&
+              playingVod == null &&
+              playingSeriesEpisodes == null
+          ? _cachedNextEpisode
+          : null,
     );
   }
 }
@@ -816,7 +836,9 @@ class KromaController extends Notifier<KromaAppState> {
   void _attachPlayerListeners() {
     _subs.add(
       player.stream.buffering.listen((buffering) {
-        state = state.copyWith(isBuffering: buffering);
+        if (state.isBuffering != buffering) {
+          state = state.copyWith(isBuffering: buffering);
+        }
       }),
     );
 
@@ -824,13 +846,20 @@ class KromaController extends Notifier<KromaAppState> {
       player.stream.playing.listen((playing) {
         if (playing) {
           _reconnectTimer?.cancel();
-          if (state.vodPlaybackCompleted) {
-            state = state.copyWith(vodPlaybackCompleted: false);
+          if (state.vodPlaybackCompleted || !state.isPlaying) {
+            state = state.copyWith(
+              vodPlaybackCompleted: false,
+              isPlaying: true,
+            );
           }
-        } else if (!state.isGuideOpen && state.playingVod != null) {
+          return;
+        }
+        if (!state.isGuideOpen && state.playingVod != null) {
           _persistActiveVodResume();
         }
-        state = state.copyWith(isPlaying: playing);
+        if (state.isPlaying != playing) {
+          state = state.copyWith(isPlaying: playing);
+        }
       }),
     );
 
@@ -907,14 +936,18 @@ class KromaController extends Notifier<KromaAppState> {
 
     _subs.add(
       player.stream.tracks.listen((tracks) {
-        state = state.copyWith(availableTracks: tracks);
+        if (state.availableTracks != tracks) {
+          state = state.copyWith(availableTracks: tracks);
+        }
         _applyDefaultLanguageAndSubtitles(tracks);
       }),
     );
 
     _subs.add(
       player.stream.track.listen((track) {
-        state = state.copyWith(activeTrack: track);
+        if (state.activeTrack != track) {
+          state = state.copyWith(activeTrack: track);
+        }
       }),
     );
 
@@ -3757,6 +3790,11 @@ class KromaController extends Notifier<KromaAppState> {
     }
     final resolvedProg =
         program ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
+    if (state.highlightedChannel?.id == channel.id &&
+        state.selectedProgram?.id == resolvedProg?.id &&
+        state.focusZone == GuideFocusZone.channels) {
+      return;
+    }
     state = state.copyWith(
       highlightedChannel: channel,
       selectedProgram: resolvedProg,
@@ -3854,11 +3892,30 @@ class KromaController extends Notifier<KromaAppState> {
       );
     }
 
-    await _repo.markWatched(channel);
-    if (_isDisposed || _streamLoadEpoch != epoch) return;
+    // Persist recents & refresh group summary counts off the critical zapping
+    // path so libmpv starts opening the stream without waiting on SQLite writes.
     _invalidateGroupChannelsCache(AppConstants.groupRecents);
-    _scheduleCloudSync();
-    if (_isDisposed || _streamLoadEpoch != epoch) return;
+    final activePlForGroups = state.activePlaylistId;
+    final includeHiddenForGroups = state.showHiddenGroups;
+    unawaited(
+      _repo.markWatched(channel).then((_) async {
+        if (_isDisposed) return;
+        _scheduleCloudSync();
+        if (_streamLoadEpoch != epoch) return;
+        final groups = await _repo.getGroupSummaries(
+          includeHidden: includeHiddenForGroups,
+          playlistId: activePlForGroups,
+        );
+        if (_isDisposed ||
+            _streamLoadEpoch != epoch ||
+            state.activePlaylistId != activePlForGroups) {
+          return;
+        }
+        state = state.copyWith(groups: groups);
+      }).catchError((Object e, StackTrace st) {
+        AppLog.swallowed('lib/player/iptv_player_controller.dart: markWatched error', e, st);
+      }),
+    );
 
     await _waitForPlayerBaselineReady();
     if (_isDisposed || _streamLoadEpoch != epoch) return;
@@ -3909,14 +3966,6 @@ class KromaController extends Notifier<KromaAppState> {
       Media(channel.streamUrl, httpHeaders: httpHeaders),
       play: true,
     );
-    if (_isDisposed || _streamLoadEpoch != epoch) return;
-
-    final groups = await _repo.getGroupSummaries(
-      includeHidden: state.showHiddenGroups,
-      playlistId: state.activePlaylistId,
-    );
-    if (_isDisposed || _streamLoadEpoch != epoch) return;
-    state = state.copyWith(groups: groups);
   }
 
   Future<void> zapRelative(int delta) async {
@@ -4205,7 +4254,10 @@ class KromaController extends Notifier<KromaAppState> {
       autoDecisionSummary: _autoDecisionSummary,
       activeEnhancementMode: _activeEnhancementMode,
     );
-    state = state.copyWith(streamMetrics: metrics);
+    if (_isDisposed || !state.hasActivePlayback) return;
+    if (metrics != previous) {
+      state = state.copyWith(streamMetrics: metrics);
+    }
 
     if (!PlatformCapabilities.isDesktop) {
       if (_tvEnhanceActive &&

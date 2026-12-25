@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart' show Sqflite;
@@ -55,6 +56,22 @@ class AppDatabase {
   Database? _db;
   Future<Database>? _openFuture;
   bool _memoryForTesting = false;
+  List<({String norm, String cid})>? _epgAliasesCache;
+  int _epgAliasesEpoch = 0;
+
+  /// Test hook that pauses an in-flight alias cache fill so a concurrent
+  /// [replaceEpgData] can land first.
+  @visibleForTesting
+  Future<void> Function()? debugBeforeEpgAliasCacheWrite;
+
+  @visibleForTesting
+  void debugClearEpgAliasesCache() {
+    _epgAliasesCache = null;
+  }
+
+  @visibleForTesting
+  List<({String norm, String cid})>? get debugEpgAliasesCache =>
+      _epgAliasesCache;
 
   /// Creates an isolated in-memory database with the full production schema
   /// for deterministic unit tests (never touches the user's local DB file).
@@ -74,6 +91,7 @@ class AppDatabase {
         },
         onOpen: (db) async {
           final temp = AppDatabase._(db);
+          await temp._ensureSupplementaryIndexesIfMissing(db);
           await temp._backfillXtreamSeriesIds(db);
           await temp._migratePlaylistSecrets(db);
         },
@@ -95,6 +113,9 @@ class AppDatabase {
     await _db?.close();
     _db = null;
     _openFuture = null;
+    _epgAliasesCache = null;
+    _epgAliasesEpoch = 0;
+    debugBeforeEpgAliasCacheWrite = null;
   }
 
   Future<Database> get database {
@@ -131,6 +152,7 @@ class AppDatabase {
           },
           onOpen: (db) async {
             final temp = AppDatabase._(db);
+            await temp._ensureSupplementaryIndexesIfMissing(db);
             await temp._backfillXtreamSeriesIds(db);
             await temp._migratePlaylistSecrets(db);
           },
@@ -155,12 +177,16 @@ class AppDatabase {
         await db.execute('PRAGMA synchronous = NORMAL');
         await db.execute('PRAGMA temp_store = MEMORY');
         await db.execute('PRAGMA cache_size = -16000');
+        await db.execute('PRAGMA busy_timeout = 5000');
+        final mmapBytes = Platform.isAndroid ? 16777216 : 67108864;
+        await db.rawQuery('PRAGMA mmap_size = $mmapBytes');
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
         await _createBaseSchema(db);
       },
       onOpen: (db) async {
+        await _ensureSupplementaryIndexesIfMissing(db);
         await _backfillXtreamSeriesIds(db);
         await _migratePlaylistSecrets(db);
       },
@@ -393,6 +419,44 @@ class AppDatabase {
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_vod_type_resume ON vod_items(content_type, is_watched, resume_position_sec, last_watched_ms DESC)',
     );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_vod_type_platform_rank ON vod_items(content_type, platform, rank_score DESC)',
+    );
+    if (await _tableHasColumn(db, 'channels', 'tvg_id')) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_ch_tvg_id ON channels(tvg_id) WHERE tvg_id IS NOT NULL',
+      );
+    }
+  }
+
+  Future<bool> _tableHasColumn(
+    Database db,
+    String table,
+    String column,
+  ) async {
+    final cols = await db.rawQuery('PRAGMA table_info($table)');
+    return cols.any((r) => r['name'] == column);
+  }
+
+  /// Installs supplementary non-breaking indexes on existing v9 databases
+  /// without bumping `user_version` or acquiring a write lock on normal launches.
+  Future<void> _ensureSupplementaryIndexesIfMissing(Database db) async {
+    final existing = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_ch_tvg_id', 'idx_vod_type_platform_rank')",
+    );
+    if (existing.length >= 2) return;
+    final names = existing.map((r) => r['name'] as String).toSet();
+    if (!names.contains('idx_ch_tvg_id') &&
+        await _tableHasColumn(db, 'channels', 'tvg_id')) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_ch_tvg_id ON channels(tvg_id) WHERE tvg_id IS NOT NULL',
+      );
+    }
+    if (!names.contains('idx_vod_type_platform_rank')) {
+      await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_vod_type_platform_rank ON vod_items(content_type, platform, rank_score DESC)',
+      );
+    }
   }
 
   Future<void> _backfillVodTaxonomy(Database db) async {
@@ -471,13 +535,13 @@ class AppDatabase {
   }
 
   Future<int> _backfillXtreamSeriesIds(Database db) async {
-    // Fast read-only probe so normal app launches never acquire a write lock
-    // when there are no legacy Xtream series placeholders left to backfill.
+    // Fast indexed read-only probe via idx_vod_stream_url range scan so normal
+    // app launches never scan the entire series table or acquire a write lock.
     final probe = await db.rawQuery('''
       SELECT 1 FROM vod_items
-      WHERE content_type = 'series'
+      WHERE stream_url >= 'xtream-series://' AND stream_url < 'xtream-series:/0'
+        AND content_type = 'series'
         AND (xtream_series_id IS NULL OR xtream_series_id = '')
-        AND stream_url LIKE 'xtream-series://%'
       LIMIT 1
       ''');
     if (probe.isEmpty) return 0;
@@ -486,9 +550,9 @@ class AppDatabase {
       '''
       UPDATE vod_items
       SET xtream_series_id = TRIM(SUBSTR(stream_url, ?))
-      WHERE content_type = 'series'
+      WHERE stream_url >= 'xtream-series://' AND stream_url < 'xtream-series:/0'
+        AND content_type = 'series'
         AND (xtream_series_id IS NULL OR TRIM(xtream_series_id) = '')
-        AND stream_url LIKE 'xtream-series://%'
         AND LENGTH(TRIM(SUBSTR(stream_url, ?))) > 0
       ''',
       [xtreamSeriesUrlPrefix.length + 1, xtreamSeriesUrlPrefix.length + 1],
@@ -905,7 +969,8 @@ class AppDatabase {
           'last_watched_ms',
           'quality_preset_override',
         ],
-        where: 'playlist_id = ?',
+        where:
+            'playlist_id = ? AND (is_favorite = 1 OR is_hidden = 1 OR last_watched_ms IS NOT NULL OR quality_preset_override IS NOT NULL)',
         whereArgs: [playlistId],
       );
       final preserved = <String, Map<String, Object?>>{};
@@ -1164,6 +1229,8 @@ class AppDatabase {
     List<EpgProgram> programs,
     Map<String, String> aliases,
   ) async {
+    _epgAliasesEpoch++;
+    _epgAliasesCache = null;
     final db = await database;
     await db.transaction((txn) async {
       await txn.delete('epg_programs');
@@ -1196,6 +1263,34 @@ class AppDatabase {
         await batch.commit(noResult: true);
       }
     });
+    _epgAliasesCache = [
+      for (final e in aliases.entries) (norm: e.key, cid: e.value),
+    ];
+  }
+
+  Future<List<({String norm, String cid})>> _getEpgAliasesCached(
+    Database db,
+  ) async {
+    final cached = _epgAliasesCache;
+    if (cached != null) return cached;
+    final epoch = _epgAliasesEpoch;
+    final aliasRows = await db.query('epg_channel_aliases');
+    final list = [
+      for (final a in aliasRows)
+        (
+          norm: a['normalized_name'] as String,
+          cid: a['epg_channel_id'] as String,
+        ),
+    ];
+    final beforeWrite = debugBeforeEpgAliasCacheWrite;
+    if (beforeWrite != null) {
+      await beforeWrite();
+    }
+    if (epoch != _epgAliasesEpoch) {
+      return _epgAliasesCache ?? list;
+    }
+    _epgAliasesCache = list;
+    return list;
   }
 
   Future<int> getEpgProgramCount() async {
@@ -1300,13 +1395,11 @@ class AppDatabase {
 
     // Also attach aliases so channels matched via normalized display names find their live show in O(1)
     if (result.isNotEmpty) {
-      final aliasRows = await db.query('epg_channel_aliases');
-      for (final a in aliasRows) {
-        final norm = a['normalized_name'] as String;
-        final cid = a['epg_channel_id'] as String;
-        final prog = result[cid];
+      final aliases = await _getEpgAliasesCached(db);
+      for (final a in aliases) {
+        final prog = result[a.cid];
         if (prog != null) {
-          result.putIfAbsent('norm:$norm', () => prog);
+          result.putIfAbsent('norm:${a.norm}', () => prog);
         }
       }
     }
@@ -1346,7 +1439,7 @@ class AppDatabase {
             .add(prog);
       }
       final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
-      if (lightId.isNotEmpty) {
+      if (lightId.isNotEmpty && lightId != prog.normalizedChannelKey) {
         result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
       }
     }
@@ -1356,13 +1449,11 @@ class AppDatabase {
     });
 
     if (byId.isNotEmpty) {
-      final aliasRows = await db.query('epg_channel_aliases');
-      for (final a in aliasRows) {
-        final norm = a['normalized_name'] as String;
-        final cid = a['epg_channel_id'] as String;
-        final list = byId[cid];
+      final aliases = await _getEpgAliasesCached(db);
+      for (final a in aliases) {
+        final list = byId[a.cid];
         if (list != null) {
-          result.putIfAbsent('norm:$norm', () => list);
+          result.putIfAbsent('norm:${a.norm}', () => list);
         }
       }
     }
@@ -1456,7 +1547,7 @@ class AppDatabase {
             .add(prog);
       }
       final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
-      if (lightId.isNotEmpty) {
+      if (lightId.isNotEmpty && lightId != prog.normalizedChannelKey) {
         result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
       }
     }
@@ -1466,13 +1557,11 @@ class AppDatabase {
     });
 
     if (byId.isNotEmpty) {
-      final aliasRows = await db.query('epg_channel_aliases');
-      for (final a in aliasRows) {
-        final norm = a['normalized_name'] as String;
-        final cid = a['epg_channel_id'] as String;
-        final list = byId[cid];
+      final aliases = await _getEpgAliasesCached(db);
+      for (final a in aliases) {
+        final list = byId[a.cid];
         if (list != null) {
-          result.putIfAbsent('norm:$norm', () => list);
+          result.putIfAbsent('norm:${a.norm}', () => list);
         }
       }
     }
@@ -1570,23 +1659,65 @@ class AppDatabase {
       limit: 35,
     );
 
-    for (final r in epgRows) {
-      final prog = EpgProgram.fromMap(r);
-      final matchedChRows = await db.query(
-        'channels',
-        where: 'is_hidden = 0 AND (tvg_id = ? OR normalized_name = ?)$plClause',
-        whereArgs: [prog.epgChannelId, prog.normalizedChannelKey, ?playlistId],
-        limit: 2,
-      );
-      for (final cr in matchedChRows) {
-        final ch = Channel.fromMap(cr);
-        if (ch.id != null && !seenChannelIds.contains(ch.id)) {
-          seenChannelIds.add(ch.id!);
-          final isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs;
-          scoredHits.add((
-            isLive ? 45 : 25,
-            SearchHit(channel: ch, matchedProgram: prog),
-          ));
+    if (epgRows.isNotEmpty) {
+      final progs = epgRows.map(EpgProgram.fromMap).toList(growable: false);
+      final tvgIds = <String>{};
+      final normKeys = <String>{};
+      for (final prog in progs) {
+        if (prog.epgChannelId.isNotEmpty) tvgIds.add(prog.epgChannelId);
+        if (prog.normalizedChannelKey.isNotEmpty) {
+          normKeys.add(prog.normalizedChannelKey);
+        }
+      }
+      final byTvgId = <String, List<Channel>>{};
+      final byNormKey = <String, List<Channel>>{};
+      if (tvgIds.isNotEmpty || normKeys.isNotEmpty) {
+        final matchClauses = <String>[];
+        final matchArgs = <Object?>[];
+        if (tvgIds.isNotEmpty) {
+          final ph = List.filled(tvgIds.length, '?').join(',');
+          matchClauses.add('tvg_id IN ($ph)');
+          matchArgs.addAll(tvgIds);
+        }
+        if (normKeys.isNotEmpty) {
+          final ph = List.filled(normKeys.length, '?').join(',');
+          matchClauses.add('normalized_name IN ($ph)');
+          matchArgs.addAll(normKeys);
+        }
+        if (playlistId != null) matchArgs.add(playlistId);
+        final matchedChRows = await db.query(
+          'channels',
+          where: 'is_hidden = 0 AND (${matchClauses.join(' OR ')})$plClause',
+          whereArgs: matchArgs,
+        );
+        for (final cr in matchedChRows) {
+          final ch = Channel.fromMap(cr);
+          if (ch.tvgId != null && ch.tvgId!.isNotEmpty) {
+            byTvgId.putIfAbsent(ch.tvgId!, () => <Channel>[]).add(ch);
+          }
+          if (ch.normalizedName.isNotEmpty) {
+            byNormKey.putIfAbsent(ch.normalizedName, () => <Channel>[]).add(ch);
+          }
+        }
+      }
+
+      for (final prog in progs) {
+        final matched = <Channel>[
+          ...?byTvgId[prog.epgChannelId],
+          ...?byNormKey[prog.normalizedChannelKey],
+        ];
+        var addedForProg = 0;
+        for (final ch in matched) {
+          if (addedForProg >= 2) break;
+          if (ch.id != null && !seenChannelIds.contains(ch.id)) {
+            seenChannelIds.add(ch.id!);
+            addedForProg++;
+            final isLive = prog.startUtcMs <= nowMs && prog.endUtcMs > nowMs;
+            scoredHits.add((
+              isLive ? 45 : 25,
+              SearchHit(channel: ch, matchedProgram: prog),
+            ));
+          }
         }
       }
     }
@@ -1636,21 +1767,25 @@ class AppDatabase {
     }
 
     final seenUrls = <String>{};
-    final deduped = <Channel>[];
+    final deduped = <({Channel channel, int rank, String lowerName})>[];
     for (final c in channels) {
       final key = c.streamUrl.trim();
       if (key.isEmpty || seenUrls.add(key)) {
-        deduped.add(c);
+        deduped.add((
+          channel: c,
+          rank: rankFor(c),
+          lowerName: c.name.toLowerCase(),
+        ));
       }
     }
     deduped.sort((a, b) {
-      final r = rankFor(a).compareTo(rankFor(b));
+      final r = a.rank.compareTo(b.rank);
       if (r != 0) return r;
-      final n = a.channelNumber.compareTo(b.channelNumber);
+      final n = a.channel.channelNumber.compareTo(b.channel.channelNumber);
       if (n != 0) return n;
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      return a.lowerName.compareTo(b.lowerName);
     });
-    return deduped;
+    return [for (final d in deduped) d.channel];
   }
 
   static EpgProgram? lookupLiveProgram(
@@ -1711,7 +1846,8 @@ class AppDatabase {
           'year',
           'metadata_fetched',
         ],
-        where: 'playlist_id = ?',
+        where:
+            'playlist_id = ? AND (is_favorite = 1 OR is_watched = 1 OR resume_position_sec > 0 OR last_watched_ms IS NOT NULL OR metadata_fetched = 1)',
         whereArgs: [playlistId],
       );
       final preserved = <String, Map<String, Object?>>{};
@@ -2360,12 +2496,11 @@ class AppDatabase {
       double rank,
       String? img,
     ) {
-      final people = VodTaxonomy.parsePeopleList(raw);
+      final people = VodTaxonomy.parsePeopleWithKeys(raw);
       if (people.isEmpty) return;
-      final seenInTitle = <String>{};
-      for (final name in people) {
-        final key = VodTaxonomy.normalizePersonKey(name);
-        if (key.isEmpty || !seenInTitle.add(key)) continue;
+      for (final p in people) {
+        final key = p.key;
+        final name = p.display;
         counts[key] = (counts[key] ?? 0) + 1;
         final existingLabel = labels[key];
         if (existingLabel == null ||
@@ -2741,10 +2876,14 @@ class AppDatabase {
     int? playlistId,
   }) async {
     final db = await database;
+    const nonStubClause =
+        "NOT (stream_url >= 'xtream-series://' AND stream_url < 'xtream-series:/0')";
     final where = playlistId != null
-        ? "content_type = 'series' AND playlist_id = ? AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'"
-        : "content_type = 'series' AND COALESCE(series_name, clean_title) = ? AND stream_url NOT LIKE 'xtream-series://%'";
-    final args = playlistId != null ? [playlistId, seriesName] : [seriesName];
+        ? "content_type = 'series' AND playlist_id = ? AND (series_name = ? OR (series_name IS NULL AND clean_title = ?)) AND $nonStubClause"
+        : "content_type = 'series' AND (series_name = ? OR (series_name IS NULL AND clean_title = ?)) AND $nonStubClause";
+    final args = playlistId != null
+        ? [playlistId, seriesName, seriesName]
+        : [seriesName, seriesName];
     var rows = await db.query(
       'vod_items',
       where: where,
@@ -2755,8 +2894,8 @@ class AppDatabase {
       final normalized = ChannelNameNormalizer.normalize(seriesName);
       if (normalized.isNotEmpty) {
         final normWhere = playlistId != null
-            ? "content_type = 'series' AND playlist_id = ? AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'"
-            : "content_type = 'series' AND normalized_title = ? AND stream_url NOT LIKE 'xtream-series://%'";
+            ? "content_type = 'series' AND playlist_id = ? AND normalized_title = ? AND $nonStubClause"
+            : "content_type = 'series' AND normalized_title = ? AND $nonStubClause";
         final normArgs = playlistId != null
             ? [playlistId, normalized]
             : [normalized];
@@ -3105,8 +3244,8 @@ class AppDatabase {
       'vod_items',
       values,
       where:
-          "content_type = 'series' AND COALESCE(series_name, clean_title) = ?",
-      whereArgs: [seriesName],
+          "content_type = 'series' AND (series_name = ? OR (series_name IS NULL AND clean_title = ?))",
+      whereArgs: [seriesName, seriesName],
     );
   }
 
@@ -3126,8 +3265,8 @@ class AppDatabase {
       'vod_items',
       {'is_favorite': fav ? 1 : 0},
       where:
-          "content_type = 'series' AND COALESCE(series_name, clean_title) = ?",
-      whereArgs: [seriesName],
+          "content_type = 'series' AND (series_name = ? OR (series_name IS NULL AND clean_title = ?))",
+      whereArgs: [seriesName, seriesName],
     );
   }
 
@@ -3153,23 +3292,39 @@ class AppDatabase {
       ''', plArgs);
 
     final resolved = <VodItem>[];
+    final orderedSeriesNames = <String>[];
     for (final row in seriesRows) {
       final sName = (row['s_name'] as String?)?.trim() ?? '';
-      if (sName.isEmpty) continue;
-      final epRows = await db.query(
+      if (sName.isNotEmpty) orderedSeriesNames.add(sName);
+    }
+
+    if (orderedSeriesNames.isNotEmpty) {
+      // Single batched indexed query replaces up to 24 sequential full-table scans.
+      final ph = List.filled(orderedSeriesNames.length, '?').join(',');
+      final allEpRows = await db.query(
         'vod_items',
         where:
-            "content_type = 'series' AND COALESCE(series_name, clean_title) = ?$plClause",
-        whereArgs: [sName, ...plArgs],
-        orderBy: 'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
+            "content_type = 'series' AND (series_name IN ($ph) OR (series_name IS NULL AND clean_title IN ($ph)))$plClause",
+        whereArgs: [...orderedSeriesNames, ...orderedSeriesNames, ...plArgs],
+        orderBy:
+            'COALESCE(season_number, 1) ASC, COALESCE(episode_number, 1) ASC, id ASC',
       );
-      if (epRows.isEmpty) continue;
-      final eps = epRows.map(VodItem.fromMap).toList();
-      final item = VodSeriesProgressHelper.resolveSeriesContinueItem(eps);
-      if (item != null) {
-        resolved.add(item);
+      final epsBySeries = <String, List<VodItem>>{};
+      for (final r in allEpRows) {
+        final ep = VodItem.fromMap(r);
+        final key = (ep.seriesName ?? ep.cleanTitle).trim();
+        if (key.isEmpty) continue;
+        epsBySeries.putIfAbsent(key, () => <VodItem>[]).add(ep);
       }
-      if (resolved.length >= 12) break;
+      for (final sName in orderedSeriesNames) {
+        final eps = epsBySeries[sName];
+        if (eps == null || eps.isEmpty) continue;
+        final item = VodSeriesProgressHelper.resolveSeriesContinueItem(eps);
+        if (item != null) {
+          resolved.add(item);
+        }
+        if (resolved.length >= 12) break;
+      }
     }
 
     // Also include Xtream series that have synced cloud progress pending
@@ -3184,7 +3339,7 @@ class AppDatabase {
         .where((k) => k.isNotEmpty)
         .toSet();
     final pendingCloud = await _readPendingCloudVodProgress(db);
-    if (pendingCloud.isNotEmpty) {
+    if (pendingCloud.isNotEmpty && resolved.length < 12) {
       final latestBySeriesNorm = <String, CloudVodProgress>{};
       for (final p in pendingCloud) {
         if (p.contentType != 'series') continue;
@@ -3197,36 +3352,57 @@ class AppDatabase {
           latestBySeriesNorm[key] = p;
         }
       }
-      for (final entry in latestBySeriesNorm.entries) {
-        final p = entry.value;
+      if (latestBySeriesNorm.isNotEmpty) {
+        final normKeys = latestBySeriesNorm.keys.toList(growable: false);
+        final ph = List.filled(normKeys.length, '?').join(',');
         final placeholderRows = await db.query(
           'vod_items',
           where:
-              "content_type = 'series' AND (normalized_title = ? OR LOWER(COALESCE(series_name, clean_title)) = ?)$plClause",
-          whereArgs: [
-            entry.key,
-            (p.seriesName ?? '').trim().toLowerCase(),
-            ...plArgs,
-          ],
+              "content_type = 'series' AND normalized_title IN ($ph)$plClause",
+          whereArgs: [...normKeys, ...plArgs],
           orderBy: 'playlist_id DESC, id ASC',
-          limit: 1,
         );
-        if (placeholderRows.isEmpty) continue;
-        final placeholder = VodItem.fromMap(placeholderRows.first);
-        resolved.add(
-          placeholder.copyWith(
-            seasonNumber: p.seasonNumber ?? placeholder.seasonNumber,
-            episodeNumber: p.episodeNumber ?? placeholder.episodeNumber,
-            resumePositionSec: p.isWatched ? 0 : p.resumePositionSec,
-            durationSec: p.durationSec > 0
-                ? p.durationSec
-                : placeholder.durationSec,
-            lastWatchedMs: p.lastWatchedMs,
-            isWatched: false,
-          ),
-        );
-        resolvedNorms.add(entry.key);
-        if (resolved.length >= 12) break;
+        final placeholderByNorm = <String, VodItem>{};
+        for (final r in placeholderRows) {
+          final item = VodItem.fromMap(r);
+          placeholderByNorm.putIfAbsent(item.normalizedTitle, () => item);
+        }
+
+        for (final entry in latestBySeriesNorm.entries) {
+          final p = entry.value;
+          var placeholder = placeholderByNorm[entry.key];
+          if (placeholder == null) {
+            final lowerName = (p.seriesName ?? '').trim().toLowerCase();
+            if (lowerName.isNotEmpty) {
+              final fallbackRows = await db.query(
+                'vod_items',
+                where:
+                    "content_type = 'series' AND LOWER(COALESCE(series_name, clean_title)) = ?$plClause",
+                whereArgs: [lowerName, ...plArgs],
+                orderBy: 'playlist_id DESC, id ASC',
+                limit: 1,
+              );
+              if (fallbackRows.isNotEmpty) {
+                placeholder = VodItem.fromMap(fallbackRows.first);
+              }
+            }
+          }
+          if (placeholder == null) continue;
+          resolved.add(
+            placeholder.copyWith(
+              seasonNumber: p.seasonNumber ?? placeholder.seasonNumber,
+              episodeNumber: p.episodeNumber ?? placeholder.episodeNumber,
+              resumePositionSec: p.isWatched ? 0 : p.resumePositionSec,
+              durationSec: p.durationSec > 0
+                  ? p.durationSec
+                  : placeholder.durationSec,
+              lastWatchedMs: p.lastWatchedMs,
+              isWatched: false,
+            ),
+          );
+          resolvedNorms.add(entry.key);
+          if (resolved.length >= 12) break;
+        }
       }
     }
 
@@ -3455,6 +3631,65 @@ class AppDatabase {
   }) async {
     final target = seriesName.trim().toLowerCase();
     if (target.isEmpty) return null;
+    final norm = ChannelNameNormalizer.normalize(seriesName);
+    if (norm.isNotEmpty) {
+      final db = await database;
+      final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+      final args = playlistId != null
+          ? <Object?>[norm, playlistId]
+          : <Object?>[norm];
+      final rows = await db.rawQuery('''
+        SELECT
+          MIN(playlist_id) AS pl_id,
+          COALESCE(series_name, clean_title) AS s_name,
+          MIN(normalized_title) AS norm_title,
+          MIN(group_name) AS grp,
+          MIN(platform) AS plat,
+          MIN(canonical_genre) AS c_genre,
+          MAX(poster_url) AS poster,
+          MAX(backdrop_url) AS backdrop,
+          MAX(year) AS max_year,
+          MAX(rating) AS max_rating,
+          MAX(rating_source) AS r_src,
+          MAX(imdb_rating) AS max_imdb,
+          MAX(letterboxd_rating) AS max_lb,
+          MAX(tmdb_rating) AS max_tmdb,
+          MAX(vote_count) AS max_votes,
+          MAX(rank_score) AS max_rank,
+          MAX(plot) AS plot_txt,
+          MAX(genres) AS genres_txt,
+          MAX(cast_names) AS cast_txt,
+          MAX(director) AS dir_txt,
+          MAX(imdb_id) AS imdb,
+          MAX(xtream_series_id) AS xt_sid,
+          MAX(CASE WHEN stream_url >= 'xtream-series://' AND stream_url < 'xtream-series:/0' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
+          COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
+          SUM(CASE WHEN stream_url >= 'xtream-series://' AND stream_url < 'xtream-series:/0' THEN 0 ELSE 1 END) AS real_ep_cnt,
+          MAX(is_favorite) AS fav,
+          MAX(last_watched_ms) AS last_w,
+          MAX(metadata_fetched) AS meta_ok
+        FROM vod_items
+        WHERE content_type = 'series' AND normalized_title = ?$plClause
+        GROUP BY COALESCE(series_name, clean_title)
+        ''', args);
+      if (rows.isNotEmpty) {
+        Map<String, Object?>? exact;
+        for (final row in rows) {
+          final name =
+              ((row['s_name'] as String?) ?? '').trim().toLowerCase();
+          if (name == target) {
+            exact = row;
+            break;
+          }
+        }
+        if (exact != null) {
+          return _seriesFromAggRow(exact);
+        }
+        if (rows.length == 1) {
+          return _seriesFromAggRow(rows.first);
+        }
+      }
+    }
     final candidates = await queryUnifiedSeries(
       playlistId: playlistId,
       searchQuery: seriesName,

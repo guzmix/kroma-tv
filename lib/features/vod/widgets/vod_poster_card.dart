@@ -402,15 +402,21 @@ class _VodPosterCardState extends State<VodPosterCard> {
           final activeImageUrl = isExpanded && hasBackdrop
               ? widget.backdropUrl
               : widget.posterUrl;
-          final expandedMeta = _buildExpandedMetaLine();
-          final cleanPlot = widget.plot?.trim();
+          final expandedMeta = isExpanded ? _buildExpandedMetaLine() : '';
+          final cleanPlot = isExpanded ? widget.plot?.trim() : null;
+          final cacheW = isExpanded
+              ? (isAndroid ? 480 : 640)
+              : (isAndroid ? 200 : 300);
 
           final cardContent = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Expanded(
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 160),
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.surface,
                     borderRadius: BorderRadius.circular(isExpanded ? 11 : 8),
@@ -445,9 +451,8 @@ class _VodPosterCardState extends State<VodPosterCard> {
                             alignment: isExpanded
                                 ? const Alignment(0, -0.2)
                                 : Alignment.center,
-                            memCacheWidth: isExpanded
-                                ? (isAndroid ? 480 : 640)
-                                : (isAndroid ? 200 : 300),
+                            memCacheWidth: cacheW,
+                            maxWidthDiskCache: cacheW,
                             filterQuality: isAndroid
                                 ? FilterQuality.low
                                 : FilterQuality.medium,
@@ -769,7 +774,10 @@ class _VodPosterCardState extends State<VodPosterCard> {
 
           if (canExpand) {
             return AnimatedContainer(
-              duration: Duration(milliseconds: isAndroid ? 180 : 230),
+              duration: AppMotion.duration(
+                context,
+                Duration(milliseconds: isAndroid ? 180 : 230),
+              ),
               curve: Curves.easeOutCubic,
               width: isExpanded ? widget.expandedWidth! : widget.collapsedWidth!,
               child: cardContent,
@@ -779,7 +787,10 @@ class _VodPosterCardState extends State<VodPosterCard> {
           if (isAndroid) return cardContent;
           return AnimatedScale(
             scale: highlighted ? 1.03 : 1.0,
-            duration: const Duration(milliseconds: 130),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 130),
+            ),
             curve: Curves.easeOutCubic,
             child: cardContent,
           );

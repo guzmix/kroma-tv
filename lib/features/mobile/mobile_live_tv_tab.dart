@@ -21,8 +21,16 @@ import '../../core/utils/app_log.dart';
 class MobileLiveTvController {
   VoidCallback? _openChannelsView;
   bool Function()? _handleBack;
+  bool _pendingShowPlayingChannel = false;
 
-  void showPlayingChannel() => _openChannelsView?.call();
+  void showPlayingChannel() {
+    if (_openChannelsView != null) {
+      _openChannelsView!.call();
+    } else {
+      _pendingShowPlayingChannel = true;
+    }
+  }
+
   bool handleBack() => _handleBack?.call() ?? false;
 }
 
@@ -49,14 +57,15 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
   /// True = bottom pane in split player shows Channel EPG (Screenshot 5) instead of Channel list (Screenshot 4).
   bool _showEpgMode = false;
 
-  /// Touch overlay visibility on the 16:9 portrait mini-player.
-  bool _playerOverlayVisible = true;
+  /// Touch overlay visibility on the 16:9 portrait mini-player (isolated via ValueNotifier).
+  final ValueNotifier<bool> _playerOverlayVisible = ValueNotifier<bool>(true);
   Timer? _overlayTimer;
 
-  /// Cached vertical EPG for the currently playing channel.
+  /// Cached vertical EPG for the currently playing channel, pre-grouped by calendar day.
   int? _epgLoadedChannelId;
   bool _loadingEpg = false;
   List<EpgProgram> _channelEpg = const [];
+  Map<DateTime, List<EpgProgram>> _epgByDay = const {};
   List<DateTime> _epgDays = const [];
   int _selectedEpgDayIndex = 0;
 
@@ -72,11 +81,18 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       _kickOverlayTimer();
     };
     widget.controller._handleBack = _onBackPressed;
+    if (widget.controller._pendingShowPlayingChannel) {
+      widget.controller._pendingShowPlayingChannel = false;
+      _showingGroups = false;
+      _showEpgMode = false;
+      _kickOverlayTimer();
+    }
   }
 
   @override
   void dispose() {
     _overlayTimer?.cancel();
+    _playerOverlayVisible.dispose();
     super.dispose();
   }
 
@@ -101,11 +117,11 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
 
   void _kickOverlayTimer() {
     _overlayTimer?.cancel();
-    if (!_playerOverlayVisible && mounted) {
-      setState(() => _playerOverlayVisible = true);
+    if (!_playerOverlayVisible.value) {
+      _playerOverlayVisible.value = true;
     }
     _overlayTimer = Timer(const Duration(seconds: 4), () {
-      if (mounted) setState(() => _playerOverlayVisible = false);
+      if (mounted) _playerOverlayVisible.value = false;
     });
   }
 
@@ -144,12 +160,13 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       final programs = await repo.getVerticalEpgForChannel(channel);
       if (!mounted || _epgLoadedChannelId != channel.id) return;
 
-      final daySet = <DateTime>{};
+      final byDay = <DateTime, List<EpgProgram>>{};
       for (final p in programs) {
         final d = p.startLocal;
-        daySet.add(DateTime(d.year, d.month, d.day));
+        final dayKey = DateTime(d.year, d.month, d.day);
+        (byDay[dayKey] ??= <EpgProgram>[]).add(p);
       }
-      final days = daySet.toList()..sort();
+      final days = byDay.keys.toList()..sort();
       final now = DateTime.now();
       final today = DateTime(now.year, now.month, now.day);
       var todayIdx = days.indexWhere((d) => d == today);
@@ -157,6 +174,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
 
       setState(() {
         _channelEpg = programs;
+        _epgByDay = byDay;
         _epgDays = days;
         _selectedEpgDayIndex = todayIdx;
         _loadingEpg = false;
@@ -166,6 +184,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       if (!mounted) return;
       setState(() {
         _channelEpg = const [];
+        _epgByDay = const {};
         _epgDays = const [];
         _selectedEpgDayIndex = 0;
         _loadingEpg = false;
@@ -183,6 +202,9 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
 
   @override
   Widget build(BuildContext context) {
+    // Fast-changing player state (buffering, play/pause, mute, error, resolution)
+    // is isolated inside dedicated mini-player overlay ConsumerWidgets so channel
+    // lists, EPG schedules, and the Video surface never rebuild on those updates.
     final live = ref.watch(
       kromaControllerProvider.select(
         (s) => (
@@ -194,11 +216,6 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
           playlists: s.playlists,
           activePlaylistId: s.activePlaylistId,
           nowPlayingEpg: s.nowPlayingEpg,
-          isBuffering: s.isBuffering,
-          isPlaying: s.isPlaying,
-          isMuted: s.isMuted,
-          errorMessage: s.errorMessage,
-          resolutionBadge: s.streamMetrics.resolutionBadge,
         ),
       ),
     );
@@ -263,172 +280,195 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                 ?.name ??
             'Lista');
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-      children: [
-        // Top pill: "Grupos >"
-        InkWell(
-          onTap: () => _selectGroup(
-            state.selectedGroupKey.isNotEmpty
-                ? state.selectedGroupKey
-                : AppConstants.groupAll,
-          ),
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            decoration: BoxDecoration(
-              color: MobileColors.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: MobileColors.hairline),
-            ),
-            child: Row(
+    return CustomScrollView(
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Grupos',
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                    color: MobileColors.ink,
+                // Top pill: "Grupos >"
+                InkWell(
+                  onTap: () => _selectGroup(
+                    state.selectedGroupKey.isNotEmpty
+                        ? state.selectedGroupKey
+                        : AppConstants.groupAll,
+                  ),
+                  borderRadius: BorderRadius.circular(10),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 13,
+                    ),
+                    decoration: BoxDecoration(
+                      color: MobileColors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: MobileColors.hairline),
+                    ),
+                    child: Row(
+                      children: [
+                        const Text(
+                          'Grupos',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                            color: MobileColors.ink,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 20,
+                          color: MobileColors.inkSecondary,
+                        ),
+                        const Spacer(),
+                        if (allGroup != null)
+                          _CountPill(count: allGroup.channelCount),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                const Icon(
-                  Icons.chevron_right_rounded,
-                  size: 20,
+
+                // Optional playlist switcher pills if multiple playlists exist
+                if (state.playlists.length > 1) ...[
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    height: 36,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        _QuickPillChip(
+                          label: 'Todas',
+                          selected: state.activePlaylistId == null,
+                          onTap: () => ctrl.selectPlaylist(null),
+                        ),
+                        const SizedBox(width: 8),
+                        for (final pl in state.playlists) ...[
+                          _QuickPillChip(
+                            label: pl.name,
+                            selected: state.activePlaylistId == pl.id,
+                            onTap: () => ctrl.selectPlaylist(pl.id),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 18),
+
+                // "Mis grupos" section divider
+                const _SectionDividerPill(
+                  icon: Icons.bookmarks_outlined,
+                  label: 'Mis grupos',
+                ),
+                const SizedBox(height: 8),
+
+                _VirtualGroupRow(
+                  icon: Icons.star_outline_rounded,
+                  label: 'Favoritos',
+                  count: favGroup?.channelCount ?? 0,
+                  selected:
+                      state.selectedGroupKey == AppConstants.groupFavorites,
+                  onTap: () => _selectGroup(AppConstants.groupFavorites),
+                ),
+                _VirtualGroupRow(
+                  icon: Icons.history_rounded,
+                  label: 'Recientes',
+                  count: recentsGroup?.channelCount ?? 0,
+                  selected: state.selectedGroupKey == AppConstants.groupRecents,
+                  onTap: () => _selectGroup(AppConstants.groupRecents),
+                ),
+                _VirtualGroupRow(
+                  icon: Icons.grid_view_rounded,
+                  label: 'Todos los canales',
+                  count: allGroup?.channelCount ?? 0,
+                  selected: state.selectedGroupKey == AppConstants.groupAll,
+                  onTap: () => _selectGroup(AppConstants.groupAll),
+                ),
+
+                const SizedBox(height: 16),
+
+                // Playlist groups divider
+                _SectionDividerPill(label: activePlaylistName),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+        if (providerGroups.isEmpty)
+          const SliverPadding(
+            padding: EdgeInsets.fromLTRB(16, 28, 16, 24),
+            sliver: SliverToBoxAdapter(
+              child: Text(
+                'No hay grupos de canales cargados.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 13.5,
                   color: MobileColors.inkSecondary,
                 ),
-                const Spacer(),
-                if (allGroup != null)
-                  _CountPill(count: allGroup.channelCount),
-              ],
-            ),
-          ),
-        ),
-
-        // Optional playlist switcher pills if multiple playlists exist
-        if (state.playlists.length > 1) ...[
-          const SizedBox(height: 14),
-          SizedBox(
-            height: 36,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              children: [
-                _QuickPillChip(
-                  label: 'Todas',
-                  selected: state.activePlaylistId == null,
-                  onTap: () => ctrl.selectPlaylist(null),
-                ),
-                const SizedBox(width: 8),
-                for (final pl in state.playlists) ...[
-                  _QuickPillChip(
-                    label: pl.name,
-                    selected: state.activePlaylistId == pl.id,
-                    onTap: () => ctrl.selectPlaylist(pl.id),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-              ],
-            ),
-          ),
-        ],
-
-        const SizedBox(height: 18),
-
-        // "Mis grupos" section divider
-        const _SectionDividerPill(
-          icon: Icons.bookmarks_outlined,
-          label: 'Mis grupos',
-        ),
-        const SizedBox(height: 8),
-
-        _VirtualGroupRow(
-          icon: Icons.star_outline_rounded,
-          label: 'Favoritos',
-          count: favGroup?.channelCount ?? 0,
-          selected: state.selectedGroupKey == AppConstants.groupFavorites,
-          onTap: () => _selectGroup(AppConstants.groupFavorites),
-        ),
-        _VirtualGroupRow(
-          icon: Icons.history_rounded,
-          label: 'Recientes',
-          count: recentsGroup?.channelCount ?? 0,
-          selected: state.selectedGroupKey == AppConstants.groupRecents,
-          onTap: () => _selectGroup(AppConstants.groupRecents),
-        ),
-        _VirtualGroupRow(
-          icon: Icons.grid_view_rounded,
-          label: 'Todos los canales',
-          count: allGroup?.channelCount ?? 0,
-          selected: state.selectedGroupKey == AppConstants.groupAll,
-          onTap: () => _selectGroup(AppConstants.groupAll),
-        ),
-
-        const SizedBox(height: 16),
-
-        // Playlist groups divider
-        _SectionDividerPill(label: activePlaylistName),
-        const SizedBox(height: 8),
-
-        if (providerGroups.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 28),
-            child: Text(
-              'No hay grupos de canales cargados.',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 13.5,
-                color: MobileColors.inkSecondary,
               ),
             ),
           )
         else
-          ...providerGroups.map((group) {
-            final isSelected = group.key == state.selectedGroupKey;
-            return InkWell(
-              onTap: () => _selectGroup(group.key),
-              borderRadius: BorderRadius.circular(8),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 14,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        group.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 15,
-                          fontWeight:
-                              isSelected ? FontWeight.w700 : FontWeight.w400,
-                          color: isSelected
-                              ? MobileColors.ink
-                              : MobileColors.inkSecondary,
-                          letterSpacing: 0.2,
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            sliver: SliverList.builder(
+              itemCount: providerGroups.length,
+              itemBuilder: (_, index) {
+                final group = providerGroups[index];
+                final isSelected = group.key == state.selectedGroupKey;
+                return InkWell(
+                  onTap: () => _selectGroup(group.key),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            group.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AppFonts.sans,
+                              fontSize: 15,
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w400,
+                              color: isSelected
+                                  ? MobileColors.ink
+                                  : MobileColors.inkSecondary,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(width: 10),
+                        Text(
+                          '${group.channelCount}',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 12,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: isSelected
+                                ? MobileColors.accent
+                                : MobileColors.inkMuted,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Text(
-                      '${group.channelCount}',
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 12,
-                        color: isSelected
-                            ? MobileColors.accent
-                            : MobileColors.inkMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          }),
+                  ),
+                );
+              },
+            ),
+          ),
       ],
     );
   }
@@ -611,9 +651,9 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
             aspectRatio: 16 / 9,
             child: GestureDetector(
               onTap: () {
-                if (_playerOverlayVisible) {
+                if (_playerOverlayVisible.value) {
                   _overlayTimer?.cancel();
-                  setState(() => _playerOverlayVisible = false);
+                  _playerOverlayVisible.value = false;
                 } else {
                   _kickOverlayTimer();
                 }
@@ -624,229 +664,42 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    Video(
-                      controller: ctrl.videoController,
-                      controls: NoVideoControls,
-                      fill: Colors.black,
+                    RepaintBoundary(
+                      child: Video(
+                        controller: ctrl.videoController,
+                        controls: NoVideoControls,
+                        fill: Colors.black,
+                      ),
                     ),
-                    if (state.isBuffering)
-                      const Center(
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: MobileColors.ink,
-                        ),
-                      ),
-                    if (state.errorMessage != null)
-                      Center(
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 20),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
+                    const _MobileLiveBufferingOverlay(),
+                    const _MobileLiveErrorOverlay(),
+                    // Minimal touch controls overlay (isolated via ValueListenableBuilder + Consumer)
+                    ValueListenableBuilder<bool>(
+                      valueListenable: _playerOverlayVisible,
+                      builder: (context, visible, _) => RepaintBoundary(
+                        child: AnimatedOpacity(
+                          opacity: visible ? 1.0 : 0.0,
+                          duration: AppMotion.duration(
+                            context,
+                            const Duration(milliseconds: 180),
                           ),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.error_outline_rounded,
-                                size: 18,
-                                color: MobileColors.liveRed,
+                          child: IgnorePointer(
+                            ignoring: !visible,
+                            child: _MobileLivePlayerControlsOverlay(
+                              playing: playing,
+                              liveProg: liveProg,
+                              variants: state.playingChannelVariants,
+                              onClose: () => ctrl.stopLivePlayback(
+                                showFeedback: false,
                               ),
-                              const SizedBox(width: 8),
-                              Flexible(
-                                child: Text(
-                                  state.errorMessage!,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontFamily: AppFonts.sans,
-                                    fontSize: 12,
-                                    color: MobileColors.ink,
-                                  ),
-                                ),
+                              onShowVariants: () => _showVariantsSheet(
+                                context,
+                                state.playingChannelVariants,
+                                playing,
                               ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    // Minimal touch controls overlay
-                    AnimatedOpacity(
-                      opacity: _playerOverlayVisible ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 180),
-                      child: IgnorePointer(
-                        ignoring: !_playerOverlayVisible,
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Color(0x99000000),
-                                Color(0x00000000),
-                                Color(0xB3000000),
-                              ],
-                              stops: [0.0, 0.45, 1.0],
+                              onKickOverlay: _kickOverlayTimer,
+                              onOpenFullscreen: widget.onOpenFullscreen,
                             ),
-                          ),
-                          padding: const EdgeInsets.all(6),
-                          child: Column(
-                            children: [
-                              Row(
-                                children: [
-                                  _MiniPlayerIconBtn(
-                                    icon: Icons.close_rounded,
-                                    tooltip: 'Cerrar reproductor',
-                                    onTap: () => ctrl.stopLivePlayback(
-                                      showFeedback: false,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  if (state.playingChannelVariants.length > 1)
-                                    _MiniPlayerIconBtn(
-                                      icon: Icons.hd_outlined,
-                                      tooltip: 'Cambiar calidad / señal',
-                                      onTap: () => _showVariantsSheet(
-                                        context,
-                                        state.playingChannelVariants,
-                                        playing,
-                                      ),
-                                    ),
-                                  Consumer(
-                                    builder: (_, ref, _) {
-                                      final castConnected = ref.watch(
-                                        castControllerProvider
-                                            .select((s) => s.isConnected),
-                                      );
-                                      return _MiniPlayerIconBtn(
-                                        icon: castConnected
-                                            ? Icons.cast_connected_rounded
-                                            : Icons.cast_rounded,
-                                        color: castConnected
-                                            ? MobileColors.accent
-                                            : MobileColors.ink,
-                                        tooltip: 'Enviar por Google Cast',
-                                        onTap: () {
-                                          _kickOverlayTimer();
-                                          MobileCastSheet.show(
-                                            context,
-                                            currentMedia:
-                                                CastController.fromChannel(
-                                              playing,
-                                              program: liveProg,
-                                            ),
-                                          );
-                                        },
-                                      );
-                                    },
-                                  ),
-                                  _MiniPlayerIconBtn(
-                                    icon: Icons.subtitles_outlined,
-                                    tooltip: 'Audio y subtítulos',
-                                    onTap: () => showDialog<void>(
-                                      context: context,
-                                      builder: (_) =>
-                                          const AudioSubtitleDialog(),
-                                    ),
-                                  ),
-                                  _MiniPlayerIconBtn(
-                                    icon: state.isMuted
-                                        ? Icons.volume_off_rounded
-                                        : Icons.volume_up_rounded,
-                                    tooltip: 'Silenciar',
-                                    onTap: () {
-                                      ctrl.toggleMute();
-                                      _kickOverlayTimer();
-                                    },
-                                  ),
-                                ],
-                              ),
-                              const Spacer(),
-                              if (!state.isBuffering)
-                                GestureDetector(
-                                  onTap: () {
-                                    ctrl.togglePlayPause();
-                                    _kickOverlayTimer();
-                                  },
-                                  child: Container(
-                                    width: 46,
-                                    height: 46,
-                                    decoration: BoxDecoration(
-                                      color: Colors.black54,
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: MobileColors.hairlineStrong,
-                                      ),
-                                    ),
-                                    child: Icon(
-                                      state.isPlaying
-                                          ? Icons.pause_rounded
-                                          : Icons.play_arrow_rounded,
-                                      color: MobileColors.ink,
-                                      size: 28,
-                                    ),
-                                  ),
-                                ),
-                              const Spacer(),
-                              Row(
-                                children: [
-                                  const SizedBox(width: 6),
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: const BoxDecoration(
-                                      color: MobileColors.liveRed,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  const Text(
-                                    'En directo',
-                                    style: TextStyle(
-                                      fontFamily: AppFonts.sans,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: MobileColors.ink,
-                                    ),
-                                  ),
-                                  if (state.streamMetrics.resolutionBadge
-                                      .isNotEmpty) ...[
-                                    const SizedBox(width: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black54,
-                                        borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(
-                                          color: MobileColors.hairlineStrong,
-                                        ),
-                                      ),
-                                      child: Text(
-                                        state.streamMetrics.resolutionBadge,
-                                        style: const TextStyle(
-                                          fontFamily: AppFonts.sans,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.w600,
-                                          color: MobileColors.ink,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  const Spacer(),
-                                  _MiniPlayerIconBtn(
-                                    icon: Icons.fullscreen_rounded,
-                                    tooltip: 'Pantalla completa horizontal',
-                                    onTap: widget.onOpenFullscreen,
-                                  ),
-                                ],
-                              ),
-                            ],
                           ),
                         ),
                       ),
@@ -935,16 +788,12 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
     }
 
     final now = DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
     final activeDay = _epgDays.isNotEmpty
         ? _epgDays[_selectedEpgDayIndex.clamp(0, _epgDays.length - 1)]
         : DateTime(now.year, now.month, now.day);
 
-    final dayPrograms = _channelEpg.where((p) {
-      final d = p.startLocal;
-      return d.year == activeDay.year &&
-          d.month == activeDay.month &&
-          d.day == activeDay.day;
-    }).toList();
+    final dayPrograms = _epgByDay[activeDay] ?? const <EpgProgram>[];
 
     final canPrevDay = _selectedEpgDayIndex > 0;
     final canNextDay = _selectedEpgDayIndex < _epgDays.length - 1;
@@ -1025,8 +874,8 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                   ),
                   itemBuilder: (_, index) {
                     final prog = dayPrograms[index];
-                    final isLive = prog.isLiveAt(now);
-                    final isPast = prog.isPastAt(now);
+                    final isLive = prog.isLiveAtMs(nowMs);
+                    final isPast = prog.isPastAtMs(nowMs);
 
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -1439,7 +1288,10 @@ class _EpgListToggleSwitch extends StatelessWidget {
             ),
           ),
           child: AnimatedAlign(
-            duration: const Duration(milliseconds: 180),
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 180),
+            ),
             curve: Curves.easeOutCubic,
             alignment: showEpg ? Alignment.centerRight : Alignment.centerLeft,
             child: Container(
@@ -1484,6 +1336,268 @@ class _MiniPlayerIconBtn extends StatelessWidget {
       tooltip: tooltip,
       visualDensity: VisualDensity.compact,
       icon: Icon(icon, size: 21, color: color),
+    );
+  }
+}
+
+class _MobileLiveBufferingOverlay extends ConsumerWidget {
+  const _MobileLiveBufferingOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isBuffering = ref.watch(
+      kromaControllerProvider.select((s) => s.isBuffering),
+    );
+    if (!isBuffering) return const SizedBox.shrink();
+    return const Center(
+      child: CircularProgressIndicator(
+        strokeWidth: 2.2,
+        color: MobileColors.ink,
+      ),
+    );
+  }
+}
+
+class _MobileLiveErrorOverlay extends ConsumerWidget {
+  const _MobileLiveErrorOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final errorMessage = ref.watch(
+      kromaControllerProvider.select((s) => s.errorMessage),
+    );
+    if (errorMessage == null) return const SizedBox.shrink();
+    return Center(
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 20),
+        padding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 10,
+        ),
+        decoration: BoxDecoration(
+          color: Colors.black87,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(
+              Icons.error_outline_rounded,
+              size: 18,
+              color: MobileColors.liveRed,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                errorMessage,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  color: MobileColors.ink,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileLivePlayerControlsOverlay extends ConsumerWidget {
+  final Channel playing;
+  final EpgProgram? liveProg;
+  final List<Channel> variants;
+  final VoidCallback onClose;
+  final VoidCallback onShowVariants;
+  final VoidCallback onKickOverlay;
+  final VoidCallback onOpenFullscreen;
+
+  const _MobileLivePlayerControlsOverlay({
+    required this.playing,
+    required this.liveProg,
+    required this.variants,
+    required this.onClose,
+    required this.onShowVariants,
+    required this.onKickOverlay,
+    required this.onOpenFullscreen,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final overlay = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          isBuffering: s.isBuffering,
+          isPlaying: s.isPlaying,
+          isMuted: s.isMuted,
+          resolutionBadge: s.streamMetrics.resolutionBadge,
+        ),
+      ),
+    );
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Color(0x99000000),
+            Color(0x00000000),
+            Color(0xB3000000),
+          ],
+          stops: [0.0, 0.45, 1.0],
+        ),
+      ),
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              _MiniPlayerIconBtn(
+                icon: Icons.close_rounded,
+                tooltip: 'Cerrar reproductor',
+                onTap: onClose,
+              ),
+              const Spacer(),
+              if (variants.length > 1)
+                _MiniPlayerIconBtn(
+                  icon: Icons.hd_outlined,
+                  tooltip: 'Cambiar calidad / señal',
+                  onTap: onShowVariants,
+                ),
+              Consumer(
+                builder: (_, ref, _) {
+                  final castConnected = ref.watch(
+                    castControllerProvider.select((s) => s.isConnected),
+                  );
+                  return _MiniPlayerIconBtn(
+                    icon: castConnected
+                        ? Icons.cast_connected_rounded
+                        : Icons.cast_rounded,
+                    color: castConnected
+                        ? MobileColors.accent
+                        : MobileColors.ink,
+                    tooltip: 'Enviar por Google Cast',
+                    onTap: () {
+                      onKickOverlay();
+                      MobileCastSheet.show(
+                        context,
+                        currentMedia: CastController.fromChannel(
+                          playing,
+                          program: liveProg,
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+              _MiniPlayerIconBtn(
+                icon: Icons.subtitles_outlined,
+                tooltip: 'Audio y subtítulos',
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => const AudioSubtitleDialog(),
+                ),
+              ),
+              _MiniPlayerIconBtn(
+                icon: overlay.isMuted
+                    ? Icons.volume_off_rounded
+                    : Icons.volume_up_rounded,
+                tooltip: 'Silenciar',
+                onTap: () {
+                  ctrl.toggleMute();
+                  onKickOverlay();
+                },
+              ),
+            ],
+          ),
+          const Spacer(),
+          if (!overlay.isBuffering)
+            GestureDetector(
+              onTap: () {
+                ctrl.togglePlayPause();
+                onKickOverlay();
+              },
+              child: Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: Colors.black54,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: MobileColors.hairlineStrong,
+                  ),
+                ),
+                child: Icon(
+                  overlay.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                  color: MobileColors.ink,
+                  size: 28,
+                ),
+              ),
+            ),
+          const Spacer(),
+          Row(
+            children: [
+              const SizedBox(width: 6),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  color: MobileColors.liveRed,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'En directo',
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: MobileColors.ink,
+                ),
+              ),
+              if (overlay.resolutionBadge.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black54,
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: MobileColors.hairlineStrong,
+                    ),
+                  ),
+                  child: Text(
+                    overlay.resolutionBadge,
+                    style: const TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: MobileColors.ink,
+                    ),
+                  ),
+                ),
+              ],
+              const Spacer(),
+              _MiniPlayerIconBtn(
+                icon: Icons.fullscreen_rounded,
+                tooltip: 'Pantalla completa horizontal',
+                onTap: onOpenFullscreen,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

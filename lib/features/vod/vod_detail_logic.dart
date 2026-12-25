@@ -42,10 +42,16 @@ class VodDetailLogic {
     return seasons;
   }
 
-  static List<VodItem> episodesForSeason(List<VodItem> episodes, int season) {
-    return VodSeriesProgressHelper.sortEpisodes(episodes)
+  static List<VodItem> episodesForSeason(
+    List<VodItem> episodes,
+    int season, {
+    bool alreadySorted = false,
+  }) {
+    final matching = episodes
         .where((e) => e.effectiveSeasonNumber == season)
         .toList();
+    if (alreadySorted || matching.length <= 1) return matching;
+    return VodSeriesProgressHelper.sortEpisodes(matching);
   }
 
   static int indexOfEpisode(List<VodItem> episodes, VodItem? target) {

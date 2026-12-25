@@ -25,6 +25,7 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Native Android Google Cast manager using CastContext + MediaRouter.
@@ -39,6 +40,7 @@ class CastManager(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val workerExecutor = Executors.newSingleThreadExecutor()
     private var castContext: CastContext? = null
     private var mediaRouter: MediaRouter? = null
     private var routeSelector: MediaRouteSelector? = null
@@ -48,6 +50,12 @@ class CastManager(
     private var lastTitle: String? = null
     private var lastSubtitle: String? = null
     private var localProxy: LocalStreamProxy? = null
+    private val loadGeneration = AtomicInteger(0)
+    @Volatile private var disposed = false
+    private var lastNotifiedState: Map<String, Any?>? = null
+    private val debouncedNotifyRunnable = Runnable {
+        emitStateIfChanged()
+    }
 
     private val remoteMediaCallback = object : RemoteMediaClient.Callback() {
         override fun onStatusUpdated() = notifyState()
@@ -55,9 +63,9 @@ class CastManager(
     }
 
     private val routeCallback = object : MediaRouter.Callback() {
-        override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyState()
-        override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyState()
-        override fun onRouteChanged(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyState()
+        override fun onRouteAdded(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyStateDebounced()
+        override fun onRouteRemoved(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyStateDebounced()
+        override fun onRouteChanged(router: MediaRouter, route: MediaRouter.RouteInfo) = notifyStateDebounced()
         override fun onRouteSelected(router: MediaRouter, route: MediaRouter.RouteInfo, reason: Int) = notifyState()
         override fun onRouteUnselected(router: MediaRouter, route: MediaRouter.RouteInfo, reason: Int) = notifyState()
     }
@@ -197,7 +205,7 @@ class CastManager(
         }
     }
 
-    fun loadMedia(
+    fun loadMediaAsync(
         url: String,
         title: String,
         subtitle: String?,
@@ -207,14 +215,35 @@ class CastManager(
         userAgent: String?,
         referrer: String?,
         useLocalProxy: Boolean,
-    ): Boolean {
+        onComplete: (Boolean) -> Unit,
+    ) {
+        val generation = loadGeneration.incrementAndGet()
         val session = currentSession ?: castContext?.sessionManager?.currentCastSession
-            ?: return false
-        val client = session.remoteMediaClient ?: return false
+        val client = session?.remoteMediaClient
+        if (session == null || client == null) {
+            mainHandler.post { onComplete(false) }
+            return
+        }
 
-        var targetUrl = url
         stopProxy()
-        if (useLocalProxy) {
+        if (!useLocalProxy) {
+            dispatchLoadMedia(
+                client = client,
+                originalUrl = url,
+                targetUrl = url,
+                title = title,
+                subtitle = subtitle,
+                imageUrl = imageUrl,
+                isLive = isLive,
+                startPositionSec = startPositionSec,
+            )
+            onComplete(true)
+            return
+        }
+
+        workerExecutor.execute {
+            var targetUrl = url
+            var startedProxy: LocalStreamProxy? = null
             val lanIp = resolveWifiIpv4()
             if (lanIp != null) {
                 val proxy = LocalStreamProxy(
@@ -223,7 +252,7 @@ class CastManager(
                     referrer = referrer,
                 )
                 if (proxy.start()) {
-                    localProxy = proxy
+                    startedProxy = proxy
                     val ext = if (url.contains(".m3u8", ignoreCase = true)) {
                         "stream.m3u8"
                     } else if (url.contains(".mp4", ignoreCase = true)) {
@@ -234,9 +263,46 @@ class CastManager(
                     targetUrl = "http://$lanIp:${proxy.port}/$ext"
                 }
             }
+            mainHandler.post {
+                if (disposed || generation != loadGeneration.get()) {
+                    startedProxy?.stop()
+                    onComplete(false)
+                    return@post
+                }
+                val activeSession = currentSession ?: castContext?.sessionManager?.currentCastSession
+                val activeClient = activeSession?.remoteMediaClient
+                if (activeClient == null) {
+                    startedProxy?.stop()
+                    onComplete(false)
+                    return@post
+                }
+                localProxy = startedProxy
+                dispatchLoadMedia(
+                    client = activeClient,
+                    originalUrl = url,
+                    targetUrl = targetUrl,
+                    title = title,
+                    subtitle = subtitle,
+                    imageUrl = imageUrl,
+                    isLive = isLive,
+                    startPositionSec = startPositionSec,
+                )
+                onComplete(true)
+            }
         }
+    }
 
-        val contentType = guessMimeType(url, isLive)
+    private fun dispatchLoadMedia(
+        client: RemoteMediaClient,
+        originalUrl: String,
+        targetUrl: String,
+        title: String,
+        subtitle: String?,
+        imageUrl: String?,
+        isLive: Boolean,
+        startPositionSec: Int,
+    ) {
+        val contentType = guessMimeType(originalUrl, isLive)
         val metadata = MediaMetadata(
             if (isLive) MediaMetadata.MEDIA_TYPE_TV_SHOW else MediaMetadata.MEDIA_TYPE_MOVIE,
         ).apply {
@@ -267,11 +333,8 @@ class CastManager(
 
         lastTitle = title
         lastSubtitle = subtitle
-        mainHandler.post {
-            client.load(request)
-            notifyState()
-        }
-        return true
+        client.load(request)
+        notifyState()
     }
 
     fun playOrPause() {
@@ -344,8 +407,12 @@ class CastManager(
     }
 
     fun dispose() {
+        disposed = true
+        loadGeneration.incrementAndGet()
+        mainHandler.removeCallbacks(debouncedNotifyRunnable)
         stopDiscovery()
         stopProxy()
+        workerExecutor.shutdownNow()
         castContext?.sessionManager?.removeSessionManagerListener(
             sessionListener,
             CastSession::class.java,
@@ -358,10 +425,21 @@ class CastManager(
         localProxy = null
     }
 
+    private fun notifyStateDebounced() {
+        mainHandler.removeCallbacks(debouncedNotifyRunnable)
+        mainHandler.postDelayed(debouncedNotifyRunnable, 120L)
+    }
+
     private fun notifyState() {
-        mainHandler.post {
-            onStateChanged(getState())
-        }
+        mainHandler.removeCallbacks(debouncedNotifyRunnable)
+        mainHandler.post(debouncedNotifyRunnable)
+    }
+
+    private fun emitStateIfChanged() {
+        val next = getState()
+        if (next == lastNotifiedState) return
+        lastNotifiedState = next
+        onStateChanged(next)
     }
 
     private fun guessMimeType(url: String, isLive: Boolean): String {
@@ -408,7 +486,7 @@ class CastManager(
         @Volatile
         private var running = false
         private var serverSocket: ServerSocket? = null
-        private val executor = Executors.newCachedThreadPool()
+        private val executor = Executors.newFixedThreadPool(4)
         var port: Int = 0
             private set
 

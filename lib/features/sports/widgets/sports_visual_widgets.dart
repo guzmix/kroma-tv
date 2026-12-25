@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +6,22 @@ import '../../../data/models/sport_event.dart';
 import '../../../data/services/sports_events_service.dart';
 import '../../../data/services/sports_team_branding.dart';
 import '../../mobile/mobile_theme.dart';
+
+final RegExp _emptyBracketsRe = RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]');
+final RegExp _leadingSepRe = RegExp(r'^[\|\-:\s]+');
+final RegExp _trailingSepRe = RegExp(r'[\|\-:\s]+$');
+final RegExp _multiSpaceRe = RegExp(r'\s{2,}');
+final RegExp _geoTagRe =
+    RegExp(r'\s*\[(Geo-blocked|Not 24/7)\]', caseSensitive: false);
+final RegExp _qualityTagRe = RegExp(
+  r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|576p|576i|480p|50fps|60fps|25fps|raw|vip|backup)\b',
+  caseSensitive: false,
+);
+final RegExp _groupSepRe = RegExp(r'\s*[·|•>/]\s*');
+final RegExp _numPrefixRe = RegExp(r'^\d{1,3}\s*[\.\-–—:·\|]*\s*');
+final RegExp _nonLettersRe = RegExp(r'[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]');
+final RegExp _lowerLetterRe = RegExp(r'[a-záéíóúüñ]');
+final RegExp _whitespaceRe = RegExp(r'\s+');
 
 /// Resolves a club hex string (e.g. `"A50044"`) into a muted broadcast tint,
 /// falling back to a deterministic tonal hue derived from the team name.
@@ -130,10 +144,10 @@ String formatShortCompetitionName(String competition) {
 /// IPTV channel display names (e.g. `"() M+ VAMOS"` -> `"M+ VAMOS"`).
 String sanitizeSportChannelName(String raw) {
   return raw
-      .replaceAll(RegExp(r'[\(\[\{][\s\|\-:/]*[\)\]\}]'), ' ')
-      .replaceAll(RegExp(r'^[\|\-:\s]+'), '')
-      .replaceAll(RegExp(r'[\|\-:\s]+$'), '')
-      .replaceAll(RegExp(r'\s{2,}'), ' ')
+      .replaceAll(_emptyBracketsRe, ' ')
+      .replaceAll(_leadingSepRe, '')
+      .replaceAll(_trailingSepRe, '')
+      .replaceAll(_multiSpaceRe, ' ')
       .trim();
 }
 
@@ -142,17 +156,8 @@ String sanitizeSportChannelName(String raw) {
 /// `"() M+ VAMOS"` -> `"M+ VAMOS"`).
 String formatCleanChannelTitle(String rawName) {
   final stripped = rawName
-      .replaceAll(
-        RegExp(r'\s*\[(Geo-blocked|Not 24/7)\]', caseSensitive: false),
-        '',
-      )
-      .replaceAll(
-        RegExp(
-          r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|576p|576i|480p|50fps|60fps|25fps|raw|vip|backup)\b',
-          caseSensitive: false,
-        ),
-        '',
-      );
+      .replaceAll(_geoTagRe, '')
+      .replaceAll(_qualityTagRe, '');
   final clean = sanitizeSportChannelName(stripped);
   return clean.isNotEmpty ? clean : sanitizeSportChannelName(rawName);
 }
@@ -239,16 +244,14 @@ String formatCleanM3uGroupName(String rawGroup) {
   if (trimmed.isEmpty) return 'General';
 
   final rawSegments = trimmed
-      .split(RegExp(r'\s*[·|•>/]\s*'))
+      .split(_groupSepRe)
       .map((s) => s.trim())
       .where((s) => s.isNotEmpty)
       .toList();
 
   final cleanedSegments = <String>[];
   for (final seg in rawSegments) {
-    final noNumPrefix = seg
-        .replaceFirst(RegExp(r'^\d{1,3}\s*[\.\-–—:·\|]*\s*'), '')
-        .trim();
+    final noNumPrefix = seg.replaceFirst(_numPrefixRe, '').trim();
     if (noNumPrefix.isEmpty) continue;
     cleanedSegments.add(noNumPrefix);
   }
@@ -277,11 +280,11 @@ String formatCleanM3uGroupName(String rawGroup) {
 }
 
 String _smartTitleCaseM3uSegment(String segment) {
-  final lettersOnly = segment.replaceAll(RegExp(r'[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]'), '');
-  final hasLower = lettersOnly.contains(RegExp(r'[a-záéíóúüñ]'));
+  final lettersOnly = segment.replaceAll(_nonLettersRe, '');
+  final hasLower = lettersOnly.contains(_lowerLetterRe);
   if (hasLower) return segment;
 
-  final words = segment.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
+  final words = segment.split(_whitespaceRe).where((w) => w.isNotEmpty).toList();
   final formatted = <String>[];
   for (var i = 0; i < words.length; i++) {
     final word = words[i];
@@ -351,7 +354,7 @@ IconData sportKindIcon(SportKind kind) {
 
 /// Apple TV / YouTube TV-inspired diagonal split artwork for two-team matchups:
 /// subdued diagonal color cut with subtle downward darkening scrim, top-left
-/// frosted competition pill, and centered flat team crests without halos.
+/// competition pill, and centered flat team crests without halos.
 class DiagonalMatchupArtwork extends StatelessWidget {
   final SportEvent event;
   final bool isMobile;
@@ -449,6 +452,7 @@ class DiagonalCompetitionArtwork extends StatelessWidget {
     final rightColor = hsl
         .withLightness((hsl.lightness - 0.06).clamp(0.12, 0.24))
         .toColor();
+    final compLogoUrl = resolveCompetitionLogoUrl(event);
 
     return AspectRatio(
       aspectRatio: 16 / 9,
@@ -469,7 +473,7 @@ class DiagonalCompetitionArtwork extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 14),
                 child: Center(
                   child: CompetitionLogoBadge(
-                    logoUrl: resolveCompetitionLogoUrl(event),
+                    logoUrl: compLogoUrl,
                     sport: event.sport,
                     accentColor: AppColors.ink,
                     size: emblemSize,
@@ -478,7 +482,7 @@ class DiagonalCompetitionArtwork extends StatelessWidget {
                   ),
                 ),
               ),
-              _CompetitionCornerBadge(event: event),
+              _CompetitionCornerBadge(event: event, logoUrlOverride: compLogoUrl),
               _ArtworkStatusOverlay(event: event),
             ],
           );
@@ -514,16 +518,21 @@ class _ArtworkDarkeningScrim extends StatelessWidget {
   }
 }
 
-/// Frosted dark pill anchored to the top-left corner of each card's color area
-/// showing the competition emblem (when available) + concise league name.
+/// Translucent dark pill anchored to the top-left corner of each card's color
+/// area showing the competition emblem (when available) + concise league name.
+/// Avoids expensive per-card `BackdropFilter` GPU blur passes during scrolling.
 class _CompetitionCornerBadge extends StatelessWidget {
   final SportEvent event;
+  final String? logoUrlOverride;
 
-  const _CompetitionCornerBadge({required this.event});
+  const _CompetitionCornerBadge({
+    required this.event,
+    this.logoUrlOverride,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final logoUrl = resolveCompetitionLogoUrl(event);
+    final logoUrl = logoUrlOverride ?? resolveCompetitionLogoUrl(event);
     final label = formatShortCompetitionName(event.competition);
 
     return Positioned(
@@ -532,49 +541,51 @@ class _CompetitionCornerBadge extends StatelessWidget {
       right: 10,
       child: Align(
         alignment: Alignment.topLeft,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(AppRadii.sm),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 6, sigmaY: 6),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-              color: Colors.black.withValues(alpha: 0.55),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (logoUrl != null && logoUrl.isNotEmpty) ...[
-                    CachedNetworkImage(
-                      imageUrl: logoUrl,
-                      width: 14,
-                      height: 14,
-                      fit: BoxFit.contain,
-                      memCacheWidth: 42,
-                      fadeInDuration: AppMotion.duration(
-                        context,
-                        const Duration(milliseconds: 100),
-                      ),
-                      placeholder: (_, _) => const SizedBox(width: 14, height: 14),
-                      errorWidget: (_, _, _) => const SizedBox.shrink(),
-                    ),
-                    const SizedBox(width: 5),
-                  ],
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.ink,
-                        height: 1.1,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          decoration: BoxDecoration(
+            color: AppColors.canvas.withValues(alpha: 0.78),
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.10),
+              width: 0.8,
             ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (logoUrl != null && logoUrl.isNotEmpty) ...[
+                CachedNetworkImage(
+                  imageUrl: logoUrl,
+                  width: 14,
+                  height: 14,
+                  fit: BoxFit.contain,
+                  memCacheWidth: 42,
+                  memCacheHeight: 42,
+                  maxWidthDiskCache: 64,
+                  maxHeightDiskCache: 64,
+                  fadeInDuration: Duration.zero,
+                  filterQuality: FilterQuality.low,
+                  placeholder: (_, _) => const SizedBox(width: 14, height: 14),
+                  errorWidget: (_, _, _) => const SizedBox.shrink(),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.ink,
+                    height: 1.1,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -605,20 +616,13 @@ class _DiagonalSplitPainter extends CustomPainter {
       ..lineTo(0, h)
       ..close();
 
+    final paint = Paint()..isAntiAlias = true;
     // Fill full canvas with rightColor first so anti-aliasing along the seam
     // never reveals a 1px background gap.
-    canvas.drawRect(
-      Rect.fromLTWH(0, 0, w, h),
-      Paint()
-        ..color = rightColor
-        ..isAntiAlias = true,
-    );
-    canvas.drawPath(
-      leftPath,
-      Paint()
-        ..color = leftColor
-        ..isAntiAlias = true,
-    );
+    paint.color = rightColor;
+    canvas.drawRect(Rect.fromLTWH(0, 0, w, h), paint);
+    paint.color = leftColor;
+    canvas.drawPath(leftPath, paint);
   }
 
   @override
@@ -758,6 +762,7 @@ class FlatTeamCrest extends StatelessWidget {
       ),
     );
 
+    final cacheDim = (size * 2.5).round();
     return SizedBox(
       width: size,
       height: size,
@@ -765,11 +770,12 @@ class FlatTeamCrest extends StatelessWidget {
           ? CachedNetworkImage(
               imageUrl: url,
               fit: BoxFit.contain,
-              memCacheWidth: (size * 2.5).round(),
-              fadeInDuration: AppMotion.duration(
-                context,
-                const Duration(milliseconds: 120),
-              ),
+              memCacheWidth: cacheDim,
+              memCacheHeight: cacheDim,
+              maxWidthDiskCache: 160,
+              maxHeightDiskCache: 160,
+              fadeInDuration: Duration.zero,
+              filterQuality: FilterQuality.low,
               placeholder: (_, _) => fallback,
               errorWidget: (_, _, _) => fallback,
             )

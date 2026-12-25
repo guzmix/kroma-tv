@@ -11,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/app_update_service.dart';
 import '../../player/iptv_player_controller.dart';
+import '../../player/osd_auto_hide.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
 import '../addons/stremio_addons_dialog.dart';
@@ -42,10 +43,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       MethodChannel('com.kromatv.kroma_tv/remote');
   static const Duration _backLongPressDuration = Duration(milliseconds: 480);
 
-  bool _osdVisible = true;
+  late final OsdAutoHideController _osdAutoHide = OsdAutoHideController(
+    onBeforeHide: _handleOsdBeforeHide,
+  );
+  ValueNotifier<bool> get _osdVisibleNotifier => _osdAutoHide.visible;
   bool _isOsFullscreen = false;
   bool _enteredOsFullscreenDirectlyFromGuide = false;
-  Timer? _osdTimer;
   Timer? _startupUpdateTimer;
   Timer? _backHoldTimer;
   bool _backKeyHeld = false;
@@ -185,7 +188,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (Platform.isAndroid) {
       _remoteChannel.setMethodCallHandler(null);
     }
-    _osdTimer?.cancel();
+    _osdAutoHide.dispose();
     _startupUpdateTimer?.cancel();
     _backHoldTimer?.cancel();
     _rootFocusNode.dispose();
@@ -269,11 +272,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _dismissOsdControls() {
-    _osdTimer?.cancel();
     _videoSurfaceNode.requestFocus();
-    if (_osdVisible && mounted) {
-      setState(() => _osdVisible = false);
+    if (mounted) {
+      _osdAutoHide.hide();
     }
+  }
+
+  bool _handleOsdBeforeHide() {
+    if (!mounted) return false;
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (!isCurrent) {
+      _kickOsdTimer(duration: const Duration(seconds: 6));
+      return false;
+    }
+    if (_osdBarNode.hasFocus) {
+      _videoSurfaceNode.requestFocus();
+    }
+    return true;
   }
 
   void _onHeaderFocusChanged() {
@@ -315,23 +330,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return true;
   }
 
-  void _kickOsdTimer({Duration duration = const Duration(seconds: 4)}) {
-    if (!_osdVisible && mounted) {
-      setState(() => _osdVisible = true);
-    }
-    _osdTimer?.cancel();
-    _osdTimer = Timer(duration, () {
-      if (!mounted) return;
-      final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
-      if (!isCurrent) {
-        _kickOsdTimer(duration: const Duration(seconds: 6));
-        return;
-      }
-      if (_osdBarNode.hasFocus) {
-        _videoSurfaceNode.requestFocus();
-      }
-      setState(() => _osdVisible = false);
-    });
+  void _kickOsdTimer({
+    Duration duration = const Duration(seconds: 4),
+    bool fromHover = false,
+  }) {
+    _osdAutoHide.kick(
+      duration: duration,
+      fromHover: fromHover,
+      force: !fromHover,
+    );
   }
 
   void _setOsFullscreen(bool enabled, {bool directFromGuide = false}) {
@@ -1051,7 +1058,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return KeyEventResult.handled;
     }
 
-    if (_osdVisible &&
+    if (_osdVisibleNotifier.value &&
         !_osdBarNode.hasFocus &&
         (key == LogicalKeyboardKey.arrowDown ||
             key == LogicalKeyboardKey.arrowLeft ||
@@ -1317,7 +1324,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   _kickOsdTimer();
                 },
                 child: MouseRegion(
-                  onHover: (_) => _kickOsdTimer(),
+                  onHover: (_) => _kickOsdTimer(fromHover: true),
                   child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1327,51 +1334,63 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     child: Container(
                       color: Colors.black,
                       child: layout.hasActivePlayback
-                          ? Video(
-                              key: _videoKey,
-                              controller: ctrl.videoController,
-                              controls: NoVideoControls,
-                              fill: Colors.black,
-                              subtitleViewConfiguration: layout.subtitleSettings
-                                  .toSubtitleViewConfiguration(),
+                          ? RepaintBoundary(
+                              child: Video(
+                                key: _videoKey,
+                                controller: ctrl.videoController,
+                                controls: NoVideoControls,
+                                fill: Colors.black,
+                                subtitleViewConfiguration: layout.subtitleSettings
+                                    .toSubtitleViewConfiguration(),
+                              ),
                             )
                           : const SizedBox.shrink(),
                     ),
                   ),
                   const _PlayerBufferingOverlay(),
                   const _PlayerErrorBanner(),
-                  _PlayerVodSegmentLayer(
-                    osdVisible: _osdVisible,
-                    skipIntroFocusNode: _skipIntroFocusNode,
-                    nextEpisodeFocusNode: _nextEpisodeFocusNode,
-                    onSkipIntro: ctrl.skipIntro,
-                    onNextEpisode: ctrl.playNextEpisode,
-                    onMoveDownToOsd: _openAndFocusOsd,
-                    onVisibilityChanged: _handleVodSegmentVisibilityChanged,
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _osdVisibleNotifier,
+                    builder: (context, osdVisible, _) =>
+                        _PlayerVodSegmentLayer(
+                      osdVisible: osdVisible,
+                      skipIntroFocusNode: _skipIntroFocusNode,
+                      nextEpisodeFocusNode: _nextEpisodeFocusNode,
+                      onSkipIntro: ctrl.skipIntro,
+                      onNextEpisode: ctrl.playNextEpisode,
+                      onMoveDownToOsd: _openAndFocusOsd,
+                      onVisibilityChanged: _handleVodSegmentVisibilityChanged,
+                    ),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     top: 0,
-                    child: OsdTopBackBar(
-                      visible: _osdVisible,
-                      onBack: _exitVideoPlayer,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _osdVisibleNotifier,
+                      builder: (context, osdVisible, _) => OsdTopBackBar(
+                        visible: osdVisible,
+                        onBack: _exitVideoPlayer,
+                      ),
                     ),
                   ),
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
-                    child: OsdChannelBanner(
-                      visible: _osdVisible,
-                      isOsFullscreen: _isOsFullscreen,
-                      onToggleOsFullscreen: _toggleOsFullscreen,
-                      onTitleTap: _handleOsdTitleTap,
-                      osdBarFocusNode: _osdBarNode,
-                      titleFocusNode: _osdTitleNode,
-                      firstControlFocusNode: _osdFirstControlNode,
-                      playButtonFocusNode: _osdPlayButtonNode,
-                      onOsdKeyEvent: _handleOsdKeyEvent,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: _osdVisibleNotifier,
+                      builder: (context, osdVisible, _) => OsdChannelBanner(
+                        visible: osdVisible,
+                        isOsFullscreen: _isOsFullscreen,
+                        onToggleOsFullscreen: _toggleOsFullscreen,
+                        onTitleTap: _handleOsdTitleTap,
+                        osdBarFocusNode: _osdBarNode,
+                        titleFocusNode: _osdTitleNode,
+                        firstControlFocusNode: _osdFirstControlNode,
+                        playButtonFocusNode: _osdPlayButtonNode,
+                        onOsdKeyEvent: _handleOsdKeyEvent,
+                      ),
                     ),
                   ),
                 ],

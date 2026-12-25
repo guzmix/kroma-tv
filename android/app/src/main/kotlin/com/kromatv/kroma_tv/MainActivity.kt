@@ -46,7 +46,12 @@ class MainActivity : FlutterActivity() {
     private var remoteChannel: MethodChannel? = null
     private var castChannel: MethodChannel? = null
     private var castManager: CastManager? = null
-    private val vpnManager by lazy { WarpVpnManager(applicationContext) }
+    private var vpnManagerInitialized = false
+    private val vpnManager by lazy {
+        vpnManagerInitialized = true
+        WarpVpnManager(applicationContext)
+    }
+    private val isTvDevice by lazy { isTelevisionDevice() }
     private var pendingVpnResult: MethodChannel.Result? = null
     private var pendingVpnSplitAppOnly: Boolean = true
     private var pendingVpnCustomConfig: String? = null
@@ -68,8 +73,12 @@ class MainActivity : FlutterActivity() {
         // Google TV / low-RAM Android TV builds enable config_preventImeStartupUnlessTextEditor.
         // Flutter <= 3.50.x does not override FlutterView.onCheckIsTextEditor(), so IMMS rejects
         // startInput with NO_EDITOR and leaves Gboard TV visible without a bound session (D-pad
-        // cannot navigate or type). Swap in TvFlutterView until the engine includes Flutter #193074.
-        if (view is FlutterView && view !is TvFlutterView && !flutterViewOverridesOnCheckIsTextEditor()) {
+        // cannot navigate or type). Swap in TvFlutterView on TV devices only until Flutter #193074.
+        if (isTvDevice &&
+            view is FlutterView &&
+            view !is TvFlutterView &&
+            !flutterViewOverridesOnCheckIsTextEditor()
+        ) {
             val replacement = replaceWithTvFlutterView(view)
             if (replacement != null) {
                 super.setContentView(replacement)
@@ -185,6 +194,9 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         castManager?.dispose()
         castManager = null
+        if (vpnManagerInitialized) {
+            vpnManager.dispose()
+        }
         super.onDestroy()
     }
 
@@ -250,6 +262,30 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun getOrCreateCastManager(cChannel: MethodChannel): CastManager? {
+        if (isTvDevice) return null
+        castManager?.let { return it }
+        return CastManager(this) { stateMap ->
+            cChannel.invokeMethod("onCastStateChanged", stateMap)
+        }.also { castManager = it }
+    }
+
+    private fun unavailableCastState(): Map<String, Any?> = mapOf(
+        "available" to false,
+        "isDiscovering" to false,
+        "isConnecting" to false,
+        "isConnected" to false,
+        "connectedDeviceName" to null,
+        "isPlaying" to false,
+        "isBuffering" to false,
+        "positionSec" to 0,
+        "durationSec" to 0,
+        "volume" to 0.7,
+        "title" to null,
+        "subtitle" to null,
+        "devices" to emptyList<Map<String, Any?>>(),
+    )
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         remoteChannel = MethodChannel(
@@ -258,7 +294,7 @@ class MainActivity : FlutterActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "isTvDevice" -> result.success(isTelevisionDevice())
+                    "isTvDevice" -> result.success(isTvDevice)
                     else -> result.notImplemented()
                 }
             }
@@ -269,11 +305,18 @@ class MainActivity : FlutterActivity() {
             CAST_CHANNEL
         )
         castChannel = cChannel
-        val manager = CastManager(this) { stateMap ->
-            cChannel.invokeMethod("onCastStateChanged", stateMap)
-        }
-        castManager = manager
         cChannel.setMethodCallHandler { call, result ->
+            val manager = getOrCreateCastManager(cChannel)
+            if (manager == null) {
+                when (call.method) {
+                    "getState" -> result.success(unavailableCastState())
+                    "connect", "loadMedia" -> result.success(false)
+                    "startDiscovery", "stopDiscovery", "disconnect",
+                    "playOrPause", "seekTo", "setVolume" -> result.success(true)
+                    else -> result.notImplemented()
+                }
+                return@setMethodCallHandler
+            }
             when (call.method) {
                 "getState" -> result.success(manager.getState())
                 "startDiscovery" -> {
@@ -293,7 +336,7 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "loadMedia" -> {
-                    val ok = manager.loadMedia(
+                    manager.loadMediaAsync(
                         url = call.argument<String>("url") ?: "",
                         title = call.argument<String>("title") ?: "KromaTV",
                         subtitle = call.argument<String>("subtitle"),
@@ -303,8 +346,9 @@ class MainActivity : FlutterActivity() {
                         userAgent = call.argument<String>("userAgent"),
                         referrer = call.argument<String>("referrer"),
                         useLocalProxy = call.argument<Boolean>("useLocalProxy") ?: false,
-                    )
-                    result.success(ok)
+                    ) { ok ->
+                        result.success(ok)
+                    }
                 }
                 "playOrPause" -> {
                     manager.playOrPause()
@@ -327,7 +371,9 @@ class MainActivity : FlutterActivity() {
             VPN_CHANNEL
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "getStatus" -> result.success(vpnManager.getStatusMap())
+                "getStatus" -> vpnManager.getStatusAsync { status ->
+                    result.success(status)
+                }
 
                 "connect" -> {
                     val splitAppOnly = call.argument<Boolean>("splitTunnelAppOnly") ?: true

@@ -206,26 +206,39 @@ class _QuickSearchOverlayState extends ConsumerState<QuickSearchOverlay> {
     super.dispose();
   }
 
+  UnifiedSearchResults? _cachedFilteredResults;
+  _SearchFilterTab? _cachedFilteredTab;
+  List<_UnifiedSearchItem> _cachedFilteredItems = const [];
+
   List<_UnifiedSearchItem> get _filteredItems {
+    if (identical(_cachedFilteredResults, _results) &&
+        _cachedFilteredTab == _activeTab) {
+      return _cachedFilteredItems;
+    }
+    final List<_UnifiedSearchItem> items;
     switch (_activeTab) {
       case _SearchFilterTab.all:
-        return [
+        items = [
           ..._results.people.take(3).map(_UnifiedSearchItem.person),
           ..._results.movies.map(_UnifiedSearchItem.movie),
           ..._results.series.map(_UnifiedSearchItem.series),
           ..._results.liveHits.map(_UnifiedSearchItem.live),
         ];
       case _SearchFilterTab.movies:
-        return _results.movies.map(_UnifiedSearchItem.movie).toList();
+        items = _results.movies.map(_UnifiedSearchItem.movie).toList();
       case _SearchFilterTab.series:
-        return _results.series.map(_UnifiedSearchItem.series).toList();
+        items = _results.series.map(_UnifiedSearchItem.series).toList();
       case _SearchFilterTab.live:
-        return _results.liveHits.map(_UnifiedSearchItem.live).toList();
+        items = _results.liveHits.map(_UnifiedSearchItem.live).toList();
       case _SearchFilterTab.people:
-        return _results.people.map(_UnifiedSearchItem.person).toList();
+        items = _results.people.map(_UnifiedSearchItem.person).toList();
       case _SearchFilterTab.addons:
-        return const [];
+        items = const [];
     }
+    _cachedFilteredResults = _results;
+    _cachedFilteredTab = _activeTab;
+    _cachedFilteredItems = items;
+    return items;
   }
 
   List<_SearchFilterTab> get _availableTabs => [
@@ -1621,6 +1634,10 @@ class _SearchPosterThumb extends StatelessWidget {
                 imageUrl: url!,
                 fit: BoxFit.cover,
                 memCacheWidth: 96,
+                memCacheHeight: 138,
+                maxWidthDiskCache: 120,
+                maxHeightDiskCache: 180,
+                filterQuality: FilterQuality.low,
                 fadeInDuration: Duration.zero,
                 fadeOutDuration: Duration.zero,
                 errorWidget: (_, _, _) => Icon(
@@ -1649,6 +1666,10 @@ class _SearchChannelThumb extends StatelessWidget {
               imageUrl: url!,
               fit: BoxFit.contain,
               memCacheWidth: 96,
+              memCacheHeight: 72,
+              maxWidthDiskCache: 120,
+              maxHeightDiskCache: 90,
+              filterQuality: FilterQuality.low,
               fadeInDuration: Duration.zero,
               fadeOutDuration: Duration.zero,
               errorWidget: (_, _, _) => const Icon(

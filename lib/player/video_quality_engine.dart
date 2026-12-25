@@ -52,7 +52,9 @@ class VideoQualityEngine {
     final platform = player.platform;
     if (platform is! NativePlayer) return;
 
-    await _shaders.ensureInitialized();
+    if (PlatformCapabilities.isDesktop) {
+      await _shaders.ensureInitialized();
+    }
 
     // Hardware decoding with copy-back ensures full GLSL shader & filter compatibility on ANGLE/GLES3
     await _safeSet(platform, 'hwdec', PlatformCapabilities.hwdecValue);
@@ -594,7 +596,6 @@ class VideoQualityEngine {
       );
     }
 
-    await _shaders.ensureInitialized();
     final isDesktop = PlatformCapabilities.isDesktop;
     final directSurface = PlatformCapabilities.isAndroid &&
         PlatformCapabilities.androidDirectSurfaceMode;
@@ -624,6 +625,7 @@ class VideoQualityEngine {
         );
       }
       try {
+        await _shaders.ensureInitialized();
         final shaderPaths = <String>[];
         for (final file in plan.shaderFiles) {
           if (file == 'CAS_LIVE') {
@@ -738,6 +740,7 @@ class VideoQualityEngine {
     }
 
     // 6. Ordered GLSL Shader Chain
+    await _shaders.ensureInitialized();
     final shaderPaths = <String>[];
     final shaderLabels = <String>[];
 
@@ -849,24 +852,35 @@ class VideoQualityEngine {
     final platform = player.platform;
     if (platform is! NativePlayer) return const StreamMetrics();
 
-    final w = int.tryParse(await _safeGet(platform, 'video-params/w')) ?? 0;
-    final h = int.tryParse(await _safeGet(platform, 'video-params/h')) ?? 0;
-    final estFps =
-        double.tryParse(await _safeGet(platform, 'estimated-vf-fps')) ?? 0;
-    final contFps =
-        double.tryParse(await _safeGet(platform, 'container-fps')) ?? 0;
-    final vCodec = await _safeGet(platform, 'video-codec');
-    final aCodec = await _safeGet(platform, 'audio-codec-name');
-    final pixFmt = await _safeGet(platform, 'video-params/pixelformat');
-    final interlacedRaw = await _safeGet(platform, 'video-frame-info/interlaced');
-    final sigPeak =
-        double.tryParse(await _safeGet(platform, 'video-params/sig-peak')) ?? 1.0;
-    final primaries = (await _safeGet(platform, 'video-params/primaries')).toLowerCase();
-    final bitrateRaw =
-        double.tryParse(await _safeGet(platform, 'video-bitrate')) ?? 0;
-    final dropped =
-        int.tryParse(await _safeGet(platform, 'frame-drop-count')) ?? 0;
-    final hwdecCurr = await _safeGet(platform, 'hwdec-current');
+    final props = await Future.wait<String>([
+      _safeGet(platform, 'video-params/w'),
+      _safeGet(platform, 'video-params/h'),
+      _safeGet(platform, 'estimated-vf-fps'),
+      _safeGet(platform, 'container-fps'),
+      _safeGet(platform, 'video-codec'),
+      _safeGet(platform, 'audio-codec-name'),
+      _safeGet(platform, 'video-params/pixelformat'),
+      _safeGet(platform, 'video-frame-info/interlaced'),
+      _safeGet(platform, 'video-params/sig-peak'),
+      _safeGet(platform, 'video-params/primaries'),
+      _safeGet(platform, 'video-bitrate'),
+      _safeGet(platform, 'frame-drop-count'),
+      _safeGet(platform, 'hwdec-current'),
+    ]);
+
+    final w = int.tryParse(props[0]) ?? 0;
+    final h = int.tryParse(props[1]) ?? 0;
+    final estFps = double.tryParse(props[2]) ?? 0;
+    final contFps = double.tryParse(props[3]) ?? 0;
+    final vCodec = props[4];
+    final aCodec = props[5];
+    final pixFmt = props[6];
+    final interlacedRaw = props[7];
+    final sigPeak = double.tryParse(props[8]) ?? 1.0;
+    final primaries = props[9].toLowerCase();
+    final bitrateRaw = double.tryParse(props[10]) ?? 0;
+    final dropped = int.tryParse(props[11]) ?? 0;
+    final hwdecCurr = props[12];
 
     return StreamMetrics(
       width: w,

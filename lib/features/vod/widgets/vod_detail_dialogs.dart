@@ -544,7 +544,11 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   void _scrollToPrimaryEpisode(VodItem? primary, int season) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_episodeScroll.hasClients) return;
-      final seasonEps = VodDetailLogic.episodesForSeason(_episodes, season);
+      final seasonEps = VodDetailLogic.episodesForSeason(
+        _episodes,
+        season,
+        alreadySorted: true,
+      );
       final index = VodDetailLogic.indexOfEpisode(seasonEps, primary);
       final offset = (index * 258.0).clamp(
         0.0,
@@ -685,10 +689,16 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     const palette = VodDetailPalette.tv;
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final seasons = VodDetailLogic.seasonsOf(_episodes);
-    final seasonEpisodes =
-        VodDetailLogic.episodesForSeason(_episodes, _selectedSeason);
+    final seasonEpisodes = VodDetailLogic.episodesForSeason(
+      _episodes,
+      _selectedSeason,
+      alreadySorted: true,
+    );
     final primaryEpisode =
-        VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(_episodes);
+        VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
+      _episodes,
+      alreadySorted: true,
+    );
     final hasProgress = VodDetailLogic.seriesHasWatchProgress(_episodes);
     final primaryPlayLabel = VodDetailLogic.seriesPrimaryCta(
       primaryEpisode,
@@ -859,7 +869,12 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                 setState(() => _selectedSeason = s);
                 _scrollToPrimaryEpisode(
                   VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
-                    VodDetailLogic.episodesForSeason(_episodes, s),
+                    VodDetailLogic.episodesForSeason(
+                      _episodes,
+                      s,
+                      alreadySorted: true,
+                    ),
+                    alreadySorted: true,
                   ),
                   s,
                 );

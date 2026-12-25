@@ -30,8 +30,13 @@ class PersonPhotoResolver {
   final Duration timeout;
   final String userAgent;
 
+  static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static const int _maxPrefetchedShows = 120;
+
   final LinkedHashMap<String, String?> _cache = LinkedHashMap<String, String?>();
   final Map<String, Future<String?>> _inFlight = <String, Future<String?>>{};
+  final LinkedHashSet<String> _prefetchedShows = LinkedHashSet<String>();
+  final Map<String, Future<void>> _inFlightPrefetches = <String, Future<void>>{};
   final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
   int _active = 0;
   int peakActive = 0;
@@ -40,7 +45,7 @@ class PersonPhotoResolver {
   int get cacheLength => _cache.length;
 
   static String cacheKey(String name) =>
-      name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+      name.trim().toLowerCase().replaceAll(_multiSpaceRegex, ' ');
 
   static bool isHttpsUrl(String? raw) {
     final uri = Uri.tryParse((raw ?? '').trim());
@@ -73,22 +78,37 @@ class PersonPhotoResolver {
 
   /// Seeds the cache from TVMaze `singlesearch/shows?...&embed=cast` when the
   /// series payload already includes person images.
-  Future<void> prefetchSeriesCast(String seriesTitle) async {
+  Future<void> prefetchSeriesCast(String seriesTitle) {
     final query = seriesTitle.trim();
-    if (query.length < 2) return;
+    if (query.length < 2) return Future<void>.value();
+    final showKey = cacheKey(query);
+    if (_prefetchedShows.contains(showKey)) return Future<void>.value();
+    final existing = _inFlightPrefetches[showKey];
+    if (existing != null) return existing;
+
+    final future = _prefetchSeriesCastUncached(query, showKey);
+    _inFlightPrefetches[showKey] = future;
+    return future.whenComplete(() => _inFlightPrefetches.remove(showKey));
+  }
+
+  Future<void> _prefetchSeriesCastUncached(String query, String showKey) async {
     try {
       final uri = Uri.parse(
         'https://api.tvmaze.com/singlesearch/shows?q=${Uri.encodeQueryComponent(query)}&embed=cast',
       );
       requestCount++;
       final resp = await _client
-          .get(uri, headers: {'Accept': 'application/json'})
+          .get(uri, headers: const {'Accept': 'application/json'})
           .timeout(timeout);
       if (resp.statusCode != 200) {
         AppLog.warn(
           'PersonPhotoResolver: TVMaze embed=cast HTTP ${resp.statusCode}',
         );
         return;
+      }
+      _prefetchedShows.add(showKey);
+      while (_prefetchedShows.length > _maxPrefetchedShows) {
+        _prefetchedShows.remove(_prefetchedShows.first);
       }
       final decoded = jsonDecode(utf8.decode(resp.bodyBytes, allowMalformed: true));
       if (decoded is! Map) return;

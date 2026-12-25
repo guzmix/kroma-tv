@@ -57,8 +57,6 @@ class OsdChannelBanner extends ConsumerWidget {
               : null,
           availableTracks: s.availableTracks,
           isPlaying: s.isPlaying,
-          isMuted: s.isMuted,
-          volume: s.volume,
           recentChannels: s.recentChannels,
           nextEpisode: s.nextEpisode,
         ),
@@ -88,7 +86,8 @@ class OsdChannelBanner extends ConsumerWidget {
             context,
             const Duration(milliseconds: 190),
           ),
-          child: Container(
+          child: RepaintBoundary(
+            child: Container(
             padding: const EdgeInsets.fromLTRB(28, 34, 28, 22),
             decoration: BoxDecoration(
               gradient: LinearGradient(
@@ -125,9 +124,12 @@ class OsdChannelBanner extends ConsumerWidget {
                               focusNode: titleFocusNode,
                               onTap: onTitleTap,
                               ensureVisibleOnFocus: false,
-                              builder: (_, highlighted, focused) =>
+                              builder: (context, highlighted, focused) =>
                                   AnimatedContainer(
-                                duration: const Duration(milliseconds: 110),
+                                duration: AppMotion.duration(
+                                  context,
+                                  const Duration(milliseconds: 110),
+                                ),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 10,
                                   vertical: 6,
@@ -464,6 +466,13 @@ class OsdChannelBanner extends ConsumerWidget {
                                                       imageUrl: ch.logoUrl!,
                                                       fit: BoxFit.contain,
                                                       memCacheWidth: 64,
+                                                      memCacheHeight: 44,
+                                                      maxWidthDiskCache: 96,
+                                                      maxHeightDiskCache: 64,
+                                                      fadeInDuration:
+                                                          Duration.zero,
+                                                      filterQuality:
+                                                          FilterQuality.low,
                                                       errorWidget: (_, _, _) =>
                                                           const Icon(
                                                         Icons.tv_rounded,
@@ -578,7 +587,10 @@ class OsdChannelBanner extends ConsumerWidget {
                                       AudioSubtitleDialog.show(context),
                                   builder: (context, highlighted, focused) =>
                                       AnimatedContainer(
-                                    duration: const Duration(milliseconds: 110),
+                                    duration: AppMotion.duration(
+                                      context,
+                                      const Duration(milliseconds: 110),
+                                    ),
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 11,
                                       vertical: 7,
@@ -644,49 +656,8 @@ class OsdChannelBanner extends ConsumerWidget {
                                       .toList(),
                                 ),
                               ),
-                            if (PlatformCapabilities.isDesktop) ...[
-                              const SizedBox(width: 4),
-                              IconButton(
-                                tooltip: osd.isMuted
-                                    ? 'Activar sonido (M)'
-                                    : 'Silenciar (M)',
-                                icon: Icon(
-                                  osd.isMuted
-                                      ? Icons.volume_off_rounded
-                                      : Icons.volume_up_rounded,
-                                  size: 20,
-                                ),
-                                color: AppColors.inkSecondary,
-                                onPressed: ctrl.toggleMute,
-                              ),
-                              SizedBox(
-                                width: 76,
-                                child: ExcludeFocus(
-                                  child: SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      trackHeight: 2.5,
-                                      thumbShape: const RoundSliderThumbShape(
-                                        enabledThumbRadius: 5,
-                                      ),
-                                      overlayShape:
-                                          const RoundSliderOverlayShape(
-                                        overlayRadius: 10,
-                                      ),
-                                    ),
-                                    child: Slider(
-                                      value: osd.isMuted ? 0 : osd.volume,
-                                      min: 0,
-                                      max: 100,
-                                      activeColor: AppColors.ink,
-                                      inactiveColor: AppColors.hairlineStrong,
-                                      onChanged: (v) => ctrl.adjustVolume(
-                                        v - (osd.isMuted ? 0 : osd.volume),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
+                            if (PlatformCapabilities.isDesktop)
+                              const _OsdDesktopVolumeControls(),
                             if (PlatformCapabilities.isDesktop) ...[
                               const SizedBox(width: 6),
                               IconButton(
@@ -711,6 +682,7 @@ class OsdChannelBanner extends ConsumerWidget {
                 ),
               ],
             ),
+          ),
           ),
         ),
       ),
@@ -902,6 +874,12 @@ class OsdChannelBanner extends ConsumerWidget {
       return CachedNetworkImage(
         imageUrl: url,
         fit: isVod ? BoxFit.cover : BoxFit.contain,
+        memCacheWidth: isVod ? 96 : 120,
+        memCacheHeight: isVod ? 132 : 84,
+        maxWidthDiskCache: isVod ? 128 : 144,
+        maxHeightDiskCache: isVod ? 180 : 108,
+        fadeInDuration: Duration.zero,
+        filterQuality: FilterQuality.low,
         errorWidget: (_, _, _) => Icon(
           isVod ? Icons.movie_rounded : Icons.tv_rounded,
           color: AppColors.inkMuted,
@@ -911,6 +889,62 @@ class OsdChannelBanner extends ConsumerWidget {
     return Icon(
       isVod ? Icons.movie_rounded : Icons.tv_rounded,
       color: AppColors.inkMuted,
+    );
+  }
+}
+
+class _OsdDesktopVolumeControls extends ConsumerWidget {
+  const _OsdDesktopVolumeControls();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final audio = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (isMuted: s.isMuted, volume: s.volume),
+      ),
+    );
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(width: 4),
+        IconButton(
+          tooltip: audio.isMuted ? 'Activar sonido (M)' : 'Silenciar (M)',
+          icon: Icon(
+            audio.isMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
+            size: 20,
+          ),
+          color: AppColors.inkSecondary,
+          onPressed: ctrl.toggleMute,
+        ),
+        SizedBox(
+          width: 76,
+          child: ExcludeFocus(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 2.5,
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 5,
+                ),
+                overlayShape: const RoundSliderOverlayShape(
+                  overlayRadius: 10,
+                ),
+              ),
+              child: Slider(
+                value: audio.isMuted ? 0 : audio.volume,
+                min: 0,
+                max: 100,
+                activeColor: AppColors.ink,
+                inactiveColor: AppColors.hairlineStrong,
+                onChanged: (v) => ctrl.adjustVolume(
+                  v - (audio.isMuted ? 0 : audio.volume),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -940,7 +974,10 @@ class _OsdPopupFocusRingState extends State<_OsdPopupFocusRing> {
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 110),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
           decoration: BoxDecoration(
             shape: isPill ? BoxShape.rectangle : BoxShape.circle,
             borderRadius:
@@ -989,7 +1026,10 @@ class _OsdTopBackBarState extends State<OsdTopBackBar> {
         ignoring: !widget.visible,
         child: AnimatedOpacity(
           opacity: widget.visible ? 1.0 : 0.0,
-          duration: const Duration(milliseconds: 190),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 190),
+          ),
           child: Container(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
             decoration: BoxDecoration(
@@ -1013,7 +1053,10 @@ class _OsdTopBackBarState extends State<OsdTopBackBar> {
                   child: GestureDetector(
                     onTap: widget.onBack,
                     child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 120),
+                      duration: AppMotion.duration(
+                        context,
+                        const Duration(milliseconds: 120),
+                      ),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 8,
