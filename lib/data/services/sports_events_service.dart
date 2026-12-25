@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/channel_name_normalizer.dart';
@@ -184,6 +186,8 @@ class SportsEventsService {
   ];
 
   static const Duration defaultCacheTtl = Duration(minutes: 6);
+  static const Duration defaultDiskCacheMaxAge = Duration(minutes: 30);
+  static const String diskCacheKey = 'kroma_sports_api_batch_v1';
   static const Duration defaultTimeout = Duration(seconds: 6);
   static const int httpConcurrency = 5;
   static String get sportsUserAgent =>
@@ -197,6 +201,7 @@ class SportsEventsService {
   final Duration timeout;
   final DateTime Function() _clock;
   final bool _enableDynamicLogoLookup;
+  final bool enableDiskCache;
 
   _CachedApiBatch? _apiCache;
   Future<_CachedApiBatch>? _inFlightBatch;
@@ -214,12 +219,157 @@ class SportsEventsService {
     this.timeout = defaultTimeout,
     DateTime Function()? clock,
     bool? enableDynamicLogoLookup,
+    this.enableDiskCache = true,
   })  : _clock = clock ?? (() => DateTime.now().toUtc()),
         _enableDynamicLogoLookup =
             enableDynamicLogoLookup ?? (httpClient == null);
 
   void clearCache() {
     _apiCache = null;
+  }
+
+  /// Reads the latest persisted API batch (stale-while-revalidate) and merges
+  /// it immediately against the user's local EPG so Home & Sports render in
+  /// <100 ms while a fresh network refresh runs in the background.
+  Future<SportsScheduleSnapshot?> loadCachedEvents({
+    required List<Channel> channels,
+    required Map<String, List<EpgProgram>> sportsEpgWindowMap,
+    Duration maxAge = defaultDiskCacheMaxAge,
+  }) async {
+    final nowUtc = _clock().toUtc();
+    var batch = _apiCache;
+    if (batch == null && enableDiskCache) {
+      batch = await _readApiBatchFromDisk(nowUtc, maxAge: maxAge);
+      if (batch != null) {
+        _apiCache = batch;
+      }
+    }
+    if (batch == null ||
+        !batch.anySucceeded ||
+        batch.events.isEmpty ||
+        nowUtc.difference(batch.fetchedAtUtc) > maxAge) {
+      return null;
+    }
+
+    final refreshedStatusEvents = _refreshCachedEventStatuses(
+      batch.events,
+      nowUtc: nowUtc,
+    );
+    if (refreshedStatusEvents.isEmpty) return null;
+
+    var events = mergeApiAndEpgEvents(
+      apiEvents: refreshedStatusEvents,
+      channels: channels,
+      sportsEpgWindowMap: sportsEpgWindowMap,
+      nowUtc: nowUtc,
+    );
+    events = applyCachedLogos(events);
+
+    return SportsScheduleSnapshot(
+      events: events,
+      fetchedAtUtc: batch.fetchedAtUtc,
+      apiAvailable: true,
+    );
+  }
+
+  static List<SportEvent> _refreshCachedEventStatuses(
+    List<SportEvent> events, {
+    required DateTime nowUtc,
+  }) {
+    const maxFinishedAge = Duration(hours: 6);
+    final out = <SportEvent>[];
+    for (final ev in events) {
+      final effectiveEnd =
+          ev.endTimeUtc ?? ev.startTimeUtc.add(const Duration(hours: 2, minutes: 30));
+      var status = ev.status;
+      var statusDetail = ev.statusDetail;
+      if (status == SportEventStatus.upcoming &&
+          !nowUtc.isBefore(ev.startTimeUtc)) {
+        if (nowUtc.isAfter(effectiveEnd)) {
+          status = SportEventStatus.finished;
+          statusDetail = 'Final';
+        } else {
+          status = SportEventStatus.live;
+          statusDetail = statusDetail ?? 'En directo';
+        }
+      } else if (status == SportEventStatus.live &&
+          nowUtc.isAfter(effectiveEnd.add(const Duration(minutes: 45)))) {
+        status = SportEventStatus.finished;
+        statusDetail = 'Final';
+      }
+      if (status == SportEventStatus.finished &&
+          nowUtc.difference(ev.startTimeUtc) > maxFinishedAge) {
+        continue;
+      }
+      out.add(
+        status == ev.status && statusDetail == ev.statusDetail
+            ? ev
+            : ev.copyWith(status: status, statusDetail: statusDetail),
+      );
+    }
+    return out;
+  }
+
+  Future<_CachedApiBatch?> _readApiBatchFromDisk(
+    DateTime nowUtc, {
+    required Duration maxAge,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(diskCacheKey);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final fetchedMs = decoded['fetchedAtUtcMs'] as int?;
+      final rawEvents = decoded['events'];
+      if (fetchedMs == null || rawEvents is! List) return null;
+      final fetchedAt =
+          DateTime.fromMillisecondsSinceEpoch(fetchedMs, isUtc: true);
+      if (nowUtc.difference(fetchedAt) > maxAge) return null;
+
+      final events = <SportEvent>[];
+      for (final item in rawEvents) {
+        if (item is Map<String, dynamic>) {
+          final parsed = SportEvent.fromCacheJson(item);
+          if (parsed != null) events.add(parsed);
+        }
+      }
+      if (events.isEmpty) return null;
+      return _CachedApiBatch(
+        events: events,
+        fetchedAtUtc: fetchedAt,
+        anySucceeded: true,
+      );
+    } on MissingPluginException {
+      return null;
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: disk cache read skipped',
+        e,
+        st,
+      );
+      return null;
+    }
+  }
+
+  Future<void> _saveApiBatchToDisk(_CachedApiBatch batch) async {
+    if (!enableDiskCache || !batch.anySucceeded) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = jsonEncode({
+        'fetchedAtUtcMs': batch.fetchedAtUtc.millisecondsSinceEpoch,
+        'events': [for (final e in batch.events) e.toCacheJson()],
+      });
+      await prefs.setString(diskCacheKey, payload);
+    } on MissingPluginException {
+      // SharedPreferences plugin unavailable in pure unit-test environments.
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: disk cache write skipped',
+        e,
+        st,
+      );
+    }
   }
 
   void _storeDynamicLogo(String key, SportTeamBranding? branding) {
@@ -356,6 +506,7 @@ class SportsEventsService {
     );
     if (anyOk) {
       _apiCache = batch;
+      unawaited(_saveApiBatchToDisk(batch));
     }
     return batch;
   }
@@ -510,6 +661,11 @@ class SportsEventsService {
           startTimeUtc: startUtc,
           endTimeUtc: startUtc.add(gameDuration),
           status: status,
+          officialBroadcasts: resolveOfficialBroadcasts(
+            rawEspnBroadcasts: const [],
+            competitionLabel: 'Euroliga',
+            sport: SportKind.basketball,
+          ),
           searchQuery: homeName,
         ),
       );
@@ -725,6 +881,11 @@ class SportsEventsService {
             startTimeUtc: startUtc,
             endTimeUtc: startUtc.add(gameDuration),
             status: status,
+            officialBroadcasts: resolveOfficialBroadcasts(
+              rawEspnBroadcasts: const [],
+              competitionLabel: 'Liga Endesa ACB',
+              sport: SportKind.basketball,
+            ),
             searchQuery: homeName,
           ),
         );
@@ -839,6 +1000,11 @@ class SportsEventsService {
           startTimeUtc: startUtc,
           endTimeUtc: effectiveEnd,
           status: status,
+          officialBroadcasts: resolveOfficialBroadcasts(
+            rawEspnBroadcasts: const [],
+            competitionLabel: 'MotoGP',
+            sport: SportKind.motorsport,
+          ),
           searchQuery: 'MotoGP',
         ),
       );
@@ -1373,6 +1539,14 @@ class SportsEventsService {
       final rawVenue = (venueMap?['fullName'] as String?)?.trim();
       final venue = (rawVenue != null && rawVenue.isNotEmpty) ? rawVenue : null;
 
+      final rawEspnBroadcasts = _extractEspnBroadcastNames(selectedComp);
+      final officialBroadcasts = resolveOfficialBroadcasts(
+        rawEspnBroadcasts: rawEspnBroadcasts,
+        competitionLabel: competitionLabel,
+        sport: sport,
+        slug: slug,
+      );
+
       final isTournamentEvent = sport == SportKind.motorsport ||
           slug.startsWith('tennis/') ||
           slug.startsWith('mma/');
@@ -1411,6 +1585,7 @@ class SportsEventsService {
             startTimeUtc: startUtc,
             endTimeUtc: startUtc.add(const Duration(hours: 3)),
             status: status,
+            officialBroadcasts: officialBroadcasts,
             searchQuery: queryHint,
           ),
         );
@@ -1526,11 +1701,197 @@ class SportsEventsService {
           startTimeUtc: startUtc,
           endTimeUtc: startUtc.add(duration),
           status: status,
+          officialBroadcasts: officialBroadcasts,
           searchQuery: homeName.isNotEmpty ? homeName : competitionLabel,
         ),
       );
     }
     return out;
+  }
+
+  static final RegExp _internalRadioBroadcastRegex = RegExp(
+    r'^(?:eradm|espnr|sxm|sirius|siriusxm|wwr|westwood|radio|am\s*\d+|fm\s*\d+)$',
+    caseSensitive: false,
+  );
+
+  static List<String> _extractEspnBroadcastNames(
+    Map<String, dynamic>? selectedComp,
+  ) {
+    if (selectedComp == null) return const [];
+
+    final streaming = <String>[];
+    final tv = <String>[];
+    final other = <String>[];
+    final seen = <String>{};
+
+    void addCandidate(String? rawName, {required int bucket}) {
+      final clean = rawName?.trim() ?? '';
+      if (clean.isEmpty) return;
+      final lower = clean.toLowerCase();
+      if (_internalRadioBroadcastRegex.hasMatch(lower) ||
+          lower.contains('radio') ||
+          lower.contains('sirius')) {
+        return;
+      }
+      if (!seen.add(lower)) return;
+      if (bucket == 0) {
+        streaming.add(clean);
+      } else if (bucket == 1) {
+        tv.add(clean);
+      } else {
+        other.add(clean);
+      }
+    }
+
+    // 1. geoBroadcasts (typed: Streaming / TV, national preferred)
+    final rawGeo = selectedComp['geoBroadcasts'];
+    if (rawGeo is List) {
+      for (final raw in rawGeo) {
+        if (raw is! Map<String, dynamic>) continue;
+        final typeMap = raw['type'] as Map<String, dynamic>?;
+        final typeShort =
+            (typeMap?['shortName'] as String? ?? '').toLowerCase().trim();
+        if (typeShort.contains('radio')) continue;
+        final marketMap = raw['market'] as Map<String, dynamic>?;
+        final marketType =
+            (marketMap?['type'] as String? ?? '').toLowerCase().trim();
+        final mediaMap = raw['media'] as Map<String, dynamic>?;
+        final name = (mediaMap?['shortName'] as String?) ??
+            (mediaMap?['name'] as String?);
+        if (typeShort.contains('stream') || typeShort.contains('subscription')) {
+          addCandidate(name, bucket: 0);
+        } else if (typeShort.contains('tv')) {
+          addCandidate(name, bucket: marketType == 'national' ? 1 : 2);
+        } else {
+          addCandidate(name, bucket: 2);
+        }
+      }
+    }
+
+    // 2. broadcasts (names[] list)
+    final rawBroadcasts = selectedComp['broadcasts'];
+    if (rawBroadcasts is List) {
+      for (final raw in rawBroadcasts) {
+        if (raw is! Map<String, dynamic>) continue;
+        final market = (raw['market'] as String? ?? '').toLowerCase().trim();
+        if (market == 'radio') continue;
+        final names = raw['names'];
+        if (names is List) {
+          for (final n in names) {
+            if (n is String) {
+              addCandidate(n, bucket: market == 'national' ? 1 : 2);
+            }
+          }
+        }
+      }
+    }
+
+    return [...streaming, ...tv, ...other];
+  }
+
+  static String? _normalizeGlobalStreamingPlatform(String raw) {
+    final norm = normalizeSearchText(raw);
+    if (norm.isEmpty) return null;
+    if (norm == 'netflix' || norm.startsWith('netflix ')) return 'Netflix';
+    if (norm.contains('prime video') ||
+        norm.contains('amazon prime') ||
+        norm == 'amazon') {
+      return 'Prime Video';
+    }
+    if (norm.contains('apple tv')) return 'Apple TV+';
+    if (norm == 'dazn' || norm.startsWith('dazn ')) return raw.trim();
+    if (norm == 'youtube' || norm == 'youtube tv') return 'YouTube';
+    if (norm.contains('red bull tv') || norm.contains('redbull tv')) {
+      return 'Red Bull TV';
+    }
+    if (norm == 'disney' || norm == 'disney plus' || raw.trim() == 'Disney+') {
+      return 'Disney+';
+    }
+    if (norm == 'max' || norm == 'hbo max') return 'Max';
+    if (norm.contains('nba league pass')) return 'NBA League Pass';
+    if (norm.contains('f1 tv')) return 'F1 TV';
+    if (norm.contains('uefa tv')) return 'UEFA.tv';
+    if (norm == 'twitch') return 'Twitch';
+    return null;
+  }
+
+  /// Resolves clean, actionable official broadcast outlets for a sports event:
+  /// 1. Preserves global streaming platforms returned by ESPN (e.g. `Netflix`,
+  ///    `Prime Video`, `Apple TV+`, `DAZN`, `YouTube`, `Red Bull TV`).
+  /// 2. Falls back to Spain's official competition rights holders when ESPN
+  ///    returns only US-local networks or an empty list.
+  /// 3. Falls back to cleaned ESPN outlets when no competition mapping exists.
+  static List<String> resolveOfficialBroadcasts({
+    required List<String> rawEspnBroadcasts,
+    required String competitionLabel,
+    required SportKind sport,
+    String slug = '',
+  }) {
+    final globalOutlets = <String>[];
+    final seenGlobal = <String>{};
+    for (final raw in rawEspnBroadcasts) {
+      final global = _normalizeGlobalStreamingPlatform(raw);
+      if (global != null && seenGlobal.add(global.toLowerCase())) {
+        globalOutlets.add(global);
+      }
+    }
+    if (globalOutlets.isNotEmpty) {
+      return List<String>.unmodifiable(globalOutlets.take(2));
+    }
+
+    final comp = normalizeSearchText(competitionLabel);
+    final s = slug.toLowerCase();
+    final List<String> spainRights;
+    if (s == 'soccer/esp.1' || comp.contains('laliga')) {
+      spainRights = const ['Movistar+ LaLiga', 'DAZN LaLiga'];
+    } else if (s == 'soccer/uefa.champions' ||
+        s == 'soccer/uefa.europa' ||
+        comp.contains('champions') ||
+        comp.contains('europa') ||
+        comp.contains('conference')) {
+      spainRights = const ['Movistar+ Liga de Campeones'];
+    } else if (s == 'soccer/esp.copa_del_rey' || comp.contains('copa del rey')) {
+      spainRights = const ['La 1 / RTVE Play', 'Movistar+'];
+    } else if (s == 'soccer/eng.1' || comp.contains('premier')) {
+      spainRights = const ['DAZN'];
+    } else if (s == 'soccer/ita.1' ||
+        s == 'soccer/ger.1' ||
+        comp.contains('serie a') ||
+        comp.contains('bundesliga')) {
+      spainRights = const ['DAZN'];
+    } else if (s == 'racing/f1' || comp.contains('formula 1')) {
+      spainRights = const ['DAZN F1'];
+    } else if (comp.contains('motogp')) {
+      spainRights = const ['DAZN MotoGP'];
+    } else if (comp.contains('acb') || comp.contains('liga endesa')) {
+      spainRights = const ['Movistar+ Deportes'];
+    } else if (comp.contains('euroliga')) {
+      spainRights = const ['Movistar+ Deportes'];
+    } else if (s == 'basketball/nba' || comp == 'nba') {
+      spainRights = const ['Movistar+ Deportes', 'NBA League Pass'];
+    } else if (s == 'football/nfl' ||
+        comp == 'nfl' ||
+        sport == SportKind.americanFootball) {
+      spainRights = const ['Movistar+ Deportes', 'DAZN NFL Game Pass'];
+    } else if (s.startsWith('tennis/') ||
+        comp.contains('tenis') ||
+        comp == 'wta' ||
+        comp == 'atp' ||
+        sport == SportKind.tennis) {
+      spainRights = const ['Movistar+ Deportes', 'Eurosport / Max'];
+    } else if (s == 'mma/ufc' || comp.contains('ufc')) {
+      spainRights = const ['Eurosport / Max'];
+    } else if (comp.contains('padel') || sport == SportKind.padel) {
+      spainRights = const ['Red Bull TV', 'Movistar+ Deportes'];
+    } else {
+      spainRights = const [];
+    }
+
+    if (spainRights.isNotEmpty) {
+      return spainRights;
+    }
+
+    return List<String>.unmodifiable(rawEspnBroadcasts.take(2));
   }
 
   static Map<String, dynamic>? _pickMotorsportSession(
@@ -1605,14 +1966,9 @@ class SportsEventsService {
 
     // 1. Pre-index every channel -> candidate sports EPG programs
     final entries = <_ChannelProgramEntry>[];
-    final groupedSportsChannels = <String, List<Channel>>{};
 
     for (final ch in channels) {
       final normKey = _channelGroupKey(ch);
-      if (_isSportsChannel(ch)) {
-        groupedSportsChannels.putIfAbsent(normKey, () => <Channel>[]).add(ch);
-      }
-
       final progs = AppDatabase.lookupChannelPrograms(ch, sportsEpgWindowMap);
       if (progs.isEmpty) continue;
       for (final p in progs) {
@@ -1695,19 +2051,16 @@ class SportsEventsService {
         }
       }
 
-      var channelGroups = _buildChannelGroupsFromEntries(
+      final channelGroups = _buildChannelGroupsFromEntries(
         matchedByGroup,
         isDirectEpgMatch: true,
       );
 
-      if (channelGroups.isEmpty) {
-        channelGroups = _suggestSportsChannelsForEvent(
-          apiEvent,
-          groupedSportsChannels,
-        );
-      }
-
-      final hasDirect = channelGroups.any((g) => g.isDirectEpgMatch);
+      // Never fall back to arbitrary competition channels (e.g. random DAZN 1)
+      // when the local EPG does not list this fixture: keep matchedChannels
+      // empty so the UI clearly states "Sin canal en tu EPG" and displays
+      // officialBroadcasts instead.
+      final hasDirect = channelGroups.isNotEmpty;
       result.add(
         apiEvent.copyWith(
           source: hasDirect ? SportEventSource.hybrid : SportEventSource.espn,
@@ -1783,120 +2136,6 @@ class SportsEventsService {
       return a.displayName.compareTo(b.displayName);
     });
     return groups;
-  }
-
-  static List<SportChannelGroup> _suggestSportsChannelsForEvent(
-    SportEvent event,
-    Map<String, List<Channel>> groupedSportsChannels,
-  ) {
-    if (groupedSportsChannels.isEmpty) return const [];
-
-    final keywords = _competitionChannelKeywords(event);
-    if (keywords.isEmpty) return const [];
-
-    final matched = <SportChannelGroup>[];
-    for (final kv in groupedSportsChannels.entries) {
-      final key = kv.key;
-      final sampleNorm = normalizeSearchText(kv.value.first.name);
-      final hits = keywords.any(
-        (kw) => key.contains(kw) || sampleNorm.contains(kw),
-      );
-      if (!hits) continue;
-
-      final sorted = AppDatabase.sortChannelVariants(kv.value);
-      if (sorted.isEmpty) continue;
-      final primary = sorted.first;
-      matched.add(
-        SportChannelGroup(
-          normalizedKey: kv.key,
-          displayName: cleanLogicalChannelName(primary.name, sorted.length),
-          primaryChannel: primary,
-          variants: sorted,
-          isDirectEpgMatch: false,
-        ),
-      );
-    }
-
-    matched.sort((a, b) {
-      final favCmp = (b.primaryChannel.isFavorite ? 1 : 0)
-          .compareTo(a.primaryChannel.isFavorite ? 1 : 0);
-      if (favCmp != 0) return favCmp;
-      return a.displayName.compareTo(b.displayName);
-    });
-    return matched.take(3).toList();
-  }
-
-  static List<String> _competitionChannelKeywords(SportEvent event) {
-    final comp = normalizeSearchText(event.competition);
-    if (comp.contains('laliga')) {
-      return const ['laliga', 'daznlaliga', 'movistarlaliga', 'mlaliga'];
-    }
-    if (comp.contains('champions') || comp.contains('europa')) {
-      return const ['campeones', 'champions', 'mligadecampeones', 'europa'];
-    }
-    if (comp.contains('copa del rey')) {
-      return const ['copadelrey', 'la1', 'teledeporte', 'mcopa', 'laliga'];
-    }
-    if (comp.contains('premier')) {
-      return const ['dazn1', 'dazn2', 'daznpremier', 'premier'];
-    }
-    if (comp.contains('motogp')) {
-      return const ['daznmotogp', 'motogp', 'dazn1', 'dazn2'];
-    }
-    if (comp.contains('formula 1') || event.sport == SportKind.motorsport) {
-      return const ['daznf1', 'formula1', 'f1'];
-    }
-    if (comp.contains('acb') || comp.contains('liga endesa')) {
-      return const ['movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
-    }
-    if (comp.contains('nba') ||
-        comp.contains('euroliga') ||
-        comp.contains('eurocup')) {
-      return const ['nba', 'movistardeportes', 'mdeportes', 'vamos'];
-    }
-    if (comp.contains('nfl') || event.sport == SportKind.americanFootball) {
-      return const ['nfl', 'movistardeportes', 'mdeportes', 'vamos', 'dazn1', 'dazn2'];
-    }
-    if (comp.contains('padel') || event.sport == SportKind.padel) {
-      return const ['padel', 'redbull', 'movistardeportes', 'mdeportes', 'vamos'];
-    }
-    if (comp.contains('tenis') ||
-        comp.contains('wta') ||
-        comp.contains('atp') ||
-        event.sport == SportKind.tennis) {
-      return const ['eurosport', 'movistardeportes', 'mdeportes', 'vamos'];
-    }
-    if (comp.contains('ufc')) {
-      return const ['eurosport', 'ufc', 'dazn1', 'dazn2'];
-    }
-    if (comp.contains('serie a') ||
-        comp.contains('bundesliga') ||
-        comp.contains('ligue 1')) {
-      return const ['dazn1', 'dazn2', 'movistardeportes', 'campeones'];
-    }
-    return const [];
-  }
-
-  static bool _isSportsChannel(Channel ch) {
-    final combined = normalizeSearchText('${ch.groupName} ${ch.name}');
-    return combined.contains('deport') ||
-        combined.contains('sport') ||
-        combined.contains('dazn') ||
-        combined.contains('laliga') ||
-        combined.contains('campeones') ||
-        combined.contains('eurosport') ||
-        combined.contains('vamos') ||
-        combined.contains('gol ') ||
-        combined.contains('teledeporte') ||
-        combined.contains('espn') ||
-        combined.contains('bein') ||
-        combined.contains('padel') ||
-        combined.contains('redbull') ||
-        combined.contains('red bull') ||
-        combined.contains('f1') ||
-        combined.contains('nba') ||
-        combined.contains('nfl') ||
-        combined.contains('acb');
   }
 
   /// Cleans quality suffixes (`FHD`, `4K`, `HD`, `1080p`, etc.) and empty

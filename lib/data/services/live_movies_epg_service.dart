@@ -1,5 +1,6 @@
 import 'dart:collection';
 
+import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/utils/epg_channel_matcher.dart';
@@ -110,23 +111,89 @@ final class FeaturedVodHeroItem extends HomeHeroItem {
   const FeaturedVodHeroItem(this.movie);
 }
 
-/// Selects the most relevant Hero item using strict Live-First priority:
-/// 1. Live [SportEvent] with matched IPTV channel(s).
+final class FeaturedSeriesHeroItem extends HomeHeroItem {
+  final SeriesSummary series;
+  const FeaturedSeriesHeroItem(this.series);
+}
+
+/// Builds a diverse, deduplicated carousel of 4–6 Hero slides (when content is
+/// available) following Live-First priority:
+/// 1. Live [SportEvent] with matched IPTV channel(s) (or official broadcast).
 /// 2. Live TV movie ([LiveMovieOnTv]) with real backdrop/poster artwork.
-/// 3. Latest Continue Watching item or featured Xtream movie (falling back
-///    to any live TV movie if the VOD catalog is empty).
-HomeHeroItem? selectHomeHero({
+/// 3. Continue Watching item.
+/// 4. Featured Xtream movie with real artwork.
+/// 5. Featured Xtream series with real artwork.
+/// Then fills remaining slots (up to [maxSlides]) alternating across categories
+/// without duplicating events, titles, or IDs.
+List<HomeHeroItem> selectHomeHeroSlides({
   required List<SportEvent> sportsEvents,
   required List<LiveMovieOnTv> liveMovies,
   required List<VodItem> continueWatching,
   required List<VodItem> topMovies,
+  List<SeriesSummary> topSeries = const [],
+  int maxSlides = 6,
 }) {
-  // Priority 1: Live sport with IPTV channel(s)
+  if (maxSlides <= 0) return const [];
+
+  final slides = <HomeHeroItem>[];
+  final seenSportIds = <String>{};
+  final seenTitles = <String>{};
+  final seenVodIds = <int>{};
+
+  bool addSport(SportEvent e) {
+    if (slides.length >= maxSlides) return false;
+    if (!seenSportIds.add(e.id)) return false;
+    slides.add(LiveSportHeroItem(e));
+    return true;
+  }
+
+  bool addLiveMovie(LiveMovieOnTv m) {
+    if (slides.length >= maxSlides) return false;
+    final norm = ChannelNameNormalizer.normalize(m.cleanTitle);
+    if (norm.isNotEmpty && !seenTitles.add(norm)) return false;
+    if (m.matchedVodMovie?.id != null) {
+      seenVodIds.add(m.matchedVodMovie!.id!);
+    }
+    slides.add(LiveTvMovieHeroItem(m));
+    return true;
+  }
+
+  bool addContinue(VodItem v) {
+    if (slides.length >= maxSlides) return false;
+    final label = v.contentType == MediaContentType.series
+        ? (v.seriesName ?? v.cleanTitle)
+        : v.cleanTitle;
+    final norm = ChannelNameNormalizer.normalize(label);
+    if (v.id != null && seenVodIds.contains(v.id)) return false;
+    if (norm.isNotEmpty && !seenTitles.add(norm)) return false;
+    if (v.id != null) seenVodIds.add(v.id!);
+    slides.add(ContinueWatchingHeroItem(v));
+    return true;
+  }
+
+  bool addFeaturedMovie(VodItem v) {
+    if (slides.length >= maxSlides) return false;
+    final norm = ChannelNameNormalizer.normalize(v.cleanTitle);
+    if (v.id != null && seenVodIds.contains(v.id)) return false;
+    if (norm.isNotEmpty && !seenTitles.add(norm)) return false;
+    if (v.id != null) seenVodIds.add(v.id!);
+    slides.add(FeaturedVodHeroItem(v));
+    return true;
+  }
+
+  bool addFeaturedSeries(SeriesSummary s) {
+    if (slides.length >= maxSlides) return false;
+    final norm = ChannelNameNormalizer.normalize(s.seriesName);
+    if (norm.isNotEmpty && !seenTitles.add(norm)) return false;
+    slides.add(FeaturedSeriesHeroItem(s));
+    return true;
+  }
+
+  // Ranked candidate pools
   final liveSportsWithChannel = sportsEvents
       .where((e) => e.isLive && e.hasChannels)
-      .toList(growable: false);
-  if (liveSportsWithChannel.isNotEmpty) {
-    liveSportsWithChannel.sort((a, b) {
+      .toList()
+    ..sort((a, b) {
       final directCmp =
           (b.hasDirectEpgChannel ? 1 : 0) - (a.hasDirectEpgChannel ? 1 : 0);
       if (directCmp != 0) return directCmp;
@@ -134,15 +201,20 @@ HomeHeroItem? selectHomeHero({
       if (matchupCmp != 0) return matchupCmp;
       return a.startTimeUtc.compareTo(b.startTimeUtc);
     });
-    return LiveSportHeroItem(liveSportsWithChannel.first);
-  }
 
-  // Priority 2: Live movie on TV with real artwork (backdrop preferred)
+  final liveSportsOfficialOnly = sportsEvents
+      .where((e) => e.isLive && !e.hasChannels && e.hasOfficialBroadcasts)
+      .toList()
+    ..sort((a, b) {
+      final matchupCmp = (b.hasMatchup ? 1 : 0) - (a.hasMatchup ? 1 : 0);
+      if (matchupCmp != 0) return matchupCmp;
+      return a.startTimeUtc.compareTo(b.startTimeUtc);
+    });
+
   final liveMoviesWithArt = liveMovies
       .where((m) => m.isLive && m.hasArtwork)
-      .toList(growable: false);
-  if (liveMoviesWithArt.isNotEmpty) {
-    liveMoviesWithArt.sort((a, b) {
+      .toList()
+    ..sort((a, b) {
       final bdCmp = (b.hasBackdrop ? 1 : 0) - (a.hasBackdrop ? 1 : 0);
       if (bdCmp != 0) return bdCmp;
       final vodCmp = (b.matchedVodMovie != null ? 1 : 0) -
@@ -150,28 +222,276 @@ HomeHeroItem? selectHomeHero({
       if (vodCmp != 0) return vodCmp;
       return b.program.endUtcMs.compareTo(a.program.endUtcMs);
     });
-    return LiveTvMovieHeroItem(liveMoviesWithArt.first);
-  }
 
-  // Priority 3: Latest Continue Watching item or featured Xtream movie
+  final moviesWithArt = topMovies
+      .where(
+        (m) =>
+            (m.backdropUrl?.trim().isNotEmpty ?? false) ||
+            (m.posterUrl?.trim().isNotEmpty ?? false),
+      )
+      .toList();
+  final orderedMovies =
+      moviesWithArt.isNotEmpty ? moviesWithArt : topMovies;
+
+  final seriesWithArt = topSeries
+      .where(
+        (s) =>
+            (s.backdropUrl?.trim().isNotEmpty ?? false) ||
+            (s.posterUrl?.trim().isNotEmpty ?? false),
+      )
+      .toList();
+  final orderedSeries =
+      seriesWithArt.isNotEmpty ? seriesWithArt : topSeries;
+
+  // Pass 1: one top item from each distinct category in strict Live-First order
+  if (liveSportsWithChannel.isNotEmpty) {
+    addSport(liveSportsWithChannel.first);
+  }
+  if (liveMoviesWithArt.isNotEmpty) {
+    addLiveMovie(liveMoviesWithArt.first);
+  }
   if (continueWatching.isNotEmpty) {
-    return ContinueWatchingHeroItem(continueWatching.first);
+    addContinue(continueWatching.first);
   }
-  if (topMovies.isNotEmpty) {
-    final withArt = topMovies.where(
-      (m) =>
-          (m.backdropUrl?.trim().isNotEmpty ?? false) ||
-          (m.posterUrl?.trim().isNotEmpty ?? false),
-    );
-    return FeaturedVodHeroItem(withArt.isNotEmpty ? withArt.first : topMovies.first);
+  // Allow a notable live sport with official broadcast (no local EPG) to enter
+  // the carousel after the primary Live-First slots.
+  if (liveSportsWithChannel.isEmpty && liveSportsOfficialOnly.isNotEmpty) {
+    addSport(liveSportsOfficialOnly.first);
+  }
+  if (orderedMovies.isNotEmpty) {
+    for (final m in orderedMovies) {
+      if (addFeaturedMovie(m)) break;
+    }
+  }
+  if (orderedSeries.isNotEmpty) {
+    for (final s in orderedSeries) {
+      if (addFeaturedSeries(s)) break;
+    }
   }
 
-  // Graceful fallback if VOD catalog is empty
-  final anyLiveMovie = liveMovies.where((m) => m.isLive).firstOrNull;
-  if (anyLiveMovie != null) {
-    return LiveTvMovieHeroItem(anyLiveMovie);
+  // Pass 2: fill remaining slots (up to maxSlides) with additional variety
+  final remainingSports = <SportEvent>[
+    ...liveSportsWithChannel.skip(1),
+    ...liveSportsOfficialOnly,
+  ];
+  var spIdx = 0;
+  var lmIdx = 1;
+  var cwIdx = 1;
+  var mvIdx = 0;
+  var srIdx = 0;
+
+  while (slides.length < maxSlides) {
+    final before = slides.length;
+    while (spIdx < remainingSports.length) {
+      if (addSport(remainingSports[spIdx++])) break;
+    }
+    if (slides.length >= maxSlides) break;
+
+    while (lmIdx < liveMoviesWithArt.length) {
+      if (addLiveMovie(liveMoviesWithArt[lmIdx++])) break;
+    }
+    if (slides.length >= maxSlides) break;
+
+    while (cwIdx < continueWatching.length) {
+      if (addContinue(continueWatching[cwIdx++])) break;
+    }
+    if (slides.length >= maxSlides) break;
+
+    while (mvIdx < orderedMovies.length) {
+      if (addFeaturedMovie(orderedMovies[mvIdx++])) break;
+    }
+    if (slides.length >= maxSlides) break;
+
+    while (srIdx < orderedSeries.length) {
+      if (addFeaturedSeries(orderedSeries[srIdx++])) break;
+    }
+    if (slides.length == before) break;
   }
-  return null;
+
+  // Graceful fallback when no artwork or VOD items exist yet
+  if (slides.isEmpty) {
+    final anyLiveMovie = liveMovies.where((m) => m.isLive).firstOrNull;
+    if (anyLiveMovie != null) {
+      slides.add(LiveTvMovieHeroItem(anyLiveMovie));
+    }
+  }
+
+  return List<HomeHeroItem>.unmodifiable(slides);
+}
+
+/// Selects the primary Hero item using strict Live-First priority (compatibility
+/// wrapper around [selectHomeHeroSlides]).
+HomeHeroItem? selectHomeHero({
+  required List<SportEvent> sportsEvents,
+  required List<LiveMovieOnTv> liveMovies,
+  required List<VodItem> continueWatching,
+  required List<VodItem> topMovies,
+  List<SeriesSummary> topSeries = const [],
+}) {
+  return selectHomeHeroSlides(
+    sportsEvents: sportsEvents,
+    liveMovies: liveMovies,
+    continueWatching: continueWatching,
+    topMovies: topMovies,
+    topSeries: topSeries,
+    maxSlides: 1,
+  ).firstOrNull;
+}
+
+final RegExp _homeExtraChannelNoiseRegex = RegExp(
+  r'\b(h\.?265|h\.?264|multi|opt|alt|bkp|back\s*up)\b',
+  caseSensitive: false,
+);
+final RegExp _homeBackupRegex = RegExp(
+  r'\b(backup|back\s*up|bkp)\b',
+  caseSensitive: false,
+);
+
+/// Produces the canonical logical channel key used to deduplicate quality,
+/// region, and backup variants of the same TV channel in Home.
+String logicalHomeChannelKey(Channel channel) {
+  final stripped = channel.name.replaceAll(_homeExtraChannelNoiseRegex, ' ');
+  final normalized = ChannelNameNormalizer.normalize(stripped);
+  if (normalized.isNotEmpty) return normalized;
+  if (channel.normalizedName.isNotEmpty) return channel.normalizedName;
+  return channel.name.toLowerCase().trim();
+}
+
+/// Builds a 0-based priority index map from the real M3U group ordering in
+/// [groups], ignoring virtual groups (`Favoritos`, `Recientes`, `Todos`).
+/// Lower index = higher priority in the user's IPTV playlist.
+Map<String, int> buildIptvGroupPriorityMap(List<ChannelGroupSummary> groups) {
+  final map = <String, int>{};
+  var rank = 0;
+  for (final g in groups) {
+    if (g.isVirtual) continue;
+    if (g.key == AppConstants.groupFavorites ||
+        g.key == AppConstants.groupRecents ||
+        g.key == AppConstants.groupAll) {
+      continue;
+    }
+    final exactKey = g.key.trim();
+    if (exactKey.isNotEmpty) {
+      map.putIfAbsent(exactKey, () => rank);
+      map.putIfAbsent(exactKey.toLowerCase(), () => rank);
+    }
+    final titleKey = g.title.trim().toLowerCase();
+    if (titleKey.isNotEmpty) {
+      map.putIfAbsent(titleKey, () => rank);
+    }
+    rank++;
+  }
+  return map;
+}
+
+int _iptvGroupRankFor(Channel ch, Map<String, int> groupPriorityMap) {
+  if (groupPriorityMap.isEmpty) return 1 << 20;
+  final raw = ch.groupName.trim();
+  return groupPriorityMap[raw] ??
+      groupPriorityMap[raw.toLowerCase()] ??
+      (1 << 20);
+}
+
+int _channelQualityRank(Channel ch) {
+  final badge = ChannelNameNormalizer.extractBadgeFromName(ch.name);
+  var rank = switch (badge) {
+    '4K' => 40,
+    'FHD' => 30,
+    'HD' => 20,
+    'SD' => 5,
+    _ => 10,
+  };
+  if (_homeBackupRegex.hasMatch(ch.name)) {
+    rank -= 15;
+  }
+  return rank;
+}
+
+int _compareChannelPriority(
+  Channel a,
+  Channel b,
+  Map<String, int> groupPriorityMap,
+) {
+  // 1. Earliest real IPTV group wins
+  final groupCmp =
+      _iptvGroupRankFor(a, groupPriorityMap)
+          .compareTo(_iptvGroupRankFor(b, groupPriorityMap));
+  if (groupCmp != 0) return groupCmp;
+
+  // 2. Favorite within same group
+  final favCmp = (b.isFavorite ? 1 : 0).compareTo(a.isFavorite ? 1 : 0);
+  if (favCmp != 0) return favCmp;
+
+  // 3. Video quality (4K > FHD > HD > standard > SD; penalize Backup)
+  final qualCmp = _channelQualityRank(b).compareTo(_channelQualityRank(a));
+  if (qualCmp != 0) return qualCmp;
+
+  // 4. Lower channel number, then stable id
+  final numCmp = a.channelNumber.compareTo(b.channelNumber);
+  if (numCmp != 0) return numCmp;
+  return (a.id ?? 0).compareTo(b.id ?? 0);
+}
+
+/// Deduplicates channels in Home so multiple variants of the same logical
+/// channel (`DAZN 1 FHD`, `DAZN 1 HD`, `DAZN 1 4K`, `DAZN 1 Backup`) collapse
+/// into a single tile. Preserves the recency ordering of [primaryChannels]
+/// while picking the best variant from [primaryChannels] + [catalogChannels]
+/// prioritizing earlier IPTV groups in [groups] (then favorite, quality, and
+/// channel number).
+List<Channel> deduplicateHomeChannels({
+  required List<Channel> primaryChannels,
+  List<Channel> catalogChannels = const [],
+  required List<ChannelGroupSummary> groups,
+  int limit = 15,
+}) {
+  if (primaryChannels.isEmpty || limit <= 0) return const [];
+
+  final groupPriorityMap = buildIptvGroupPriorityMap(groups);
+  final candidatesByKey = <String, List<Channel>>{};
+  final seenCandidateIds = <String>{};
+
+  void registerCandidate(Channel ch) {
+    if (ch.isHidden) return;
+    final uniqId = '${ch.id ?? ch.streamUrl}|${ch.groupName}|${ch.name}';
+    if (!seenCandidateIds.add(uniqId)) return;
+    final key = logicalHomeChannelKey(ch);
+    if (key.isEmpty) return;
+    (candidatesByKey[key] ??= <Channel>[]).add(ch);
+  }
+
+  for (final ch in primaryChannels) {
+    registerCandidate(ch);
+  }
+  for (final ch in catalogChannels) {
+    registerCandidate(ch);
+  }
+
+  final out = <Channel>[];
+  final emittedKeys = <String>{};
+
+  for (final ch in primaryChannels) {
+    if (ch.isHidden) continue;
+    final key = logicalHomeChannelKey(ch);
+    if (key.isEmpty || !emittedKeys.add(key)) continue;
+
+    final pool = candidatesByKey[key];
+    if (pool == null || pool.isEmpty) {
+      out.add(ch);
+    } else if (pool.length == 1) {
+      out.add(pool.first);
+    } else {
+      var best = pool.first;
+      for (var i = 1; i < pool.length; i++) {
+        if (_compareChannelPriority(pool[i], best, groupPriorityMap) < 0) {
+          best = pool[i];
+        }
+      }
+      out.add(best);
+    }
+    if (out.length >= limit) break;
+  }
+
+  return List<Channel>.unmodifiable(out);
 }
 
 class _ArtworkCacheEntry {
@@ -390,12 +710,13 @@ class LiveMoviesEpgService {
 
   /// Extracts deduplicated live (and optionally imminent upcoming) movies from
   /// the user's IPTV channels and EPG maps, matching them against local Xtream
-  /// VOD movies whenever available.
+  /// VOD movies whenever available and prioritizing earlier IPTV groups.
   static List<LiveMovieOnTv> extractLiveMovies({
     required List<Channel> channels,
     required Map<String, EpgProgram> nowPlayingEpg,
     Map<String, List<EpgProgram>>? epgWindowMap,
     List<VodItem> localVodMovies = const [],
+    Map<String, int> groupPriorityMap = const {},
     DateTime? nowUtc,
     int limit = 12,
   }) {
@@ -444,6 +765,7 @@ class LiveMoviesEpgService {
         ch,
         isLive: isLive,
         hasVodMatch: matchedVod != null,
+        groupPriorityMap: groupPriorityMap,
       );
       final existing = bestByMovieKey[movieKey];
       if (existing == null || score > existing.score) {
@@ -538,9 +860,17 @@ class LiveMoviesEpgService {
     Channel ch, {
     required bool isLive,
     required bool hasVodMatch,
+    Map<String, int> groupPriorityMap = const {},
   }) {
     var score = 0;
-    if (isLive) score += 200;
+    if (isLive) score += 10000;
+    if (groupPriorityMap.isNotEmpty) {
+      final gRank = _iptvGroupRankFor(ch, groupPriorityMap);
+      if (gRank < (1 << 20)) {
+        // Earlier IPTV groups take precedence over later groups.
+        score += (5000 - (gRank * 20)).clamp(200, 5000);
+      }
+    }
     if (hasVodMatch) score += 40;
     if (ch.isFavorite) score += 100;
     if (_hd4kPattern.hasMatch(ch.name)) {
@@ -552,6 +882,9 @@ class LiveMoviesEpgService {
       } else {
         score += 12;
       }
+    }
+    if (_homeBackupRegex.hasMatch(ch.name)) {
+      score -= 15;
     }
     if (ch.logoUrl?.trim().isNotEmpty ?? false) score += 6;
     return score;

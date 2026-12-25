@@ -251,7 +251,10 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
     final repo = ref.read(iptvRepositoryProvider);
     final service = ref.read(sportsEventsServiceProvider);
 
-    state = state.copyWith(isLoading: true, clearError: true);
+    state = state.copyWith(
+      isLoading: state.events.isEmpty || forceApi,
+      clearError: true,
+    );
 
     try {
       final nowUtc = DateTime.now().toUtc();
@@ -264,39 +267,94 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
       ).wait;
       if (token != _loadToken) return;
 
-      final snap = await service.loadEvents(
-        channels: channels,
-        sportsEpgWindowMap: sportsEpgMap,
-        forceRefreshApi: forceApi,
-      );
-      if (token != _loadToken) return;
+      // Stale-while-revalidate: emit persisted snapshot merged with local EPG
+      // immediately (<100 ms) while network APIs refresh in the background.
+      var emittedCached = false;
+      if (!forceApi || state.events.isEmpty) {
+        final cachedSnap = await service.loadCachedEvents(
+          channels: channels,
+          sportsEpgWindowMap: sportsEpgMap,
+        );
+        if (token != _loadToken) return;
+        if (cachedSnap != null && cachedSnap.events.isNotEmpty) {
+          emittedCached = true;
+          _hasLoadedOnce = true;
+          _loadedPlaylistId = activePlId;
+          state = state.copyWith(
+            isLoading: false,
+            events: cachedSnap.events,
+            lastUpdatedUtc: cachedSnap.fetchedAtUtc,
+            apiAvailable: cachedSnap.apiAvailable,
+            clearError: true,
+          );
+          final cacheAge = nowUtc.difference(cachedSnap.fetchedAtUtc);
+          if (!forceApi && cacheAge < service.cacheTtl) {
+            return;
+          }
+        }
+      }
 
-      _hasLoadedOnce = true;
-      _loadedPlaylistId = activePlId;
-      state = state.copyWith(
-        isLoading: false,
-        events: snap.events,
-        lastUpdatedUtc: snap.fetchedAtUtc,
-        apiAvailable: snap.apiAvailable,
-        clearError: true,
-      );
+      Future<void> fetchFresh() async {
+        try {
+          final snap = await service.loadEvents(
+            channels: channels,
+            sportsEpgWindowMap: sportsEpgMap,
+            forceRefreshApi: forceApi,
+          );
+          if (token != _loadToken) return;
 
-      if (service.dynamicLogoLookupEnabled) {
-        unawaited(() async {
-          try {
-            final enriched = await service.enrichMissingLogosDynamically(
-              snap.events,
-            );
-            if (token != _loadToken) return;
-            state = state.copyWith(events: enriched);
-          } catch (e, st) {
-            AppLog.swallowed(
-              'lib/features/sports/sports_provider.dart: logo enrichment failed',
-              e,
-              st,
+          _hasLoadedOnce = true;
+          _loadedPlaylistId = activePlId;
+          final keepCachedOnOffline =
+              !snap.apiAvailable && emittedCached && state.events.isNotEmpty;
+          state = state.copyWith(
+            isLoading: false,
+            events: keepCachedOnOffline ? state.events : snap.events,
+            lastUpdatedUtc:
+                keepCachedOnOffline ? state.lastUpdatedUtc : snap.fetchedAtUtc,
+            apiAvailable: snap.apiAvailable || keepCachedOnOffline,
+            clearError: true,
+          );
+
+          final eventsForLogos =
+              keepCachedOnOffline ? state.events : snap.events;
+          if (service.dynamicLogoLookupEnabled && eventsForLogos.isNotEmpty) {
+            unawaited(() async {
+              try {
+                final enriched = await service.enrichMissingLogosDynamically(
+                  eventsForLogos,
+                );
+                if (token != _loadToken) return;
+                state = state.copyWith(events: enriched);
+              } catch (e, st) {
+                AppLog.swallowed(
+                  'lib/features/sports/sports_provider.dart: logo enrichment failed',
+                  e,
+                  st,
+                );
+              }
+            }());
+          }
+        } catch (e, st) {
+          AppLog.swallowed(
+            'lib/features/sports/sports_provider.dart: network refresh failed',
+            e,
+            st,
+          );
+          if (token != _loadToken) return;
+          if (!emittedCached) {
+            state = state.copyWith(
+              isLoading: false,
+              errorMessage: 'No se pudo actualizar la agenda deportiva.',
             );
           }
-        }());
+        }
+      }
+
+      if (emittedCached && !forceApi) {
+        unawaited(fetchFresh());
+      } else {
+        await fetchFresh();
       }
     } catch (e, st) {
       AppLog.swallowed('lib/features/sports/sports_provider.dart: swallowed error', e, st);

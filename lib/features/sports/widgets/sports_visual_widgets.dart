@@ -971,8 +971,10 @@ class SportChannelLogoWell extends StatelessWidget {
 }
 
 /// Clean single-line bottom metadata prioritizing kickoff time and sanitized
-/// channel name without repeating the competition or redundant "HOY," prefix:
-/// e.g. `17:00 • M+ Baloncesto 3` or `14:00 • Carrera • DAZN F1`.
+/// channel name (or an explicit `Sin canal en tu EPG` notice when no direct
+/// EPG broadcast exists):
+/// e.g. `17:00 • M+ Baloncesto 3`, `14:00 • Carrera • DAZN F1`, or
+/// `21:00 • Sin canal en tu EPG`.
 String formatCardMetaLine(
   SportEvent event, {
   String? sessionTag,
@@ -989,9 +991,18 @@ String formatCardMetaLine(
     if (channelLabel.isNotEmpty) {
       parts.add(channelLabel);
     }
+  } else {
+    parts.add('Sin canal en tu EPG');
   }
 
   return parts.join(' • ');
+}
+
+/// Concise official broadcast line displayed when an event has no direct match
+/// in the user's local EPG (e.g. `Dónde verlo: Netflix`).
+String? formatOfficialBroadcastLine(SportEvent event) {
+  if (!event.hasOfficialBroadcasts) return null;
+  return 'Dónde verlo: ${event.officialBroadcastSummary}';
 }
 
 /// Concise single-line label for the compact Date filter rail:

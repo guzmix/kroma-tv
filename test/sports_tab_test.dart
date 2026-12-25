@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
@@ -273,12 +274,13 @@ void main() {
         expect(daznGroup.variants[2].name, 'DAZN 1 HD');
         expect(daznGroup.variants.last.name, 'DAZN 1 SD');
 
-        // F1 gets DAZN F1 as suggested channel
+        // F1 has no direct EPG entry -> MUST NOT fall back to an arbitrary
+        // suggested channel; instead exposes official broadcast outlets.
         final f1 = snap.events[1];
         expect(f1.sport, SportKind.motorsport);
-        expect(f1.matchedChannels, hasLength(1));
-        expect(f1.matchedChannels.first.isDirectEpgMatch, isFalse);
-        expect(f1.matchedChannels.first.primaryChannel.name, 'DAZN F1 FHD');
+        expect(f1.matchedChannels, isEmpty);
+        expect(f1.hasChannels, isFalse);
+        expect(f1.officialBroadcasts, contains('DAZN F1'));
 
         // Second call within TTL uses cache without calling HTTP again.
         final callsBeforeCacheHit = apiCalls;
@@ -878,9 +880,209 @@ void main() {
         final motoGp = snap.events.firstWhere((e) => e.competition == 'MotoGP');
         expect(motoGp.sport, SportKind.motorsport);
         expect(motoGp.venue, 'Circuito De Jerez');
-        expect(motoGp.matchedChannels, hasLength(1));
-        expect(motoGp.matchedChannels.first.primaryChannel.name,
-            'DAZN MotoGP FHD');
+        expect(motoGp.matchedChannels, isEmpty);
+        expect(motoGp.officialBroadcasts, contains('DAZN MotoGP'));
+      },
+    );
+
+    test(
+      'extracts ESPN officialBroadcasts (preserving Netflix and filtering ERADM radio) and never assigns random DAZN fallback when EPG misses the fixture',
+      () {
+        final nowUtc = DateTime.utc(2026, 12, 25, 19, 0);
+        final payload = {
+          'events': [
+            {
+              'id': 'nfl-xmas-1',
+              'name': 'Kansas City Chiefs at Pittsburgh Steelers',
+              'date': nowUtc.toIso8601String(),
+              'competitions': [
+                {
+                  'date': nowUtc.toIso8601String(),
+                  'status': {
+                    'displayClock': '10:24',
+                    'type': {'state': 'in', 'shortDetail': 'Q2 10:24'},
+                  },
+                  'broadcasts': [
+                    {
+                      'market': 'national',
+                      'names': ['ERADM', 'Netflix'],
+                    },
+                  ],
+                  'geoBroadcasts': [
+                    {
+                      'type': {'shortName': 'Radio'},
+                      'market': {'type': 'National'},
+                      'media': {'shortName': 'ERADM'},
+                    },
+                    {
+                      'type': {'shortName': 'Streaming'},
+                      'market': {'type': 'National'},
+                      'media': {'shortName': 'Netflix'},
+                    },
+                  ],
+                  'competitors': [
+                    {
+                      'homeAway': 'home',
+                      'score': '14',
+                      'team': {
+                        'displayName': 'Pittsburgh Steelers',
+                        'shortDisplayName': 'Steelers',
+                        'abbreviation': 'PIT',
+                      },
+                    },
+                    {
+                      'homeAway': 'away',
+                      'score': '17',
+                      'team': {
+                        'displayName': 'Kansas City Chiefs',
+                        'shortDisplayName': 'Chiefs',
+                        'abbreviation': 'KC',
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+
+        final parsed = SportsEventsService.parseEspnScoreboardJson(
+          payload,
+          competitionLabel: 'NFL',
+          sport: SportKind.americanFootball,
+          slug: 'football/nfl',
+          nowUtc: nowUtc,
+        );
+        expect(parsed, hasLength(1));
+        expect(parsed.first.officialBroadcasts, ['Netflix']);
+        expect(parsed.first.officialBroadcastSummary, 'Netflix');
+
+        // Even with DAZN 1 and Movistar Deportes present in IPTV, missing EPG
+        // match MUST leave matchedChannels empty (no wrong DAZN redirect).
+        final merged = SportsEventsService.mergeApiAndEpgEvents(
+          apiEvents: parsed,
+          channels: [
+            _makeChannel(id: 1, name: 'DAZN 1 FHD', tvgId: 'dazn1.es'),
+            _makeChannel(
+              id: 2,
+              name: 'M+ Deportes FHD',
+              tvgId: 'mdeportes.es',
+            ),
+          ],
+          sportsEpgWindowMap: const {},
+          nowUtc: nowUtc,
+        );
+        expect(merged, hasLength(1));
+        expect(merged.first.matchedChannels, isEmpty);
+        expect(merged.first.hasChannels, isFalse);
+        expect(merged.first.officialBroadcasts, ['Netflix']);
+      },
+    );
+
+    test(
+      'persists API sports batch in SharedPreferences and hydrates stale-while-revalidate snapshot merged with local EPG',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final nowUtc = DateTime.utc(2026, 12, 25, 19, 0);
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.path.contains('football/nfl')) {
+            return http.Response(
+              jsonEncode({
+                'events': [
+                  {
+                    'id': 'nfl-cache-1',
+                    'name': 'Chiefs at Steelers',
+                    'date': nowUtc.toIso8601String(),
+                    'competitions': [
+                      {
+                        'date': nowUtc.toIso8601String(),
+                        'status': {
+                          'type': {'state': 'in', 'shortDetail': 'Q1 08:12'},
+                        },
+                        'geoBroadcasts': [
+                          {
+                            'type': {'shortName': 'Streaming'},
+                            'market': {'type': 'National'},
+                            'media': {'shortName': 'Netflix'},
+                          },
+                        ],
+                        'competitors': [
+                          {
+                            'homeAway': 'home',
+                            'score': '7',
+                            'team': {
+                              'displayName': 'Pittsburgh Steelers',
+                              'shortDisplayName': 'Steelers',
+                            },
+                          },
+                          {
+                            'homeAway': 'away',
+                            'score': '7',
+                            'team': {
+                              'displayName': 'Kansas City Chiefs',
+                              'shortDisplayName': 'Chiefs',
+                            },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'events': const []}), 200);
+        });
+
+        final writer = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+        );
+        final firstSnap = await writer.loadEvents(
+          channels: const [],
+          sportsEpgWindowMap: const {},
+        );
+        expect(firstSnap.events, hasLength(1));
+        // Allow unawaited disk write microtask to settle.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        // Fresh service instance with failing HTTP still hydrates instantly from disk.
+        final offlineReader = SportsEventsService(
+          httpClient: MockClient((_) async => throw Exception('offline')),
+          clock: () => nowUtc.add(const Duration(minutes: 5)),
+        );
+        final cachedSnap = await offlineReader.loadCachedEvents(
+          channels: [
+            _makeChannel(id: 99, name: 'M+ Deportes FHD', tvgId: 'mdep.es'),
+          ],
+          sportsEpgWindowMap: {
+            'mdep.es': [
+              EpgProgram(
+                epgChannelId: 'mdep.es',
+                normalizedChannelKey: 'mdeportes',
+                title: 'DIRECTO NFL: Steelers - Chiefs',
+                category: 'Sports',
+                startUtcMs: nowUtc
+                    .subtract(const Duration(minutes: 10))
+                    .millisecondsSinceEpoch,
+                endUtcMs: nowUtc
+                    .add(const Duration(hours: 3))
+                    .millisecondsSinceEpoch,
+              ),
+            ],
+          },
+        );
+
+        expect(cachedSnap, isNotNull);
+        expect(cachedSnap!.events, hasLength(1));
+        expect(cachedSnap.events.first.officialBroadcasts, ['Netflix']);
+        expect(cachedSnap.events.first.hasChannels, isTrue);
+        expect(
+          cachedSnap.events.first.matchedChannels.first.primaryChannel.id,
+          99,
+        );
       },
     );
 
@@ -968,6 +1170,7 @@ void main() {
         startTimeUtc: DateTime.now().toUtc().add(const Duration(hours: 3)),
         status: SportEventStatus.upcoming,
         matchedChannels: const [],
+        officialBroadcasts: const ['Netflix'],
         searchQuery: 'Lakers',
       );
     }
@@ -1105,9 +1308,20 @@ void main() {
         expect(find.text('Tenis'), findsOneWidget);
         expect(find.text('Pádel'), findsOneWidget);
 
-        // Tapping a card without matched EPG channels triggers search directly
+        // Card without matched EPG clearly indicates no EPG channel and official broadcast
+        expect(find.textContaining('Sin canal en tu EPG'), findsOneWidget);
+        expect(find.text('Dónde verlo: Netflix'), findsOneWidget);
+
+        // Tapping a card without matched EPG opens info modal with official
+        // broadcast and secondary "Buscar en tu lista IPTV" action.
         await tester.tap(find.text('Los Angeles Lakers vs Boston Celtics'));
-        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(find.text('Sin canal en tu EPG'), findsWidgets);
+        expect(find.text('Dónde verlo: Netflix'), findsWidgets);
+        expect(find.text('Buscar en tu lista IPTV'), findsOneWidget);
+
+        await tester.tap(find.text('Buscar en tu lista IPTV'));
+        await tester.pumpAndSettle();
         expect(searchedQuery, 'Lakers');
       },
     );
