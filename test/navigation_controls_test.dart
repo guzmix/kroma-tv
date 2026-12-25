@@ -1518,6 +1518,7 @@ void main() {
 
       for (final section in [AppSection.movies, AppSection.series]) {
         final headerNode = FocusNode(debugLabel: 'HeaderBarGroup');
+        final homeNode = FocusNode(debugLabel: 'HomeTab');
         final liveNode = FocusNode(debugLabel: 'LiveTab');
         final moviesNode = FocusNode(debugLabel: 'MoviesTab');
         final seriesNode = FocusNode(debugLabel: 'SeriesTab');
@@ -1596,6 +1597,7 @@ void main() {
                         final tabResult = handleHeaderSectionTabKeyEvent(
                           event,
                           primaryFocus: primary,
+                          homeTabNode: homeNode,
                           liveTabNode: liveNode,
                           moviesTabNode: moviesNode,
                           seriesTabNode: seriesNode,
@@ -1621,6 +1623,7 @@ void main() {
                         }
                         return KeyEventResult.ignored;
                       },
+                      homeTabFocusNode: homeNode,
                       liveTabFocusNode: liveNode,
                       moviesTabFocusNode: moviesNode,
                       seriesTabFocusNode: seriesNode,
@@ -1700,16 +1703,17 @@ void main() {
         expect(headerNode.hasFocus, isTrue);
         expect(vodNode.hasFocus, isFalse);
 
-        // Navigating all the way back left must reach LiveTab and clamp there
+        // Navigating all the way back left must reach HomeTab (leftmost) and clamp there
         for (var i = 0; i < 12; i++) {
           await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
           await tester.pumpAndSettle();
           expect(headerNode.hasFocus, isTrue);
           expect(vodNode.hasFocus, isFalse);
         }
-        expect(liveNode.hasFocus, isTrue);
+        expect(homeNode.hasFocus, isTrue);
 
         headerNode.dispose();
+        homeNode.dispose();
         liveNode.dispose();
         moviesNode.dispose();
         seriesNode.dispose();

@@ -232,12 +232,14 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
               children: [
                 MobileHomeTab(
                   onOpenSearch: _openSearch,
+                  onSearchChannel: (q) => _openSearch(initialQuery: q),
                   onOpenAccount: _openAccount,
                   onOpenSettings: _openSettings,
                   onSelectMovie: _openMovieDetail,
                   onSelectSeries: _openSeriesDetail,
                   onSelectRecentChannel: _openLiveChannel,
                   onResumeVod: _resumeVodDirectly,
+                  onSeeAllSports: () => _selectTab(MobileNavTab.sports),
                   onSeeAllMovies: () => _selectTab(MobileNavTab.movies),
                   onSeeAllSeries: () => _selectTab(MobileNavTab.series),
                   onSeeAllTv: () => _selectTab(MobileNavTab.liveTv),

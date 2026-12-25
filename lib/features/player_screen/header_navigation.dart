@@ -4,43 +4,42 @@ import 'package:material_ui/material_ui.dart';
 KeyEventResult handleHeaderSectionTabKeyEvent(
   KeyEvent event, {
   required FocusNode? primaryFocus,
+  FocusNode? homeTabNode,
   required FocusNode liveTabNode,
   required FocusNode moviesTabNode,
   required FocusNode seriesTabNode,
   FocusNode? sportsTabNode,
+  List<FocusNode>? orderedTabs,
 }) {
   if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
     return KeyEventResult.ignored;
   }
 
-  if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-    if (primaryFocus == moviesTabNode) {
-      liveTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
-    if (primaryFocus == seriesTabNode) {
-      moviesTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
-    if (sportsTabNode != null && primaryFocus == sportsTabNode) {
-      seriesTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
+  final key = event.logicalKey;
+  if (key != LogicalKeyboardKey.arrowLeft &&
+      key != LogicalKeyboardKey.arrowRight) {
+    return KeyEventResult.ignored;
   }
 
-  if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-    if (primaryFocus == liveTabNode) {
-      moviesTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
-    if (primaryFocus == moviesTabNode) {
-      seriesTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
-    if (sportsTabNode != null && primaryFocus == seriesTabNode) {
-      sportsTabNode.requestFocus();
-      return KeyEventResult.handled;
-    }
+  final tabs = orderedTabs ??
+      <FocusNode>[
+        ?homeTabNode,
+        liveTabNode,
+        moviesTabNode,
+        seriesTabNode,
+        ?sportsTabNode,
+      ];
+
+  final idx = tabs.indexWhere((n) => n == primaryFocus);
+  if (idx == -1) return KeyEventResult.ignored;
+
+  if (key == LogicalKeyboardKey.arrowLeft && idx > 0) {
+    tabs[idx - 1].requestFocus();
+    return KeyEventResult.handled;
+  }
+  if (key == LogicalKeyboardKey.arrowRight && idx < tabs.length - 1) {
+    tabs[idx + 1].requestFocus();
+    return KeyEventResult.handled;
   }
 
   return KeyEventResult.ignored;

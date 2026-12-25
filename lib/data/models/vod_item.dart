@@ -1,6 +1,6 @@
 import '../services/vod_taxonomy.dart';
 
-enum AppSection { live, movies, series, sports }
+enum AppSection { home, live, movies, series, sports }
 
 enum MediaContentType { live, movie, series }
 
