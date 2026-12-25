@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -51,15 +52,27 @@ class MobileLiveTvTab extends ConsumerStatefulWidget {
 }
 
 class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
-  /// True = showing Groups directory (Screenshot 2); False = showing Channels list (Screenshot 3/4).
-  bool _showingGroups = true;
+  static const int _paneGroups = 0;
+  static const int _paneChannels = 1;
+  static const int _paneEpg = 2;
 
-  /// True = bottom pane in split player shows Channel EPG (Screenshot 5) instead of Channel list (Screenshot 4).
-  bool _showEpgMode = false;
+  static const double _miniSwipeDistanceThreshold = 56.0;
+  static const double _miniSwipeVelocityThreshold = 500.0;
+
+  /// Active horizontal pane: 0 = Grupos, 1 = Canales, 2 = Guía EPG (solo reproduciendo).
+  int _activePaneIndex = _paneGroups;
+  late final PageController _paneController;
+
+  bool get _showingGroups => _activePaneIndex == _paneGroups;
+  bool get _showEpgMode => _activePaneIndex == _paneEpg;
 
   /// Touch overlay visibility on the 16:9 portrait mini-player (isolated via ValueNotifier).
   final ValueNotifier<bool> _playerOverlayVisible = ValueNotifier<bool>(true);
   Timer? _overlayTimer;
+
+  /// Live upward drag distance (0..96 px) on the 16:9 mini-player for YouTube-style fullscreen swipe.
+  final ValueNotifier<double> _miniSwipeUpOffset = ValueNotifier<double>(0.0);
+  double _miniDragAccumulator = 0.0;
 
   /// Cached vertical EPG for the currently playing channel, pre-grouped by calendar day.
   int? _epgLoadedChannelId;
@@ -72,35 +85,66 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
   @override
   void initState() {
     super.initState();
+    final hasPlaying = ref.read(kromaControllerProvider).playingChannel != null;
+    if (widget.controller._pendingShowPlayingChannel || hasPlaying) {
+      widget.controller._pendingShowPlayingChannel = false;
+      _activePaneIndex = _paneChannels;
+      _kickOverlayTimer();
+    }
+    _paneController = PageController(initialPage: _activePaneIndex);
     widget.controller._openChannelsView = () {
       if (!mounted) return;
-      setState(() {
-        _showingGroups = false;
-        _showEpgMode = false;
-      });
+      _goToPane(_paneChannels, animate: false);
       _kickOverlayTimer();
     };
     widget.controller._handleBack = _onBackPressed;
-    if (widget.controller._pendingShowPlayingChannel) {
-      widget.controller._pendingShowPlayingChannel = false;
-      _showingGroups = false;
-      _showEpgMode = false;
-      _kickOverlayTimer();
-    }
   }
 
   @override
   void dispose() {
     _overlayTimer?.cancel();
     _playerOverlayVisible.dispose();
+    _miniSwipeUpOffset.dispose();
+    _paneController.dispose();
     super.dispose();
+  }
+
+  void _goToPane(int targetPane, {bool animate = true}) {
+    final playing = ref.read(kromaControllerProvider).playingChannel;
+    final maxPane = playing != null ? _paneEpg : _paneChannels;
+    final clamped = targetPane.clamp(_paneGroups, maxPane);
+
+    if (_activePaneIndex != clamped) {
+      setState(() => _activePaneIndex = clamped);
+    }
+    if (clamped == _paneEpg && playing != null) {
+      unawaited(_loadChannelEpg(playing));
+    }
+    if (!_paneController.hasClients) return;
+    final currentPage = _paneController.page?.round();
+    if (currentPage == clamped) return;
+
+    final duration = animate
+        ? AppMotion.duration(context, const Duration(milliseconds: 240))
+        : Duration.zero;
+    if (duration == Duration.zero) {
+      _paneController.jumpToPage(clamped);
+    } else {
+      unawaited(
+        _paneController.animateToPage(
+          clamped,
+          duration: duration,
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
   }
 
   bool _onBackPressed() {
     final state = ref.read(kromaControllerProvider);
     if (state.playingChannel != null) {
       if (_showEpgMode) {
-        setState(() => _showEpgMode = false);
+        _goToPane(_paneChannels);
         return true;
       }
       ref
@@ -109,7 +153,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       return true;
     }
     if (!_showingGroups) {
-      setState(() => _showingGroups = true);
+      _goToPane(_paneGroups);
       return true;
     }
     return false;
@@ -125,19 +169,48 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
     });
   }
 
+  void _resetMiniSwipeUp() {
+    _miniDragAccumulator = 0.0;
+    if (_miniSwipeUpOffset.value != 0.0) {
+      _miniSwipeUpOffset.value = 0.0;
+    }
+  }
+
+  void _onMiniVerticalDragStart(DragStartDetails details) {
+    _miniDragAccumulator = 0.0;
+  }
+
+  void _onMiniVerticalDragUpdate(DragUpdateDetails details) {
+    _miniDragAccumulator =
+        (_miniDragAccumulator + details.delta.dy).clamp(-96.0, 0.0);
+    final upward = -_miniDragAccumulator;
+    if (upward != _miniSwipeUpOffset.value) {
+      _miniSwipeUpOffset.value = upward;
+    }
+  }
+
+  void _onMiniVerticalDragEnd(DragEndDetails details) {
+    final offset = _miniSwipeUpOffset.value;
+    final velocityUp = -(details.primaryVelocity ?? 0.0);
+    final shouldOpen = offset >= _miniSwipeDistanceThreshold ||
+        (velocityUp >= _miniSwipeVelocityThreshold && offset >= 12.0);
+    _resetMiniSwipeUp();
+    if (shouldOpen) {
+      HapticFeedback.lightImpact();
+      widget.onOpenFullscreen();
+    }
+  }
+
   Future<void> _selectGroup(String groupKey) async {
     await ref.read(kromaControllerProvider.notifier).selectGroup(groupKey);
     if (!mounted) return;
-    setState(() {
-      _showingGroups = false;
-      _showEpgMode = false;
-    });
+    _goToPane(_paneChannels);
   }
 
   Future<void> _playChannel(Channel channel) async {
-    setState(() {
-      _showingGroups = false;
-    });
+    if (_showingGroups) {
+      _goToPane(_paneChannels, animate: false);
+    }
     _kickOverlayTimer();
     await ref
         .read(kromaControllerProvider.notifier)
@@ -193,15 +266,24 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
   }
 
   void _toggleEpgMode(Channel channel) {
-    final next = !_showEpgMode;
-    setState(() => _showEpgMode = next);
-    if (next) {
-      unawaited(_loadChannelEpg(channel));
-    }
+    _goToPane(_showEpgMode ? _paneChannels : _paneEpg);
   }
 
   @override
   Widget build(BuildContext context) {
+    // Clamp pager back from EPG to Channels if playback stops externally.
+    ref.listen<bool>(
+      kromaControllerProvider.select((s) => s.playingChannel != null),
+      (prev, isPlaying) {
+        if (!isPlaying && _activePaneIndex > _paneChannels) {
+          setState(() => _activePaneIndex = _paneChannels);
+          if (_paneController.hasClients) {
+            _paneController.jumpToPage(_paneChannels);
+          }
+        }
+      },
+    );
+
     // Fast-changing player state (buffering, play/pause, mute, error, resolution)
     // is isolated inside dedicated mini-player overlay ConsumerWidgets so channel
     // lists, EPG schedules, and the Video surface never rebuild on those updates.
@@ -237,19 +319,36 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       });
     }
 
-    if (playing != null) {
-      return _buildSplitPlayerLayout(context, state, ctrl, playing);
-    }
+    final pages = <Widget>[
+      _buildGroupsDirectory(state, ctrl),
+      _buildChannelsList(state, ctrl, playingChannel: playing),
+      if (playing != null) _buildChannelEpgPane(playing),
+    ];
 
     return SafeArea(
       bottom: false,
       child: Column(
         children: [
-          _LiveTopBar(onOpenSearch: widget.onOpenSearch),
+          if (playing != null)
+            _buildMiniPlayerHeader(context, state, ctrl, playing)
+          else
+            _LiveTopBar(onOpenSearch: widget.onOpenSearch),
           Expanded(
-            child: _showingGroups
-                ? _buildGroupsDirectory(state, ctrl)
-                : _buildChannelsList(state, ctrl, playingChannel: null),
+            child: PageView(
+              key: const Key('mobile_live_tv_pager'),
+              controller: _paneController,
+              physics: const ClampingScrollPhysics(),
+              onPageChanged: (index) {
+                if (_activePaneIndex != index) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _activePaneIndex = index);
+                }
+                if (index == _paneEpg && playing != null) {
+                  unawaited(_loadChannelEpg(playing));
+                }
+              },
+              children: pages,
+            ),
           ),
         ],
       ),
@@ -492,7 +591,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: InkWell(
-            onTap: () => setState(() => _showingGroups = true),
+            onTap: () => _goToPane(_paneGroups),
             borderRadius: BorderRadius.circular(10),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -538,7 +637,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                   message:
                       'Vuelve a Grupos para elegir otra categoría o añade favoritos.',
                   actionLabel: 'Ver grupos',
-                  onAction: () => setState(() => _showingGroups = true),
+                  onAction: () => _goToPane(_paneGroups),
                 )
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(16, 4, 12, 24),
@@ -629,9 +728,9 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
     );
   }
 
-  // ---- State C: Split Portrait Player + List / EPG Toggle (Screenshots 4 & 5) ----
+  // ---- State C: Pinned 16:9 Portrait Mini-Player + Channel Strip + Swipeable Pane Indicator ----
 
-  Widget _buildSplitPlayerLayout(
+  Widget _buildMiniPlayerHeader(
     BuildContext context,
     KromaAppState state,
     KromaController ctrl,
@@ -642,34 +741,58 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
       state.nowPlayingEpg,
     );
 
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        children: [
-          // Top 16:9 pinned portrait video player
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: GestureDetector(
-              onTap: () {
-                if (_playerOverlayVisible.value) {
-                  _overlayTimer?.cancel();
-                  _playerOverlayVisible.value = false;
-                } else {
-                  _kickOverlayTimer();
-                }
-              },
-              onDoubleTap: widget.onOpenFullscreen,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Top 16:9 pinned portrait video player with YouTube-style swipe-up to fullscreen
+        AspectRatio(
+          aspectRatio: 16 / 9,
+          child: GestureDetector(
+            key: const Key('mobile_live_mini_player_surface'),
+            onTap: () {
+              if (_playerOverlayVisible.value) {
+                _overlayTimer?.cancel();
+                _playerOverlayVisible.value = false;
+              } else {
+                _kickOverlayTimer();
+              }
+            },
+            onDoubleTap: widget.onOpenFullscreen,
+            onVerticalDragStart: _onMiniVerticalDragStart,
+            onVerticalDragUpdate: _onMiniVerticalDragUpdate,
+            onVerticalDragEnd: _onMiniVerticalDragEnd,
+            onVerticalDragCancel: _resetMiniSwipeUp,
+            child: ClipRect(
               child: Container(
                 color: Colors.black,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    RepaintBoundary(
-                      child: Video(
-                        controller: ctrl.videoController,
-                        controls: NoVideoControls,
-                        fill: Colors.black,
+                    ValueListenableBuilder<double>(
+                      valueListenable: _miniSwipeUpOffset,
+                      child: RepaintBoundary(
+                        child: ctrl.hasVideoController
+                            ? Video(
+                                controller: ctrl.videoController,
+                                controls: NoVideoControls,
+                                fill: Colors.black,
+                              )
+                            : const ColoredBox(color: Colors.black),
                       ),
+                      builder: (context, offset, videoChild) {
+                        if (offset <= 0.0 ||
+                            MediaQuery.disableAnimationsOf(context)) {
+                          return videoChild!;
+                        }
+                        final progress = (offset / 72.0).clamp(0.0, 1.0);
+                        return Transform.translate(
+                          offset: Offset(0, -offset * 0.14),
+                          child: Transform.scale(
+                            scale: 1.0 + progress * 0.025,
+                            child: videoChild!,
+                          ),
+                        );
+                      },
                     ),
                     const _MobileLiveBufferingOverlay(),
                     const _MobileLiveErrorOverlay(),
@@ -689,9 +812,12 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                               playing: playing,
                               liveProg: liveProg,
                               variants: state.playingChannelVariants,
-                              onClose: () => ctrl.stopLivePlayback(
-                                showFeedback: false,
-                              ),
+                              onClose: () {
+                                if (_activePaneIndex > _paneChannels) {
+                                  _goToPane(_paneChannels, animate: false);
+                                }
+                                ctrl.stopLivePlayback(showFeedback: false);
+                              },
                               onShowVariants: () => _showVariantsSheet(
                                 context,
                                 state.playingChannelVariants,
@@ -704,74 +830,140 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                         ),
                       ),
                     ),
+                    // Live swipe-up hint pill (isolated via ValueNotifier, zero parent rebuilds)
+                    ValueListenableBuilder<double>(
+                      valueListenable: _miniSwipeUpOffset,
+                      builder: (context, offset, _) {
+                        if (offset <= 6.0) return const SizedBox.shrink();
+                        final progress =
+                            (offset / _miniSwipeDistanceThreshold)
+                                .clamp(0.0, 1.0);
+                        final ready = offset >= _miniSwipeDistanceThreshold;
+                        return IgnorePointer(
+                          child: Align(
+                            alignment: Alignment.bottomCenter,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 12),
+                              child: Opacity(
+                                opacity: progress,
+                                child: Container(
+                                  key: const Key(
+                                    'mobile_live_swipe_up_hint',
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 6,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: MobileColors.surface
+                                        .withValues(alpha: 0.92),
+                                    borderRadius:
+                                        BorderRadius.circular(AppRadii.pill),
+                                    border: Border.all(
+                                      color: ready
+                                          ? MobileColors.accent
+                                              .withValues(alpha: 0.75)
+                                          : MobileColors.hairlineStrong,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.keyboard_arrow_up_rounded,
+                                        size: 16,
+                                        color: ready
+                                            ? MobileColors.accent
+                                            : MobileColors.ink,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Pantalla completa',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontFamily: AppFonts.sans,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          color: ready
+                                              ? MobileColors.accent
+                                              : MobileColors.ink,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),
             ),
           ),
+        ),
 
-          // Channel info strip + EPG / Channels pill toggle (Screenshots 4 & 5)
-          Container(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            color: MobileColors.canvas,
-            child: Row(
-              children: [
-                ChannelLogoTile(
-                  logoUrl: playing.logoUrl,
-                  channelName: playing.name,
-                  width: 54,
-                  height: 36,
-                  borderRadius: 7,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        playing.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          color: MobileColors.ink,
-                        ),
+        // Channel info strip + EPG / Channels pill toggle
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          color: MobileColors.canvas,
+          child: Row(
+            children: [
+              ChannelLogoTile(
+                logoUrl: playing.logoUrl,
+                channelName: playing.name,
+                width: 54,
+                height: 36,
+                borderRadius: 7,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      playing.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: MobileColors.ink,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        liveProg?.title ?? 'Sin información',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 12.5,
-                          color: MobileColors.inkSecondary,
-                        ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      liveProg?.title ?? 'Sin información',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        color: MobileColors.inkSecondary,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 10),
-                _EpgListToggleSwitch(
-                  showEpg: _showEpgMode,
-                  onToggle: () => _toggleEpgMode(playing),
-                ),
-              ],
-            ),
+              ),
+              const SizedBox(width: 10),
+              _EpgListToggleSwitch(
+                showEpg: _showEpgMode,
+                onToggle: () => _toggleEpgMode(playing),
+              ),
+            ],
           ),
+        ),
 
-          // Bottom pane: either EPG schedule (Screenshot 5) or Channel List / Groups (Screenshot 4)
-          Expanded(
-            child: _showEpgMode
-                ? _buildChannelEpgPane(playing)
-                : (_showingGroups
-                    ? _buildGroupsDirectory(state, ctrl)
-                    : _buildChannelsList(state, ctrl, playingChannel: playing)),
-          ),
-        ],
-      ),
+        // Subtle 3-pane navigation strip signaling swipeable Grupos ↔ Canales ↔ Guía EPG flow
+        _LivePaneIndicatorBar(
+          activeIndex: _activePaneIndex,
+          onSelect: _goToPane,
+        ),
+      ],
     );
   }
 
@@ -1067,16 +1259,19 @@ class _LiveTopBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
       child: Row(
         children: [
-          const Text(
-            'Televisión en vivo',
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-              color: MobileColors.ink,
+          const Expanded(
+            child: Text(
+              'Televisión en vivo',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 20,
+                fontWeight: FontWeight.w600,
+                color: MobileColors.ink,
+              ),
             ),
           ),
-          const Spacer(),
           IconButton(
             onPressed: onOpenSearch,
             tooltip: 'Buscar canal',
@@ -1274,7 +1469,10 @@ class _EpgListToggleSwitch extends StatelessWidget {
       child: Tooltip(
         message: showEpg ? 'Ver canales de la lista' : 'Ver guía EPG',
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 180),
+          ),
           width: 60,
           height: 32,
           padding: const EdgeInsets.all(3),
@@ -1311,6 +1509,81 @@ class _EpgListToggleSwitch extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _LivePaneIndicatorBar extends StatelessWidget {
+  final int activeIndex;
+  final ValueChanged<int> onSelect;
+
+  const _LivePaneIndicatorBar({
+    required this.activeIndex,
+    required this.onSelect,
+  });
+
+  static const _labels = ['Grupos', 'Canales', 'Guía EPG'];
+
+  @override
+  Widget build(BuildContext context) {
+    final animDuration = AppMotion.duration(
+      context,
+      const Duration(milliseconds: 200),
+    );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      decoration: const BoxDecoration(
+        color: MobileColors.canvas,
+        border: Border(
+          bottom: BorderSide(color: MobileColors.hairline, width: 0.8),
+        ),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < _labels.length; i++)
+            Expanded(
+              child: InkWell(
+                key: Key('mobile_live_pane_tab_$i'),
+                onTap: () => onSelect(i),
+                borderRadius: BorderRadius.circular(AppRadii.sm),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        _labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 12,
+                          fontWeight: activeIndex == i
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: activeIndex == i
+                              ? MobileColors.accent
+                              : MobileColors.inkSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      AnimatedContainer(
+                        duration: animDuration,
+                        curve: Curves.easeOutCubic,
+                        height: 2,
+                        width: activeIndex == i ? 28 : 0,
+                        decoration: BoxDecoration(
+                          color: MobileColors.accent,
+                          borderRadius: BorderRadius.circular(AppRadii.pill),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

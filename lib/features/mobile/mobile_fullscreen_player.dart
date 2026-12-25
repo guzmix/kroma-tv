@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -31,15 +32,39 @@ class MobileFullscreenPlayerScreen extends ConsumerStatefulWidget {
     BuildContext context, {
     bool stopVodOnExit = true,
   }) async {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     await Navigator.of(context).push(
       PageRouteBuilder<void>(
         pageBuilder: (_, _, _) => MobileFullscreenPlayerScreen(
           stopVodOnExit: stopVodOnExit,
         ),
-        transitionDuration: const Duration(milliseconds: 180),
-        reverseTransitionDuration: const Duration(milliseconds: 160),
-        transitionsBuilder: (_, anim, _, child) =>
-            FadeTransition(opacity: anim, child: child),
+        transitionDuration:
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 240),
+        reverseTransitionDuration:
+            reduceMotion ? Duration.zero : const Duration(milliseconds: 200),
+        transitionsBuilder: (context, anim, _, child) {
+          if (reduceMotion || MediaQuery.disableAnimationsOf(context)) {
+            return child;
+          }
+          final curved = CurvedAnimation(
+            parent: anim,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.05),
+                end: Offset.zero,
+              ).animate(curved),
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+                child: child,
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -51,11 +76,20 @@ class MobileFullscreenPlayerScreen extends ConsumerStatefulWidget {
 
 class _MobileFullscreenPlayerScreenState
     extends ConsumerState<MobileFullscreenPlayerScreen> {
+  static const double _dismissDistanceThreshold = 72.0;
+  static const double _dismissVelocityThreshold = 550.0;
+
   late final OsdAutoHideController _osdAutoHide = OsdAutoHideController(
     onBeforeHide: () => mounted,
   );
   ValueNotifier<bool> get _osdVisible => _osdAutoHide.visible;
   bool _isLocked = false;
+  bool _isScrubbing = false;
+  bool _isExiting = false;
+
+  /// Live downward drag offset (0..180 px) for swipe-down dismiss gesture.
+  final ValueNotifier<double> _dismissDragOffset = ValueNotifier<double>(0.0);
+  double _dragDownAccumulator = 0.0;
 
   @override
   void initState() {
@@ -66,6 +100,7 @@ class _MobileFullscreenPlayerScreenState
 
   @override
   void dispose() {
+    _dismissDragOffset.dispose();
     _osdAutoHide.dispose();
     unawaited(PlatformCapabilities.enterMobilePortraitMode());
     super.dispose();
@@ -76,10 +111,13 @@ class _MobileFullscreenPlayerScreenState
   }
 
   void _onScrubStart() {
+    _isScrubbing = true;
+    _resetDismissDrag();
     _osdAutoHide.beginScrub();
   }
 
   void _onScrubEnd() {
+    _isScrubbing = false;
     _osdAutoHide.endScrub();
   }
 
@@ -91,7 +129,60 @@ class _MobileFullscreenPlayerScreenState
     }
   }
 
+  void _resetDismissDrag() {
+    _dragDownAccumulator = 0.0;
+    if (_dismissDragOffset.value != 0.0) {
+      _dismissDragOffset.value = 0.0;
+    }
+  }
+
+  void _onVerticalDragStart(DragStartDetails details) {
+    if (_isScrubbing || _isExiting) return;
+    _dragDownAccumulator = 0.0;
+    if (_isLocked) {
+      _kickOsdTimer(force: true);
+    }
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (_isScrubbing || _isExiting) return;
+    if (_isLocked) {
+      if (details.delta.dy > 4.0) {
+        _kickOsdTimer(force: true);
+      }
+      return;
+    }
+    _dragDownAccumulator =
+        (_dragDownAccumulator + details.delta.dy).clamp(0.0, 180.0);
+    if (_dragDownAccumulator != _dismissDragOffset.value) {
+      _dismissDragOffset.value = _dragDownAccumulator;
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    if (_isScrubbing || _isExiting) {
+      _resetDismissDrag();
+      return;
+    }
+    if (_isLocked) {
+      _kickOsdTimer(force: true);
+      _resetDismissDrag();
+      return;
+    }
+    final offset = _dismissDragOffset.value;
+    final velocityDown = details.primaryVelocity ?? 0.0;
+    final shouldExit = offset >= _dismissDistanceThreshold ||
+        (velocityDown >= _dismissVelocityThreshold && offset >= 16.0);
+    _resetDismissDrag();
+    if (shouldExit) {
+      HapticFeedback.lightImpact();
+      unawaited(_exitPlayer());
+    }
+  }
+
   Future<void> _exitPlayer() async {
+    if (_isExiting) return;
+    _isExiting = true;
     final state = ref.read(kromaControllerProvider);
     if (widget.stopVodOnExit && state.playingVod != null) {
       await ref.read(kromaControllerProvider.notifier).exitVodToCatalog();
@@ -146,20 +237,120 @@ class _MobileFullscreenPlayerScreenState
         _exitPlayer();
       },
       child: Scaffold(
-        backgroundColor: Colors.black,
+        backgroundColor: MobileColors.canvas,
         body: GestureDetector(
+          key: const Key('mobile_fullscreen_gesture_surface'),
           onTap: _toggleOsd,
+          onVerticalDragStart: _onVerticalDragStart,
+          onVerticalDragUpdate: _onVerticalDragUpdate,
+          onVerticalDragEnd: _onVerticalDragEnd,
+          onVerticalDragCancel: _resetDismissDrag,
           behavior: HitTestBehavior.opaque,
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Native libmpv video surface (isolated from OSD / scrub / 1s ticks)
-              RepaintBoundary(
-                child: Video(
-                  controller: ctrl.videoController,
-                  controls: NoVideoControls,
-                  fill: Colors.black,
+              // Native libmpv video surface (isolated from OSD / scrub / 1s ticks & drag rebuilds)
+              ValueListenableBuilder<double>(
+                valueListenable: _dismissDragOffset,
+                child: RepaintBoundary(
+                  child: ctrl.hasVideoController
+                      ? Video(
+                          controller: ctrl.videoController,
+                          controls: NoVideoControls,
+                          fill: Colors.black,
+                        )
+                      : const ColoredBox(color: Colors.black),
                 ),
+                builder: (context, offset, videoChild) {
+                  if (offset <= 0.0 ||
+                      MediaQuery.disableAnimationsOf(context)) {
+                    return videoChild!;
+                  }
+                  final progress = (offset / 120.0).clamp(0.0, 1.0);
+                  return Transform.translate(
+                    offset: Offset(0, offset * 0.55),
+                    child: Transform.scale(
+                      scale: 1.0 - progress * 0.08,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(progress * 16),
+                        child: videoChild!,
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+              // Live swipe-down dismiss feedback pill (isolated via ValueNotifier)
+              ValueListenableBuilder<double>(
+                valueListenable: _dismissDragOffset,
+                builder: (context, offset, _) {
+                  if (offset <= 12.0) return const SizedBox.shrink();
+                  final progress =
+                      (offset / _dismissDistanceThreshold).clamp(0.0, 1.0);
+                  final ready = offset >= _dismissDistanceThreshold;
+                  return IgnorePointer(
+                    child: SafeArea(
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 14),
+                          child: Opacity(
+                            opacity: progress,
+                            child: Container(
+                              key: const Key(
+                                'mobile_fullscreen_swipe_down_hint',
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: MobileColors.surface
+                                    .withValues(alpha: 0.92),
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.pill),
+                                border: Border.all(
+                                  color: ready
+                                      ? MobileColors.accent
+                                          .withValues(alpha: 0.75)
+                                      : MobileColors.hairlineStrong,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
+                                    color: ready
+                                        ? MobileColors.accent
+                                        : MobileColors.ink,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    ready
+                                        ? 'Soltar para salir'
+                                        : 'Desliza para salir',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: AppFonts.sans,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: ready
+                                          ? MobileColors.accent
+                                          : MobileColors.ink,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
               ),
 
               // Buffering indicator (isolated via ref.select)

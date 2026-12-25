@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -38,6 +39,7 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
 
   void _selectTab(MobileNavTab tab) {
     if (_activeTab == tab) return;
+    HapticFeedback.selectionClick();
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final state = ref.read(kromaControllerProvider);
 
@@ -310,64 +312,105 @@ class _MobileBottomNavBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: MobileColors.canvas,
-        border: Border(
-          top: BorderSide(color: MobileColors.hairline, width: 0.8),
+    return DecoratedBox(
+      key: const Key('mobile_bottom_nav_bar'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            MobileColors.canvas.withValues(alpha: 0.0),
+            MobileColors.canvas.withValues(alpha: 0.92),
+            MobileColors.canvas,
+          ],
+          stops: const [0.0, 0.35, 1.0],
         ),
       ),
       child: SafeArea(
         top: false,
-        child: SizedBox(
-          height: 60,
-          child: Row(
-            children: [
-              _NavItem(
-                icon: Icons.home_outlined,
-                activeIcon: Icons.home_rounded,
-                label: 'Inicio',
-                selected: activeTab == MobileNavTab.home,
-                onTap: () => onSelect(MobileNavTab.home),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 360;
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                compact ? 8 : 12,
+                6,
+                compact ? 8 : 12,
+                8,
               ),
-              _NavItem(
-                icon: Icons.sports_soccer_outlined,
-                activeIcon: Icons.sports_soccer_rounded,
-                label: 'Deportes',
-                selected: activeTab == MobileNavTab.sports,
-                onTap: () => onSelect(MobileNavTab.sports),
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: MobileColors.surface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: MobileColors.hairlineStrong,
+                    width: 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_home'),
+                      icon: Icons.home_outlined,
+                      activeIcon: Icons.home_rounded,
+                      label: 'Inicio',
+                      selected: activeTab == MobileNavTab.home,
+                      compact: compact,
+                      onTap: () => onSelect(MobileNavTab.home),
+                    ),
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_sports'),
+                      icon: Icons.sports_soccer_outlined,
+                      activeIcon: Icons.sports_soccer_rounded,
+                      label: 'Deportes',
+                      selected: activeTab == MobileNavTab.sports,
+                      compact: compact,
+                      onTap: () => onSelect(MobileNavTab.sports),
+                    ),
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_liveTv'),
+                      icon: Icons.live_tv_outlined,
+                      activeIcon: Icons.live_tv_rounded,
+                      label: 'TV',
+                      selected: activeTab == MobileNavTab.liveTv,
+                      compact: compact,
+                      showLiveIndicator: true,
+                      onTap: () => onSelect(MobileNavTab.liveTv),
+                    ),
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_movies'),
+                      icon: Icons.movie_outlined,
+                      activeIcon: Icons.movie_rounded,
+                      label: 'Películas',
+                      selected: activeTab == MobileNavTab.movies,
+                      compact: compact,
+                      onTap: () => onSelect(MobileNavTab.movies),
+                    ),
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_series'),
+                      icon: Icons.video_library_outlined,
+                      activeIcon: Icons.video_library_rounded,
+                      label: 'Series',
+                      selected: activeTab == MobileNavTab.series,
+                      compact: compact,
+                      onTap: () => onSelect(MobileNavTab.series),
+                    ),
+                    _NavItem(
+                      itemKey: const Key('mobile_nav_favorites'),
+                      icon: Icons.star_outline_rounded,
+                      activeIcon: Icons.star_rounded,
+                      label: 'Favoritos',
+                      selected: activeTab == MobileNavTab.favorites,
+                      compact: compact,
+                      onTap: () => onSelect(MobileNavTab.favorites),
+                    ),
+                  ],
+                ),
               ),
-              _NavItem(
-                icon: Icons.live_tv_outlined,
-                activeIcon: Icons.live_tv_rounded,
-                label: 'TV',
-                selected: activeTab == MobileNavTab.liveTv,
-                emphasize: true,
-                onTap: () => onSelect(MobileNavTab.liveTv),
-              ),
-              _NavItem(
-                icon: Icons.movie_outlined,
-                activeIcon: Icons.movie_rounded,
-                label: 'Películas',
-                selected: activeTab == MobileNavTab.movies,
-                onTap: () => onSelect(MobileNavTab.movies),
-              ),
-              _NavItem(
-                icon: Icons.video_library_outlined,
-                activeIcon: Icons.video_library_rounded,
-                label: 'Series',
-                selected: activeTab == MobileNavTab.series,
-                onTap: () => onSelect(MobileNavTab.series),
-              ),
-              _NavItem(
-                icon: Icons.star_outline_rounded,
-                activeIcon: Icons.star_rounded,
-                label: 'Favoritos',
-                selected: activeTab == MobileNavTab.favorites,
-                onTap: () => onSelect(MobileNavTab.favorites),
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -375,53 +418,180 @@ class _MobileBottomNavBar extends StatelessWidget {
 }
 
 class _NavItem extends StatelessWidget {
+  final Key itemKey;
   final IconData icon;
   final IconData activeIcon;
   final String label;
   final bool selected;
-  final bool emphasize;
+  final bool compact;
+  final bool showLiveIndicator;
   final VoidCallback onTap;
 
   const _NavItem({
+    required this.itemKey,
     required this.icon,
     required this.activeIcon,
     required this.label,
     required this.selected,
-    this.emphasize = false,
+    required this.compact,
+    this.showLiveIndicator = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final color = selected
-        ? (emphasize ? MobileColors.accent : MobileColors.ink)
-        : MobileColors.inkSecondary;
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              selected ? activeIcon : icon,
-              size: emphasize ? 25 : 23,
-              color: color,
-            ),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 10.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: color,
+    final animDuration = AppMotion.duration(
+      context,
+      const Duration(milliseconds: 240),
+    );
+    final iconSize = compact
+        ? (selected ? 19.0 : 20.0)
+        : (selected ? 20.0 : 21.0);
+    final color = selected ? MobileColors.accent : MobileColors.inkSecondary;
+
+    final iconWidget = showLiveIndicator
+        ? _LiveTvNavBadgeIcon(
+            icon: selected ? activeIcon : icon,
+            size: iconSize,
+            color: color,
+          )
+        : Icon(
+            selected ? activeIcon : icon,
+            size: iconSize,
+            color: color,
+          );
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: itemKey,
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(14),
+            splashColor: MobileColors.accent.withValues(alpha: 0.14),
+            highlightColor: MobileColors.accent.withValues(alpha: 0.08),
+            child: AnimatedContainer(
+              duration: animDuration,
+              curve: Curves.easeOutCubic,
+              constraints: const BoxConstraints(minHeight: 42),
+              padding: EdgeInsets.symmetric(
+                horizontal: selected
+                    ? (compact ? 8 : 11)
+                    : (compact ? 6 : 8),
+                vertical: 9,
+              ),
+              decoration: BoxDecoration(
+                color: selected
+                    ? MobileColors.accent.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected
+                      ? MobileColors.accent.withValues(alpha: 0.40)
+                      : Colors.transparent,
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  iconWidget,
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(end: selected ? 1.0 : 0.0),
+                    duration: animDuration,
+                    curve: Curves.easeOutCubic,
+                    builder: (context, factor, child) {
+                      if (factor <= 0.01) return const SizedBox.shrink();
+                      return ClipRect(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          widthFactor: factor,
+                          child: Opacity(
+                            opacity: factor.clamp(0.0, 1.0),
+                            child: child,
+                          ),
+                        ),
+                      );
+                    },
+                    child: Padding(
+                      padding: EdgeInsets.only(left: compact ? 4 : 5),
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: compact ? 64 : 80,
+                        ),
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: compact ? 11 : 12,
+                            fontWeight: FontWeight.w600,
+                            color: MobileColors.accent,
+                            height: 1.0,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// Isolated ConsumerWidget so live-channel indicator updates never rebuild the
+/// rest of the bottom dock.
+class _LiveTvNavBadgeIcon extends ConsumerWidget {
+  final IconData icon;
+  final double size;
+  final Color color;
+
+  const _LiveTvNavBadgeIcon({
+    required this.icon,
+    required this.size,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isPlayingLive = ref.watch(
+      kromaControllerProvider.select((s) => s.playingChannel != null),
+    );
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Icon(icon, size: size, color: color),
+        if (isPlayingLive)
+          Positioned(
+            top: -2,
+            right: -3,
+            child: Container(
+              key: const Key('mobile_nav_tv_live_dot'),
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: MobileColors.liveRed,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: MobileColors.surface,
+                  width: 1.2,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
