@@ -1654,7 +1654,7 @@ void main() {
 
   group('Phase 4: Netflix-grade Home/Startup SQL & EPG optimizations', () {
     test(
-      'AppDatabase.getSportsEpgWindowMap SQL prefilter matches accented Fútbol, Fórmula 1, Pádel, Atlético and excludes non-sport rows',
+      'AppDatabase.getSportsEpgWindowMap SQL prefilter matches accented and unaccented Fútbol, Fórmula 1, Pádel, Atlético/Atletico and excludes non-sport rows',
       () async {
         final db = await AppDatabase.openInMemoryForTesting();
         addTearDown(db.closeForTesting);
@@ -1722,6 +1722,22 @@ void main() {
               endUtcMs: endMs,
             ),
             EpgProgram(
+              epgChannelId: 'ch.atletico.upper',
+              normalizedChannelKey: 'ch7b',
+              title: 'ATLÉTICO - BETIS',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
+              epgChannelId: 'ch.atletico.ascii',
+              normalizedChannelKey: 'ch7c',
+              title: 'Atletico Madrid - Getafe',
+              category: 'General',
+              startUtcMs: startMs,
+              endUtcMs: endMs,
+            ),
+            EpgProgram(
               epgChannelId: 'ch.news',
               normalizedChannelKey: 'ch8',
               title: 'Telediario 2',
@@ -1752,6 +1768,8 @@ void main() {
         expect(map.containsKey('ch.padel'), isTrue);
         expect(map.containsKey('ch.padel.upper'), isTrue);
         expect(map.containsKey('ch.atletico'), isTrue);
+        expect(map.containsKey('ch.atletico.upper'), isTrue);
+        expect(map.containsKey('ch.atletico.ascii'), isTrue);
         expect(map.containsKey('ch.news'), isFalse);
         expect(map.containsKey('ch.cooking'), isFalse);
       },

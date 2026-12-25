@@ -1620,6 +1620,7 @@ class AppDatabase {
     '%PÁDEL%',
     '%atlético%',
     '%ATLÉTICO%',
+    '%atletico%',
     '%baloncesto%',
     '%deport%',
     '%sport%',
