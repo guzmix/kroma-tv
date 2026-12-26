@@ -1989,4 +1989,218 @@ void main() {
       },
     );
   });
+
+  group('Calidad mínima en Cine en TV y Hero de Inicio (Bloque 2)', () {
+    LiveMovieOnTv makeLiveMovie({
+      required String title,
+      double? imdbRating,
+      VodItem? matchedVod,
+      String? posterUrl,
+      String? backdropUrl,
+      bool isLive = true,
+      Channel channel = _cinemaChannelFhd,
+      int remMinutes = 60,
+    }) {
+      final now = DateTime.utc(2026, 12, 25, 20, 0);
+      return LiveMovieOnTv(
+        channel: channel,
+        program: EpgProgram(
+          epgChannelId: channel.tvgId ?? 'es.cine',
+          normalizedChannelKey: channel.normalizedName,
+          title: title,
+          category: 'Movie',
+          startUtcMs:
+              now.subtract(const Duration(minutes: 20)).millisecondsSinceEpoch,
+          endUtcMs:
+              now.add(Duration(minutes: remMinutes)).millisecondsSinceEpoch,
+        ),
+        cleanTitle: title,
+        matchedVodMovie: matchedVod,
+        posterUrl: posterUrl,
+        backdropUrl: backdropUrl,
+        imdbRating: imdbRating,
+        isLive: isLive,
+      );
+    }
+
+    test(
+      'curateLiveMovies descarta < 6.0, ordena valoradas >= 6.0 por nota desc y completa solo con sin nota con carátula/Xtream',
+      () {
+        final badTelefilm = makeLiveMovie(
+          title: 'Telefilm Flojo',
+          imdbRating: 4.8,
+          backdropUrl: 'https://img.test/bad.jpg',
+        );
+        final borderlineLow = makeLiveMovie(
+          title: 'Justo Debajo',
+          matchedVod: _xtreamInterstellar.copyWith(rating: 5.9, imdbRating: 5.9),
+          backdropUrl: 'https://img.test/low.jpg',
+        );
+        final decent = makeLiveMovie(
+          title: 'Buena Peli',
+          imdbRating: 6.4,
+          posterUrl: 'https://img.test/decent.jpg',
+        );
+        final masterpiece = makeLiveMovie(
+          title: 'Obra Maestra',
+          imdbRating: 8.7,
+          backdropUrl: 'https://img.test/master.jpg',
+        );
+        final unratedWithArt = makeLiveMovie(
+          title: 'Sin Nota Con Arte',
+          posterUrl: 'https://img.test/unrated.jpg',
+        );
+        final unratedBare = makeLiveMovie(
+          title: 'Sin Nota Sin Arte',
+        );
+
+        final curated = LiveMoviesEpgService.curateLiveMovies(
+          [
+            badTelefilm,
+            borderlineLow,
+            decent,
+            unratedBare,
+            unratedWithArt,
+            masterpiece,
+          ],
+          limit: 5,
+        );
+
+        expect(
+          curated.map((m) => m.cleanTitle).toList(),
+          ['Obra Maestra', 'Buena Peli', 'Sin Nota Con Arte'],
+        );
+      },
+    );
+
+    test(
+      'enrichMissingArtwork preserva imdbRating devuelto por Cinemeta y lo sirve desde caché sin peticiones extra',
+      () async {
+        var calls = 0;
+        final service = LiveMoviesEpgService(
+          metadataFetcher: ({
+            required MediaContentType type,
+            required String title,
+            int? year,
+          }) async {
+            calls++;
+            return const EnrichedMediaMetadata(
+              posterUrl: 'https://cinemeta.test/p.jpg',
+              backdropUrl: 'https://cinemeta.test/b.jpg',
+              imdbRating: 7.9,
+            );
+          },
+        );
+
+        final raw = makeLiveMovie(title: 'Arrival');
+        final first = await service.enrichMissingArtwork([raw]);
+        expect(calls, 1);
+        expect(first.single.imdbRating, 7.9);
+        expect(first.single.effectiveRating, 7.9);
+        expect(first.single.backdropUrl, 'https://cinemeta.test/b.jpg');
+
+        final second = await service.enrichMissingArtwork([raw]);
+        expect(calls, 1);
+        expect(second.single.imdbRating, 7.9);
+        expect(second.single.effectiveRating, 7.9);
+      },
+    );
+
+    test(
+      'selectHomeHeroSlides filtra < 6.5 del Hero, prioriza nota desc y aplica fallback seguro',
+      () {
+        final lowLive = makeLiveMovie(
+          title: 'Telefilm 5.2',
+          imdbRating: 5.2,
+          backdropUrl: 'https://img.test/52.jpg',
+        );
+        final midLive = makeLiveMovie(
+          title: 'Aceptable 6.2',
+          imdbRating: 6.2,
+          backdropUrl: 'https://img.test/62.jpg',
+        );
+        final greatLive = makeLiveMovie(
+          title: 'Clásico 8.4',
+          imdbRating: 8.4,
+          backdropUrl: 'https://img.test/84.jpg',
+        );
+        final goodLive = makeLiveMovie(
+          title: 'Notable 7.1',
+          imdbRating: 7.1,
+          backdropUrl: 'https://img.test/71.jpg',
+        );
+        final unratedNoVod = makeLiveMovie(
+          title: 'Sin Nota Sin Xtream',
+          backdropUrl: 'https://img.test/unrated.jpg',
+        );
+
+        final lowTopMovie = _xtreamInterstellar.copyWith(
+          id: 970,
+          cleanTitle: 'Mala Top',
+          rating: 5.1,
+          imdbRating: 5.1,
+        );
+        final highTopMovie = _xtreamInterstellar.copyWith(
+          id: 971,
+          cleanTitle: 'Gran Top',
+          rating: 8.6,
+          imdbRating: 8.6,
+        );
+
+        // Con buenas opciones, descarta < 6.5 (tanto 5.2 como 6.2) y ordena 8.4 > 7.1.
+        final slides = selectHomeHeroSlides(
+          sportsEvents: const [],
+          liveMovies: [lowLive, midLive, goodLive, greatLive],
+          continueWatching: const [],
+          topMovies: [lowTopMovie, highTopMovie],
+          maxSlides: 4,
+        );
+        final liveTitles = slides
+            .whereType<LiveTvMovieHeroItem>()
+            .map((s) => s.movie.cleanTitle)
+            .toList();
+        expect(liveTitles, ['Clásico 8.4', 'Notable 7.1']);
+
+        final vodTitles = slides
+            .whereType<FeaturedVodHeroItem>()
+            .map((s) => s.movie.cleanTitle)
+            .toList();
+        expect(vodTitles, ['Gran Top']);
+
+        // Si solo hay live < 6.5 y una live sin nota sin Xtream, cede el Hero a Gran Top.
+        final cedeSlides = selectHomeHeroSlides(
+          sportsEvents: const [],
+          liveMovies: [lowLive, unratedNoVod],
+          continueWatching: const [],
+          topMovies: [highTopMovie],
+          maxSlides: 3,
+        );
+        expect(cedeSlides, hasLength(1));
+        expect(cedeSlides.single, isA<FeaturedVodHeroItem>());
+
+        // Si el Hero quedaría completamente vacío, acepta unrated con carátula pero nunca < 6.5.
+        final emptyFallback = selectHomeHeroSlides(
+          sportsEvents: const [],
+          liveMovies: [lowLive, unratedNoVod],
+          continueWatching: const [],
+          topMovies: const [],
+          maxSlides: 2,
+        );
+        expect(emptyFallback, hasLength(1));
+        expect(
+          (emptyFallback.single as LiveTvMovieHeroItem).movie.cleanTitle,
+          'Sin Nota Sin Xtream',
+        );
+
+        final onlyLowLive = selectHomeHeroSlides(
+          sportsEvents: const [],
+          liveMovies: [lowLive],
+          continueWatching: const [],
+          topMovies: const [],
+          maxSlides: 2,
+        );
+        expect(onlyLowLive, isEmpty);
+      },
+    );
+  });
 }
