@@ -292,6 +292,10 @@ class _MobileMovieDetailSheetState
                 directors: _movie.directorList,
                 cast: _movie.castList,
                 palette: palette,
+                mediaKey: (_movie.imdbId?.trim().isNotEmpty ?? false)
+                    ? _movie.imdbId!.trim()
+                    : 'movie:${_movie.normalizedTitle}',
+                imdbId: _movie.imdbId,
                 onSelectPerson: (name) {
                   Navigator.of(context).pop();
                   if (widget.onSelectPerson != null) {
@@ -485,7 +489,7 @@ class _MobileSeriesDetailSheetState
       );
       final index = VodDetailLogic.indexOfEpisode(seasonEps, primary);
       _episodeScroll.jumpTo(
-        (index * 258.0).clamp(0.0, _episodeScroll.position.maxScrollExtent),
+        (index * 234.0).clamp(0.0, _episodeScroll.position.maxScrollExtent),
       );
     });
 
@@ -720,7 +724,7 @@ class _MobileSeriesDetailSheetState
               ),
             SliverToBoxAdapter(
               child: SizedBox(
-                height: 248,
+                height: 152,
                 child: _loadingEpisodes
                     ? const Center(
                         child: CircularProgressIndicator(
@@ -764,7 +768,7 @@ class _MobileSeriesDetailSheetState
                             key: const ValueKey('mobile_series_episodes_list'),
                             controller: _episodeScroll,
                             scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
                             itemCount: seasonEpisodes.length,
                             separatorBuilder: (_, _) =>
                                 const SizedBox(width: 10),
@@ -772,7 +776,6 @@ class _MobileSeriesDetailSheetState
                               final ep = seasonEpisodes[idx];
                               return VodEpisodeCard(
                                 episode: ep,
-                                fallbackArtUrl: art,
                                 palette: palette,
                                 antiSpoiler: _antiSpoiler,
                                 onPlay: () {
@@ -791,6 +794,11 @@ class _MobileSeriesDetailSheetState
                 directors: _series.directorList,
                 cast: _series.castList,
                 palette: palette,
+                mediaKey: (_series.imdbId?.trim().isNotEmpty ?? false)
+                    ? _series.imdbId!.trim()
+                    : 'series:${_series.normalizedTitle}',
+                imdbId: _series.imdbId,
+                seriesTitle: _series.seriesName,
                 onSelectPerson: (name) {
                   Navigator.of(context).pop();
                   if (widget.onSelectPerson != null) {

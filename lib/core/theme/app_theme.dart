@@ -85,6 +85,16 @@ class AppColors {
   static const Color liveCardNeutralA = Color(0xFF21242F);
   static const Color liveCardNeutralB = Color(0xFF13151B);
 
+  // Compact episode card active/resume warm-amber tint (Option 1)
+  static const Color episodeCardActiveA = Color(0xFF282115);
+  static const Color episodeCardActiveB = Color(0xFF171513);
+
+  // Cast/crew circular avatar fallback gradients (Option A)
+  static const Color avatarDirectorA = Color(0xFF2E2417);
+  static const Color avatarDirectorB = Color(0xFF191511);
+  static const Color avatarActorA = Color(0xFF232836);
+  static const Color avatarActorB = Color(0xFF151821);
+
   // Backwards-compatible aliases (keeps tests and any untouched references compiling)
   static const Color bgVoid = canvas;
   static const Color bgSurface = surface;

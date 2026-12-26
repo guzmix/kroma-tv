@@ -312,6 +312,55 @@ void main() {
         isFalse,
       );
     });
+
+    test('cleanEpisodeTitle strips redundant series and episode-code prefixes with safe fallbacks', () {
+      expect(
+        VodDetailLogic.cleanEpisodeTitle(
+          _episode(id: 1).copyWith(
+            seriesName: 'Ragnarok',
+            title: 'Ragnarok - S01E01 - El chico nuevo',
+            cleanTitle: 'Ragnarok',
+          ),
+        ),
+        'El chico nuevo',
+      );
+      expect(
+        VodDetailLogic.cleanEpisodeTitle(
+          _episode(id: 2).copyWith(
+            seriesName: 'Ragnarok',
+            title: 'S01E02 - 541 metros',
+            cleanTitle: 'Ragnarok',
+          ),
+        ),
+        '541 metros',
+      );
+      expect(
+        VodDetailLogic.cleanEpisodeTitle(
+          _episode(id: 3).copyWith(
+            seriesName: 'Ragnarok',
+            title: '1x03 · Jutulheim',
+            cleanTitle: 'Ragnarok',
+          ),
+        ),
+        'Jutulheim',
+      );
+      // Only series + code with no episode title -> falls back cleanly to Episodio N
+      expect(
+        VodDetailLogic.cleanEpisodeTitle(_episode(id: 4, episode: 4)),
+        'Episodio 4',
+      );
+      // Duration helper omits zero / missing values
+      expect(
+        VodDetailLogic.episodeDurationLabel(_episode(id: 1)),
+        '47 min',
+      );
+      expect(
+        VodDetailLogic.episodeDurationLabel(
+          _episode(id: 1).copyWith(durationSec: 0, runtime: ''),
+        ),
+        isNull,
+      );
+    });
   });
 
   testWidgets('movie detail shows smart CTA, expandable synopsis and resume actions',
@@ -468,12 +517,13 @@ void main() {
     expect(find.text('Reproducir'), findsOneWidget);
     expect(find.text('Temporada 1'), findsOneWidget);
     expect(find.text('Temporada 2'), findsOneWidget);
-    expect(find.text('Breaking Bad S01E01'), findsOneWidget);
+    expect(find.text('T01 · E01'), findsOneWidget);
+    expect(find.text('Episodio 1'), findsOneWidget);
 
     await tester.tap(find.text('Temporada 2'));
     await tester.pumpAndSettle();
-    expect(find.text('Breaking Bad S02E01'), findsOneWidget);
-    expect(find.text('Breaking Bad S01E01'), findsNothing);
+    expect(find.text('T02 · E01'), findsOneWidget);
+    expect(find.text('T01 · E01'), findsNothing);
 
     await tester.tap(find.text('Anti-spoiler off'));
     await tester.pumpAndSettle();
@@ -514,7 +564,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(
-      find.text('Breaking Bad S01E01'),
+      find.text('T01 · E01'),
       buttons: kSecondaryMouseButton,
     );
     await tester.pumpAndSettle();
@@ -753,18 +803,179 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
     expect(find.text('BC'), findsOneWidget);
     expect(find.byType(CachedNetworkImage), findsNothing);
+    // Anti-slop: generic "Reparto" label must NOT appear when character is unknown.
+    expect(find.text('Reparto'), findsNothing);
   });
+
+  testWidgets(
+    'VodEpisodeCard (Opción 1) renders compact editorial card without VodDetailArtwork, shows clean title, duration, Visto, antiSpoiler and D-pad focus',
+    (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      var played = 0;
+      final watchedEp = _episode(
+        id: 101,
+        season: 1,
+        episode: 1,
+        watched: true,
+        plot: 'Un adolescente descubre sus poderes.',
+      ).copyWith(
+        seriesName: 'Ragnarok',
+        title: 'Ragnarok - S01E01 - El chico nuevo',
+        cleanTitle: 'Ragnarok',
+        durationSec: 2880,
+      );
+      final activeEp = _episode(
+        id: 102,
+        season: 1,
+        episode: 2,
+        resumeSec: 600,
+        plot: 'Magne busca respuestas tras una pérdida.',
+      ).copyWith(
+        seriesName: 'Ragnarok',
+        title: 'S01E02 - 541 metros',
+        cleanTitle: 'Ragnarok',
+        durationSec: 2700,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: SizedBox(
+              height: 152,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.all(8),
+                children: [
+                  VodEpisodeCard(
+                    key: const Key('ep_card_1'),
+                    episode: watchedEp,
+                    palette: VodDetailPalette.tv,
+                    antiSpoiler: true,
+                    onPlay: () => played++,
+                    onToggleWatched: () {},
+                  ),
+                  const SizedBox(width: 10),
+                  VodEpisodeCard(
+                    key: const Key('ep_card_2'),
+                    episode: activeEp,
+                    palette: VodDetailPalette.tv,
+                    antiSpoiler: true,
+                    onPlay: () => played++,
+                    onToggleWatched: () {},
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Zero repeated banner artwork inside compact episode cards.
+      expect(find.byType(VodDetailArtwork), findsNothing);
+      expect(find.text('El chico nuevo'), findsOneWidget);
+      expect(find.text('541 metros'), findsOneWidget);
+      expect(find.text('48 min'), findsOneWidget);
+      expect(find.text('45 min'), findsOneWidget);
+      expect(find.text('Visto'), findsOneWidget);
+      // Anti-spoiler hides unwatched synopsis but keeps watched synopsis visible.
+      expect(find.text('Un adolescente descubre sus poderes.'), findsOneWidget);
+      expect(find.text('Sinopsis oculta'), findsOneWidget);
+
+      // D-pad focus + Enter triggers onPlay.
+      final ep2Focus = Focus.of(tester.element(find.text('541 metros')));
+      ep2Focus.requestFocus();
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(played, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'VodCastRail (Opción A) renders clean circles without grey enclosing box, 2-line names, Dirección label, resolved character and omits generic Reparto',
+    (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      final resolver = _FakePhotoResolver(
+        const {'Zendaya': 'https://images.test/zendaya.jpg'},
+        charactersByWork: const {
+          'tt1160419': {'zendaya': 'Chani'},
+        },
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: VodCastRail(
+              directors: const ['Denis Villeneuve'],
+              cast: const ['Zendaya', 'David Alexander Sjøholt'],
+              palette: VodDetailPalette.tv,
+              photoResolver: resolver,
+              mediaKey: 'tt1160419',
+              imdbId: 'tt1160419',
+              onSelectPerson: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+
+      expect(find.text('Dirección'), findsOneWidget);
+      expect(find.text('Chani'), findsOneWidget);
+      // Unknown character omits generic "Reparto".
+      expect(find.text('Reparto'), findsNothing);
+      // Names allow up to 2 lines without single-line clipping.
+      final longNameText = tester.widget<Text>(
+        find.text('David Alexander Sjøholt'),
+      );
+      expect(longNameText.maxLines, 2);
+      // Option A has no enclosing rounded box card around each person; only circular avatars.
+      final roundedCardBoxes = tester
+          .widgetList<Container>(
+            find.descendant(
+              of: find.byKey(const ValueKey('vod_cast_rail')),
+              matching: find.byType(Container),
+            ),
+          )
+          .where((c) {
+            final dec = c.decoration;
+            return dec is BoxDecoration && dec.borderRadius != null;
+          });
+      expect(roundedCardBoxes, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }
 
 class _FakePhotoResolver extends PersonPhotoResolver {
   final Map<String, String> photos;
+  final Map<String, Map<String, String>> charactersByWork;
 
-  _FakePhotoResolver(this.photos)
-      : super(httpClient: MockClient((_) async => http.Response('[]', 200)));
+  _FakePhotoResolver(
+    this.photos, {
+    this.charactersByWork = const {},
+  }) : super(httpClient: MockClient((_) async => http.Response('[]', 200)));
 
   @override
   Future<String?> resolve(String name) async => photos[name];
 
   @override
   String? cachedUrl(String name) => photos[name];
+
+  @override
+  String? cachedCharacter(String mediaKey, String personName) =>
+      charactersByWork[PersonPhotoResolver.cacheKey(mediaKey)]
+          ?[PersonPhotoResolver.cacheKey(personName)];
+
+  @override
+  Future<Map<String, String>> resolveWorkCharacters({
+    required String mediaKey,
+    String? imdbId,
+    String? seriesTitle,
+  }) async =>
+      charactersByWork[PersonPhotoResolver.cacheKey(mediaKey)] ?? const {};
 }
