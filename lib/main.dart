@@ -10,6 +10,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/constants/app_constants.dart';
 import 'core/theme/app_theme.dart';
 import 'core/utils/platform_capabilities.dart';
+import 'features/home/startup_splash_gate.dart';
 import 'features/mobile/mobile_shell.dart';
 import 'features/player_screen/player_screen.dart';
 
@@ -81,9 +82,11 @@ class KromaTvApp extends StatelessWidget {
             const ActivateIntent(),
       },
       theme: AppTheme.dark(),
-      home: PlatformCapabilities.useMobileUi
-          ? const KromaMobileShell()
-          : const PlayerScreen(),
+      home: KromaStartupGate(
+        child: PlatformCapabilities.useMobileUi
+            ? const KromaMobileShell()
+            : const PlayerScreen(),
+      ),
     );
   }
 }

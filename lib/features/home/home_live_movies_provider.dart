@@ -46,6 +46,31 @@ final liveMoviesEpgServiceProvider = Provider<LiveMoviesEpgService>((ref) {
   return (movies: extracted, preferredByKey: preferredByKey);
 }
 
+Future<({List<LiveMovieOnTv> movies, Map<String, Channel> preferredByKey})>
+    _runExtractHomeLiveMoviesIsolate({
+  required List<Channel> channels,
+  required Map<String, EpgProgram> nowPlayingEpg,
+  required Map<String, List<EpgProgram>> epgWindowMap,
+  required List<VodItem> localVodMovies,
+  required Map<String, int> groupPriorityMap,
+  required Set<String> targetKeys,
+  required DateTime nowUtc,
+  required int limit,
+}) {
+  return Isolate.run(
+    () => _extractHomeLiveMoviesPayload(
+      channels: channels,
+      nowPlayingEpg: nowPlayingEpg,
+      epgWindowMap: epgWindowMap,
+      localVodMovies: localVodMovies,
+      groupPriorityMap: groupPriorityMap,
+      targetKeys: targetKeys,
+      nowUtc: nowUtc,
+      limit: limit,
+    ),
+  );
+}
+
 class HomeLiveMoviesState {
   final bool isLoading;
   final List<LiveMovieOnTv> movies;
@@ -80,10 +105,12 @@ class HomeLiveMoviesState {
 
 class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
   static const int _maxPreferredHomeKeys = 30;
+  static const Duration _enrichAwaitTimeout = Duration(seconds: 4);
 
   int _loadToken = 0;
   int? _loadedPlaylistId;
   bool _hasLoadedOnce = false;
+  Future<void>? _activeEnrichFuture;
 
   @override
   HomeLiveMoviesState build() {
@@ -98,7 +125,7 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
     return const HomeLiveMoviesState();
   }
 
-  Future<void> ensureLoaded() async {
+  Future<void> ensureLoaded({bool awaitEnrichment = false}) async {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
     if (_hasLoadedOnce &&
         _loadedPlaylistId == activePlId &&
@@ -106,12 +133,18 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
         state.lastUpdatedUtc != null &&
         DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
             const Duration(minutes: 3)) {
+      if (awaitEnrichment) {
+        final inFlight = _activeEnrichFuture;
+        if (inFlight != null) {
+          await inFlight.timeout(_enrichAwaitTimeout, onTimeout: () {});
+        }
+      }
       return;
     }
-    await refresh();
+    await refresh(awaitEnrichment: awaitEnrichment);
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh({bool awaitEnrichment = false}) async {
     final token = ++_loadToken;
     final kromaState = ref.read(kromaControllerProvider);
     final activePlId = kromaState.activePlaylistId;
@@ -234,17 +267,15 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
               movies: const <LiveMovieOnTv>[],
               preferredByKey: const <String, Channel>{},
             )
-          : await Isolate.run(
-              () => _extractHomeLiveMoviesPayload(
-                channels: channels,
-                nowPlayingEpg: candidateNowMap,
-                epgWindowMap: candidateWindowMap,
-                localVodMovies: localSeed,
-                groupPriorityMap: groupPriorityMap,
-                targetKeys: targetKeys,
-                nowUtc: nowUtc,
-                limit: candidateLimit,
-              ),
+          : await _runExtractHomeLiveMoviesIsolate(
+              channels: channels,
+              nowPlayingEpg: candidateNowMap,
+              epgWindowMap: candidateWindowMap,
+              localVodMovies: localSeed,
+              groupPriorityMap: groupPriorityMap,
+              targetKeys: targetKeys,
+              nowUtc: nowUtc,
+              limit: candidateLimit,
             );
       if (token != _loadToken) return;
 
@@ -278,16 +309,25 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
       );
 
       if (needsVodProbe || needsArt) {
-        unawaited(
-          _enrichInBackground(
-            token: token,
-            initial: extractedPool,
-            limit: limit,
-            activePlaylistId: activePlId,
-            repo: repo,
-            service: service,
-          ),
+        final enrichFuture = _enrichInBackground(
+          token: token,
+          initial: extractedPool,
+          limit: limit,
+          activePlaylistId: activePlId,
+          repo: repo,
+          service: service,
         );
+        _activeEnrichFuture = enrichFuture;
+        unawaited(
+          enrichFuture.whenComplete(() {
+            if (identical(_activeEnrichFuture, enrichFuture)) {
+              _activeEnrichFuture = null;
+            }
+          }),
+        );
+        if (awaitEnrichment) {
+          await enrichFuture.timeout(_enrichAwaitTimeout, onTimeout: () {});
+        }
       }
     } catch (e, st) {
       AppLog.swallowed(

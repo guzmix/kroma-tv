@@ -126,9 +126,21 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final ctrl = ref.read(kromaControllerProvider.notifier);
-        unawaited(
-          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: false),
-        );
+        final nowUtc = DateTime.now().toUtc();
+
+        final sportsState = ref.read(sportsScheduleProvider);
+        final sportsFresh = !sportsState.isLoading &&
+            sportsState.lastUpdatedUtc != null &&
+            nowUtc.difference(sportsState.lastUpdatedUtc!) <
+                const Duration(minutes: 3);
+        if (!sportsFresh) {
+          unawaited(
+            ref
+                .read(sportsScheduleProvider.notifier)
+                .ensureLoaded(fullWeek: false),
+          );
+        }
+
         unawaited(
           ctrl.ensureMoviesLoaded(
             includeExplorerList: false,
@@ -143,18 +155,26 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
             liteOnly: true,
           ),
         );
-        // Stagger live-movies EPG extraction so two full-playlist channel
-        // snapshots never coexist in RAM on Android TV.
-        _deferredLiveMoviesTimer?.cancel();
-        _deferredLiveMoviesTimer = Timer(
-          const Duration(milliseconds: 350),
-          () {
-            if (!mounted) return;
-            unawaited(
-              ref.read(homeLiveMoviesProvider.notifier).ensureLoaded(),
-            );
-          },
-        );
+
+        final liveMoviesState = ref.read(homeLiveMoviesProvider);
+        final liveMoviesFresh = !liveMoviesState.isLoading &&
+            liveMoviesState.lastUpdatedUtc != null &&
+            nowUtc.difference(liveMoviesState.lastUpdatedUtc!) <
+                const Duration(minutes: 3);
+        if (!liveMoviesFresh) {
+          // Stagger live-movies EPG extraction so two full-playlist channel
+          // snapshots never coexist in RAM on Android TV.
+          _deferredLiveMoviesTimer?.cancel();
+          _deferredLiveMoviesTimer = Timer(
+            const Duration(milliseconds: 350),
+            () {
+              if (!mounted) return;
+              unawaited(
+                ref.read(homeLiveMoviesProvider.notifier).ensureLoaded(),
+              );
+            },
+          );
+        }
       });
     }
   }

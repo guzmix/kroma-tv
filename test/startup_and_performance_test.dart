@@ -18,10 +18,13 @@ import 'package:kroma_tv/data/models/stream_metrics.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/account_sync_service.dart';
+import 'package:kroma_tv/features/home/home_live_movies_provider.dart';
+import 'package:kroma_tv/features/home/startup_splash_gate.dart';
 import 'package:kroma_tv/features/player_screen/widgets/epg_timeline_grid.dart';
 import 'package:kroma_tv/features/player_screen/widgets/groups_sidebar.dart';
 import 'package:kroma_tv/features/player_screen/widgets/osd_channel_banner.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
+import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
@@ -2124,6 +2127,272 @@ void main() {
       },
     );
   });
+
+  group('KromaStartupGate — splash inicial y precarga de Inicio', () {
+    testWidgets(
+      'muestra el splash mientras precarga las fuentes de Inicio y desbloquea al completar',
+      (tester) async {
+        final moviesGate = Completer<void>();
+        final seriesGate = Completer<void>();
+        final sportsGate = Completer<void>();
+        final liveMoviesGate = Completer<void>();
+
+        final ctrl = _SplashStubKromaController(
+          KromaAppState(
+            isLoadingData: true,
+            playlists: const [],
+          ),
+          moviesFuture: () => moviesGate.future,
+          seriesFuture: () => seriesGate.future,
+        );
+        final sports = _SplashStubSportsNotifier(() => sportsGate.future);
+        final liveMovies = _SplashStubLiveMoviesNotifier(
+          (awaitEnrich) => liveMoviesGate.future,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(() => sports),
+              homeLiveMoviesProvider.overrideWith(() => liveMovies),
+            ],
+            child: const MaterialApp(
+              home: KromaStartupGate(
+                maxWait: Duration(seconds: 6),
+                debugSkipImagePrecache: true,
+                child: Scaffold(body: Center(child: Text('HOME_READY'))),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Fase 1: splash visible en estado "Cargando biblioteca...".
+        expect(find.text('KROMA'), findsOneWidget);
+        expect(find.text('Cargando biblioteca...'), findsOneWidget);
+        expect(find.text('HOME_READY'), findsNothing);
+
+        // Termina la carga inicial con playlist configurada -> entra en Fase 2.
+        ctrl.setTestState(
+          ctrl.state.copyWith(
+            isLoadingData: false,
+            playlists: const [
+              PlaylistSource(
+                id: 1,
+                name: 'Mi Lista',
+                type: PlaylistType.m3uUrl,
+                urlOrPath: 'https://iptv.example.com/list.m3u',
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(find.text('Preparando Inicio...'), findsOneWidget);
+        expect(find.text('HOME_READY'), findsNothing);
+        expect(ctrl.moviesCalls, 1);
+        expect(ctrl.seriesCalls, 1);
+        expect(sports.ensureCalls, 1);
+        expect(liveMovies.ensureCalls, 1);
+        expect(liveMovies.lastAwaitEnrichment, isTrue);
+
+        // Completar todas las fuentes desbloquea y muestra el hijo.
+        moviesGate.complete();
+        seriesGate.complete();
+        sportsGate.complete();
+        liveMoviesGate.complete();
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        expect(find.text('HOME_READY'), findsOneWidget);
+        expect(find.byKey(const Key('kroma_startup_status_label')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'si !hasPlaylists al terminar la carga inicial, desbloquea inmediatamente sin esperar maxWait ni precargar feeds',
+      (tester) async {
+        final ctrl = _SplashStubKromaController(
+          KromaAppState(
+            isLoadingData: true,
+            playlists: const [],
+          ),
+        );
+        final sports = _SplashStubSportsNotifier(() async {});
+        final liveMovies = _SplashStubLiveMoviesNotifier((_) async {});
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(() => sports),
+              homeLiveMoviesProvider.overrideWith(() => liveMovies),
+            ],
+            child: const MaterialApp(
+              home: KromaStartupGate(
+                maxWait: Duration(seconds: 8),
+                debugSkipImagePrecache: true,
+                child: Scaffold(body: Center(child: Text('ONBOARDING_READY'))),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('ONBOARDING_READY'), findsNothing);
+
+        // Carga inicial completa sin playlists -> desbloqueo inmediato.
+        ctrl.setTestState(
+          ctrl.state.copyWith(isLoadingData: false, playlists: const []),
+        );
+        await tester.pump();
+        await tester.pumpAndSettle();
+
+        expect(find.text('ONBOARDING_READY'), findsOneWidget);
+        expect(ctrl.moviesCalls, 0);
+        expect(ctrl.seriesCalls, 0);
+        expect(sports.ensureCalls, 0);
+        expect(liveMovies.ensureCalls, 0);
+      },
+    );
+
+    testWidgets(
+      'si una fuente se cuelga más allá de maxWait, desbloquea exactamente al cumplirse maxWait',
+      (tester) async {
+        final hangingSports = Completer<void>();
+        final ctrl = _SplashStubKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [
+              PlaylistSource(
+                id: 1,
+                name: 'Mi Lista',
+                type: PlaylistType.m3uUrl,
+                urlOrPath: 'https://iptv.example.com/list.m3u',
+              ),
+            ],
+          ),
+        );
+        final sports = _SplashStubSportsNotifier(() => hangingSports.future);
+        final liveMovies = _SplashStubLiveMoviesNotifier((_) async {});
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(() => sports),
+              homeLiveMoviesProvider.overrideWith(() => liveMovies),
+            ],
+            child: const MaterialApp(
+              home: KromaStartupGate(
+                maxWait: Duration(seconds: 2),
+                debugSkipImagePrecache: true,
+                child: Scaffold(body: Center(child: Text('FALLBACK_HOME'))),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Antes del tope global sigue el splash.
+        await tester.pump(const Duration(milliseconds: 1500));
+        expect(find.text('FALLBACK_HOME'), findsNothing);
+        expect(find.text('KROMA'), findsOneWidget);
+
+        // Al cumplirse maxWait desbloquea aunque la fuente siga colgada.
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+        expect(find.text('FALLBACK_HOME'), findsOneWidget);
+      },
+    );
+  });
+}
+
+class _SplashStubKromaController extends KromaController {
+  final KromaAppState initial;
+  final Future<void> Function()? moviesFuture;
+  final Future<void> Function()? seriesFuture;
+  int moviesCalls = 0;
+  int seriesCalls = 0;
+
+  _SplashStubKromaController(
+    this.initial, {
+    this.moviesFuture,
+    this.seriesFuture,
+  });
+
+  @override
+  KromaAppState build() {
+    debugPlayerOverride = Player(platformPlayer: _FakePlatformPlayer());
+    debugSkipBoot = true;
+    super.build();
+    return initial;
+  }
+
+  void setTestState(KromaAppState next) {
+    state = next;
+  }
+
+  @override
+  Future<void> ensureMoviesLoaded({
+    bool includeExplorerList = false,
+    bool forceRefresh = false,
+    bool silent = false,
+    bool liteOnly = false,
+  }) async {
+    moviesCalls++;
+    if (moviesFuture != null) {
+      await moviesFuture!();
+    }
+  }
+
+  @override
+  Future<void> ensureSeriesLoaded({
+    bool includeExplorerList = false,
+    bool forceRefresh = false,
+    bool silent = false,
+    bool liteOnly = false,
+  }) async {
+    seriesCalls++;
+    if (seriesFuture != null) {
+      await seriesFuture!();
+    }
+  }
+}
+
+class _SplashStubSportsNotifier extends SportsScheduleNotifier {
+  final Future<void> Function() onEnsure;
+  int ensureCalls = 0;
+
+  _SplashStubSportsNotifier(this.onEnsure);
+
+  @override
+  SportsScheduleState build() => SportsScheduleState();
+
+  @override
+  Future<void> ensureLoaded({bool fullWeek = true}) async {
+    ensureCalls++;
+    await onEnsure();
+  }
+}
+
+class _SplashStubLiveMoviesNotifier extends HomeLiveMoviesNotifier {
+  final Future<void> Function(bool awaitEnrichment) onEnsure;
+  int ensureCalls = 0;
+  bool? lastAwaitEnrichment;
+
+  _SplashStubLiveMoviesNotifier(this.onEnsure);
+
+  @override
+  HomeLiveMoviesState build() => const HomeLiveMoviesState();
+
+  @override
+  Future<void> ensureLoaded({bool awaitEnrichment = false}) async {
+    ensureCalls++;
+    lastAwaitEnrichment = awaitEnrichment;
+    await onEnsure(awaitEnrichment);
+  }
 }
 
 class _GroupCountingRepo extends IptvRepository {
