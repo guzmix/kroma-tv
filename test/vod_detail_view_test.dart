@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,10 +9,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
+import 'package:kroma_tv/core/utils/platform_capabilities.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/person_photo_resolver.dart';
+import 'package:kroma_tv/features/vod/vod_ambient_color.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_detail_widgets.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_poster_card.dart';
 import 'package:kroma_tv/features/mobile/mobile_vod_detail.dart';
 import 'package:kroma_tv/features/vod/vod_detail_logic.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_detail_dialogs.dart';
@@ -1067,6 +1073,492 @@ void main() {
       expect(img.filterQuality, FilterQuality.medium);
     },
   );
+
+  group('Phase 1 cinematic VOD detail redesign', () {
+    setUp(() {
+      VodAmbientColorExtractor.clearCache();
+    });
+
+    test('formatHumanDuration formats HH:MM:SS, minutes, durationSec and edge cases cleanly', () {
+      expect(VodDetailLogic.formatHumanDuration(runtime: '02:30:00'), '2 h 30 min');
+      expect(VodDetailLogic.formatHumanDuration(runtime: '01:05:12'), '1 h 5 min');
+      expect(VodDetailLogic.formatHumanDuration(runtime: '155 min'), '2 h 35 min');
+      expect(VodDetailLogic.formatHumanDuration(runtime: '155'), '2 h 35 min');
+      expect(VodDetailLogic.formatHumanDuration(runtime: '45 min'), '45 min');
+      expect(VodDetailLogic.formatHumanDuration(durationSec: 7200), '2 h');
+      expect(
+        VodDetailLogic.formatHumanDuration(runtime: '00:00:00', durationSec: 5400),
+        '1 h 30 min',
+      );
+      expect(VodDetailLogic.formatHumanDuration(runtime: '0'), isNull);
+      expect(VodDetailLogic.formatHumanDuration(runtime: '00:00:00'), isNull);
+      expect(VodDetailLogic.formatHumanDuration(runtime: '   '), isNull);
+      expect(VodDetailLogic.formatHumanDuration(), isNull);
+      expect(
+        VodDetailLogic.formatHumanDuration(runtime: '  Edición extendida '),
+        'Edición extendida',
+      );
+    });
+
+    test('movieMetaItems and seriesMetaItems stay clean without redundant labels and split genres to line 2', () {
+      final movie = _movie();
+      final meta = VodDetailLogic.movieMetaItems(movie);
+      expect(meta, ['2021', '2 h 35 min', '4K', 'HBO']);
+      expect(meta, isNot(contains('Película')));
+      expect(meta, isNot(contains('8.4')));
+      expect(VodDetailLogic.movieGenresLine(movie), 'Ciencia ficción, Aventura');
+
+      final seriesMeta = VodDetailLogic.seriesMetaItems(
+        _series,
+        seasonCount: 2,
+        episodeCount: 4,
+      );
+      expect(seriesMeta, ['2008', '2 temporadas', '4 ep.', '9.5', 'Netflix']);
+      expect(seriesMeta, isNot(contains('Serie')));
+      expect(
+        VodDetailLogic.seriesMetaItems(
+          _series,
+          seasonCount: 2,
+          episodeCount: 4,
+          includeRating: false,
+        ),
+        ['2008', '2 temporadas', '4 ep.', 'Netflix'],
+      );
+      expect(VodDetailLogic.seriesGenresLine(_series), 'Drama, Crimen');
+    });
+
+    test('VodAmbientColorExtractor extracts chromatic hue, enforces WCAG AA contrast and respects LRU cap', () {
+      double contrast(Color fg, Color bg) {
+        final l1 = fg.computeLuminance();
+        final l2 = bg.computeLuminance();
+        return (math.max(l1, l2) + 0.05) / (math.min(l1, l2) + 0.05);
+      }
+
+      // Synthetic buffer mixing black, white, grey and vibrant royal blue pixels.
+      final rgba = Uint8List.fromList([
+        0, 0, 0, 255, // near-black (ignored)
+        250, 250, 250, 255, // near-white (ignored)
+        120, 120, 120, 255, // desaturated (ignored)
+        32, 92, 224, 255, // dominant blue
+        28, 86, 218, 255, // dominant blue
+      ]);
+      final extracted = VodAmbientColorExtractor.extractDominantColorFromRgba(
+        rgba,
+        fallbackCanvas: AppColors.canvas,
+      );
+      expect(extracted, isNotNull);
+      expect(extracted, isNot(AppColors.canvas));
+      final blueHsl = HSLColor.fromColor(extracted!);
+      expect(blueHsl.hue, inInclusiveRange(200, 245));
+
+      // Purely neutral buffer yields null -> fallback to canvas.
+      final neutralRgba = Uint8List.fromList([
+        0, 0, 0, 255,
+        255, 255, 255, 255,
+        128, 128, 128, 255,
+      ]);
+      expect(
+        VodAmbientColorExtractor.extractDominantColorFromRgba(
+          neutralRgba,
+          fallbackCanvas: AppColors.canvas,
+        ),
+        isNull,
+      );
+
+      // Calibration guarantees WCAG AA (>= 4.5:1) against ink, inkSecondary and inkMuted across hues.
+      for (final hue in const [0.0, 45.0, 60.0, 120.0, 210.0, 300.0]) {
+        final vivid = HSLColor.fromAHSL(1.0, hue, 0.95, 0.55).toColor();
+        final calibrated = VodAmbientColorExtractor.calibrateAmbientColor(
+          vivid,
+          canvas: AppColors.canvas,
+        );
+        expect(contrast(AppColors.ink, calibrated), greaterThanOrEqualTo(4.5));
+        expect(
+          contrast(AppColors.inkSecondary, calibrated),
+          greaterThanOrEqualTo(4.5),
+        );
+        expect(
+          contrast(AppColors.inkMuted, calibrated),
+          greaterThanOrEqualTo(4.5),
+        );
+      }
+
+      // Empty URL returns noop subscription without throwing.
+      var called = false;
+      final sub = VodAmbientColorExtractor.resolveUrl(
+        '',
+        fallbackCanvas: AppColors.canvas,
+        onResolved: (_) => called = true,
+      );
+      expect(sub.isDisposed, isTrue);
+      expect(called, isFalse);
+
+      // LRU cache evicts the least-recently-used entry once > 64 URLs are stored.
+      VodAmbientColorExtractor.clearCache();
+      for (var i = 0; i < VodAmbientColorExtractor.maxCacheEntries; i++) {
+        VodAmbientColorExtractor.seedCacheForTest(
+          'https://art.test/$i.jpg',
+          AppColors.canvas,
+          AppColors.surface,
+        );
+      }
+      expect(
+        VodAmbientColorExtractor.cacheLength,
+        VodAmbientColorExtractor.maxCacheEntries,
+      );
+      // Touch entry 0 so entry 1 becomes the oldest LRU entry.
+      expect(
+        VodAmbientColorExtractor.cached(
+          'https://art.test/0.jpg',
+          AppColors.canvas,
+        ),
+        AppColors.surface,
+      );
+      VodAmbientColorExtractor.seedCacheForTest(
+        'https://art.test/64.jpg',
+        AppColors.canvas,
+        AppColors.surfaceElevated,
+      );
+      expect(
+        VodAmbientColorExtractor.cacheLength,
+        VodAmbientColorExtractor.maxCacheEntries,
+      );
+      expect(
+        VodAmbientColorExtractor.cached(
+          'https://art.test/1.jpg',
+          AppColors.canvas,
+        ),
+        isNull,
+      );
+      expect(
+        VodAmbientColorExtractor.cached(
+          'https://art.test/0.jpg',
+          AppColors.canvas,
+        ),
+        AppColors.surface,
+      );
+    });
+
+    test('VodAmbientColorSubscription detaches ImageStreamListener safely on dispose and on error', () {
+      final completer = _TrackingCompleter();
+      final provider = _TrackingImageProvider(completer);
+      var resolvedCount = 0;
+
+      final sub = VodAmbientColorExtractor.resolveProvider(
+        provider,
+        fallbackCanvas: AppColors.canvas,
+        onResolved: (_) => resolvedCount++,
+      );
+      final beforeDispose = completer.activeListenerCount;
+      expect(beforeDispose, greaterThanOrEqualTo(1));
+
+      sub.dispose();
+      expect(completer.activeListenerCount, beforeDispose - 1);
+      expect(completer.removedCount, greaterThanOrEqualTo(1));
+      expect(resolvedCount, 0);
+
+      // Error path also detaches cleanly without throwing.
+      final errCompleter = _TrackingCompleter();
+      final errProvider = _TrackingImageProvider(errCompleter);
+      VodAmbientColorExtractor.resolveProvider(
+        errProvider,
+        fallbackCanvas: AppColors.canvas,
+        onResolved: (_) => resolvedCount++,
+      );
+      final beforeError = errCompleter.activeListenerCount;
+      expect(beforeError, greaterThanOrEqualTo(1));
+      errCompleter.emitError(Exception('offline'));
+      expect(errCompleter.activeListenerCount, lessThan(beforeError));
+      expect(resolvedCount, 0);
+    });
+
+    testWidgets('VodGlassSurface uses BackdropFilter on mobile/Windows and omits it on Android TV', (tester) async {
+      final prevTv = PlatformCapabilities.isAndroidTv;
+      addTearDown(() => PlatformCapabilities.isAndroidTv = prevTv);
+
+      PlatformCapabilities.isAndroidTv = false;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: VodGlassSurface(
+              palette: VodDetailPalette.mobile,
+              child: Text('Favorito'),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(BackdropFilter), findsOneWidget);
+
+      PlatformCapabilities.isAndroidTv = true;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: VodGlassSurface(
+              palette: VodDetailPalette.tv,
+              focused: true,
+              child: Text('Favorito'),
+            ),
+          ),
+        ),
+      );
+      expect(find.byType(BackdropFilter), findsNothing);
+    });
+
+    testWidgets('VodDetailArtwork uses HD memCacheWidth without disk clamp for Hero and preserves explicit cacheWidth', (tester) async {
+      final prevTv = PlatformCapabilities.isAndroidTv;
+      addTearDown(() => PlatformCapabilities.isAndroidTv = prevTv);
+
+      PlatformCapabilities.isAndroidTv = false;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SizedBox(
+                  height: 200,
+                  child: VodDetailArtwork(
+                    key: Key('hero_art'),
+                    imageUrl: 'https://images.test/hero.jpg',
+                    fallbackTitle: 'Dune',
+                    palette: VodDetailPalette.tv,
+                  ),
+                ),
+                SizedBox(
+                  height: 120,
+                  child: VodDetailArtwork(
+                    key: Key('poster_art'),
+                    imageUrl: 'https://images.test/poster.jpg',
+                    fallbackTitle: 'Dune',
+                    palette: VodDetailPalette.tv,
+                    cacheWidth: 240,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final heroImg = tester.widget<CachedNetworkImage>(
+        find.descendant(
+          of: find.byKey(const Key('hero_art')),
+          matching: find.byType(CachedNetworkImage),
+        ),
+      );
+      expect(heroImg.memCacheWidth, 1600);
+      expect(heroImg.maxWidthDiskCache, isNull);
+      expect(heroImg.filterQuality, FilterQuality.medium);
+
+      final posterImg = tester.widget<CachedNetworkImage>(
+        find.descendant(
+          of: find.byKey(const Key('poster_art')),
+          matching: find.byType(CachedNetworkImage),
+        ),
+      );
+      expect(posterImg.memCacheWidth, 240);
+      expect(posterImg.maxWidthDiskCache, 240);
+
+      PlatformCapabilities.isAndroidTv = true;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              height: 200,
+              child: VodDetailArtwork(
+                key: Key('tv_hero_art'),
+                imageUrl: 'https://images.test/hero-tv.jpg',
+                fallbackTitle: 'Dune',
+                palette: VodDetailPalette.tv,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final tvHeroImg = tester.widget<CachedNetworkImage>(
+        find.descendant(
+          of: find.byKey(const Key('tv_hero_art')),
+          matching: find.byType(CachedNetworkImage),
+        ),
+      );
+      expect(tvHeroImg.memCacheWidth, 1080);
+      expect(tvHeroImg.maxWidthDiskCache, isNull);
+      expect(tvHeroImg.filterQuality, FilterQuality.medium);
+    });
+
+    testWidgets('MobileMovieDetailSheet renders edge-to-edge Hero, centered metadata/actions, and single rating bar below synopsis', (tester) async {
+      await _setSurface(tester, const Size(412, 915));
+      final movie = _movie(resumeSec: 600, durationSec: 7200);
+      final repo = _DetailRepo(movies: [movie]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(_DetailController.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(412, 915),
+                padding: EdgeInsets.only(top: 44, bottom: 24),
+              ),
+              child: MobileMovieDetailSheet(
+                movie: movie,
+                onPlay: (_, {bool resume = true}) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Edge-to-edge Hero reaches top y=0 (no SafeArea pushing it down).
+      final artRect = tester.getRect(find.byType(VodDetailArtwork).first);
+      expect(artRect.top, 0.0);
+
+      // Circular glass back button sits at topInset + 8 (44 + 8 = 52) and is 40x40.
+      final backRect = tester.getRect(find.byType(VodDetailBackButton));
+      expect(backRect.top, closeTo(52.0, 1.0));
+      expect(backRect.width, closeTo(40.0, 0.5));
+      expect(backRect.height, closeTo(40.0, 0.5));
+
+      // Centered title, cleaned 2-line metadata, no redundant 'Película' or duplicate rating.
+      final titleMark = tester.widget<VodDetailTitleMark>(
+        find.byType(VodDetailTitleMark),
+      );
+      expect(titleMark.alignment, Alignment.center);
+      expect(titleMark.textAlign, TextAlign.center);
+
+      final metaRow = tester.widget<VodDetailMetaRow>(
+        find.byType(VodDetailMetaRow),
+      );
+      expect(metaRow.alignment, WrapAlignment.center);
+      expect(find.text('2 h 35 min'), findsOneWidget);
+      expect(find.text('Ciencia ficción, Aventura'), findsOneWidget);
+      expect(find.text('Película'), findsNothing);
+      // Rating 8.4 appears only once (in MultiSourceRatingBreakdown below synopsis).
+      expect(find.text('8.4'), findsOneWidget);
+
+      final synopsisRect = tester.getRect(find.byType(VodExpandableSynopsis));
+      final ratingRect = tester.getRect(find.byType(MultiSourceRatingBreakdown));
+      expect(ratingRect.top, greaterThanOrEqualTo(synopsisRect.bottom));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('MobileSeriesDetailSheet renders edge-to-edge Hero, centered metadata/genres and no Serie suffix', (tester) async {
+      await _setSurface(tester, const Size(412, 915));
+      final repo = _DetailRepo(
+        episodes: [
+          _episode(id: 1, episode: 1),
+          _episode(id: 2, episode: 2),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(_DetailController.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: MediaQuery(
+              data: const MediaQueryData(
+                size: Size(412, 915),
+                padding: EdgeInsets.only(top: 44, bottom: 24),
+              ),
+              child: MobileSeriesDetailSheet(
+                series: _series,
+                onPlayEpisode: (_, _) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final artRect = tester.getRect(find.byType(VodDetailArtwork).first);
+      expect(artRect.top, 0.0);
+      final backRect = tester.getRect(find.byType(VodDetailBackButton));
+      expect(backRect.top, closeTo(52.0, 1.0));
+      expect(backRect.width, closeTo(40.0, 0.5));
+      expect(find.text('Drama, Crimen'), findsOneWidget);
+      expect(find.text('Serie'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('MovieDetailDialog uses horizontal ambient vignette and clean 2-line metadata on TV/Windows', (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      final movie = _movie();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(_DetailRepo(movies: [movie])),
+            kromaControllerProvider.overrideWith(_DetailController.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(body: MovieDetailDialog(movie: movie)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrim = tester.widget<VodDetailHeroScrim>(
+        find.byType(VodDetailHeroScrim),
+      );
+      expect(scrim.horizontalVignette, isTrue);
+      expect(find.text('2 h 35 min'), findsOneWidget);
+      expect(find.text('Ciencia ficción, Aventura'), findsOneWidget);
+      expect(find.text('Película'), findsNothing);
+      // Rating appears once in MultiSourceRatingBreakdown, never duplicated in VodDetailMetaRow.
+      expect(find.text('8.4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
+
+class _TrackingCompleter extends ImageStreamCompleter {
+  int activeListenerCount = 0;
+  int removedCount = 0;
+
+  @override
+  void addListener(ImageStreamListener listener) {
+    activeListenerCount++;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(ImageStreamListener listener) {
+    removedCount++;
+    activeListenerCount = math.max(0, activeListenerCount - 1);
+    super.removeListener(listener);
+  }
+
+  void emitError(Object error) {
+    reportError(exception: error, silent: true);
+  }
+}
+
+class _TrackingImageProvider extends ImageProvider<_TrackingImageProvider> {
+  final _TrackingCompleter completer;
+
+  const _TrackingImageProvider(this.completer);
+
+  @override
+  Future<_TrackingImageProvider> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<_TrackingImageProvider>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _TrackingImageProvider key,
+    ImageDecoderCallback decode,
+  ) =>
+      completer;
 }
 
 class _FakePhotoResolver extends PersonPhotoResolver {
