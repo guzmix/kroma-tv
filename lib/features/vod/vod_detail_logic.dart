@@ -24,6 +24,21 @@ class VodDetailLogic {
   );
   static final RegExp _epLeadingSep = RegExp(r'^[\s\-–—:|·•]+');
   static final RegExp _epTrailingSep = RegExp(r'[\s\-–—:|·•]+$');
+  static final RegExp _hmsDurationRe = RegExp(r'^(\d{1,2}):(\d{2}):(\d{2})$');
+  static final RegExp _hoursMinsDurationRe = RegExp(
+    r'^(\d+)\s*h(?:r|rs|our|ours|ora|oras)?(?:\s*(\d+)\s*m(?:in|ins|inutos?)?)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _minsOnlyDurationRe = RegExp(
+    r'^(\d+)\s*(?:m|min|mins|minuto|minutos)?$',
+    caseSensitive: false,
+  );
+  static final RegExp _zeroDurationRe = RegExp(
+    r'^(?:0+|0{1,2}:0{2}(?::0{2})?|0+\s*(?:h|hr|hrs|m|min|mins|s|sec|seg))$',
+    caseSensitive: false,
+  );
+  static final RegExp _genreSepRe = RegExp(r'[,·/|;•]+');
+  static final RegExp _multiSpaceRe = RegExp(r'\s+');
 
   static String moviePrimaryCta(VodItem movie) =>
       movie.hasResume ? 'Continuar' : 'Reproducir';
@@ -180,24 +195,92 @@ class VodDetailLogic {
     return null;
   }
 
+  static String _formatMinutesHuman(int totalMinutes) {
+    final h = totalMinutes ~/ 60;
+    final m = totalMinutes % 60;
+    if (h > 0 && m > 0) return '$h h $m min';
+    if (h > 0) return '$h h';
+    return '$m min';
+  }
+
+  /// Formats raw runtime strings (`"02:30:00"`, `"01:05:12"`, `"155 min"`,
+  /// `"155"`, `"2h 15m"`) or [durationSec] into natural human duration text
+  /// (`"2 h 30 min"`, `"1 h 5 min"`, `"45 min"`, `"2 h"`).
+  static String? formatHumanDuration({String? runtime, int durationSec = 0}) {
+    final raw = (runtime ?? '').replaceAll(_multiSpaceRe, ' ').trim();
+    if (raw.isNotEmpty) {
+      final hms = _hmsDurationRe.firstMatch(raw);
+      if (hms != null) {
+        final h = int.parse(hms.group(1)!);
+        final m = int.parse(hms.group(2)!);
+        final s = int.parse(hms.group(3)!);
+        final totalMins = h * 60 + m + (s >= 30 ? 1 : 0);
+        if (totalMins > 0) return _formatMinutesHuman(totalMins);
+      } else {
+        final hm = _hoursMinsDurationRe.firstMatch(raw);
+        if (hm != null) {
+          final h = int.parse(hm.group(1)!);
+          final m = int.tryParse(hm.group(2) ?? '') ?? 0;
+          final totalMins = h * 60 + m;
+          if (totalMins > 0) return _formatMinutesHuman(totalMins);
+        } else {
+          final minsMatch = _minsOnlyDurationRe.firstMatch(raw);
+          if (minsMatch != null) {
+            final mins = int.parse(minsMatch.group(1)!);
+            if (mins > 0) return _formatMinutesHuman(mins);
+          } else if (!_zeroDurationRe.hasMatch(raw)) {
+            return raw;
+          }
+        }
+      }
+    }
+
+    if (durationSec > 0) {
+      final totalMins = (durationSec / 60).round();
+      if (totalMins > 0) return _formatMinutesHuman(totalMins);
+    }
+
+    return null;
+  }
+
+  static String? _formatGenresLine(String? rawGenres, String canonicalGenre) {
+    final raw = (rawGenres ?? '').trim();
+    if (raw.isNotEmpty) {
+      final seen = <String>{};
+      final parts = <String>[];
+      for (final piece in raw.split(_genreSepRe)) {
+        final clean = piece.replaceAll(_multiSpaceRe, ' ').trim();
+        if (clean.isEmpty) continue;
+        if (seen.add(clean.toLowerCase())) {
+          parts.add(clean);
+        }
+      }
+      if (parts.isNotEmpty) return parts.join(', ');
+    }
+    final canonical = canonicalGenre.trim();
+    if (canonical.isNotEmpty && canonical != 'Otros') {
+      return canonical;
+    }
+    return null;
+  }
+
+  static String? movieGenresLine(VodItem movie) =>
+      _formatGenresLine(movie.genres, movie.canonicalGenre);
+
+  static String? seriesGenresLine(SeriesSummary series) =>
+      _formatGenresLine(series.genres, series.canonicalGenre);
+
   static List<String> movieMetaItems(VodItem movie) {
     final badge = qualityBadge(movie.title);
+    final duration = formatHumanDuration(
+      runtime: movie.runtime,
+      durationSec: movie.durationSec,
+    );
     return <String>[
       if (movie.year != null) '${movie.year}',
-      if (movie.runtime != null && movie.runtime!.trim().isNotEmpty)
-        movie.runtime!.trim(),
-      if (movie.durationSec > 0 &&
-          (movie.runtime == null || movie.runtime!.trim().isEmpty))
-        formatClock(movie.durationSec),
-      if (movie.rating != null && movie.rating! > 0)
-        movie.rating!.toStringAsFixed(1),
+      ?duration,
       ?badge,
       if (movie.platform != 'Otros') movie.platform,
-      if (movie.genres != null && movie.genres!.trim().isNotEmpty)
-        movie.genres!.trim()
-      else if (movie.canonicalGenre != 'Otros')
-        movie.canonicalGenre,
-      'Película',
     ];
   }
 
@@ -205,6 +288,7 @@ class VodDetailLogic {
     SeriesSummary series, {
     required int seasonCount,
     required int episodeCount,
+    bool includeRating = true,
   }) {
     final seasons = seasonCount > 0 ? seasonCount : series.seasonCount;
     final episodes = episodeCount > 0 ? episodeCount : series.episodeCount;
@@ -213,14 +297,9 @@ class VodDetailLogic {
       if (seasons > 0)
         '$seasons ${seasons == 1 ? 'temporada' : 'temporadas'}',
       if (episodes > 0) '$episodes ep.',
-      if (series.rating != null && series.rating! > 0)
+      if (includeRating && series.rating != null && series.rating! > 0)
         series.rating!.toStringAsFixed(1),
       if (series.platform != 'Otros') series.platform,
-      if (series.genres != null && series.genres!.trim().isNotEmpty)
-        series.genres!.trim()
-      else if (series.canonicalGenre != 'Otros')
-        series.canonicalGenre,
-      'Serie',
     ];
   }
 
@@ -236,14 +315,16 @@ class VodDetailLogic {
     final codec = codecBadge(title);
     final audio = audioBadge(title);
     final container = containerBadge(streamUrl);
+    final duration = formatHumanDuration(
+      runtime: runtime,
+      durationSec: durationSec,
+    );
     return <String>[
       ?quality,
       ?codec,
       ?audio,
       ?container,
-      if (runtime != null && runtime.trim().isNotEmpty) runtime.trim(),
-      if (durationSec > 0 && (runtime == null || runtime.trim().isEmpty))
-        formatClock(durationSec),
+      ?duration,
       if (platform != null && platform != 'Otros') platform,
       if (isValidImdbId(imdbId)) imdbId!.trim(),
     ];

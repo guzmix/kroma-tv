@@ -113,7 +113,12 @@ class MobileMoviesTab extends ConsumerWidget {
                             : null,
                       ))
                 : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      8,
+                      14,
+                      24 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 3,
@@ -241,7 +246,12 @@ class MobileSeriesTab extends ConsumerWidget {
                             : null,
                       ))
                 : GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
+                    padding: EdgeInsets.fromLTRB(
+                      14,
+                      8,
+                      14,
+                      24 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: 3,
@@ -497,7 +507,12 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
         );
       }
       return ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 4, 12, 24),
+        padding: EdgeInsets.fromLTRB(
+          16,
+          4,
+          12,
+          24 + MediaQuery.paddingOf(context).bottom,
+        ),
         itemCount: _favChannels.length,
         itemExtent: 64,
         itemBuilder: (_, index) {
@@ -582,7 +597,12 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
         );
       }
       return GridView.builder(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+        padding: EdgeInsets.fromLTRB(
+          14,
+          4,
+          14,
+          24 + MediaQuery.paddingOf(context).bottom,
+        ),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,
           childAspectRatio: 0.54,
@@ -613,7 +633,12 @@ class _MobileFavoritesTabState extends ConsumerState<MobileFavoritesTab> {
       );
     }
     return GridView.builder(
-      padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+      padding: EdgeInsets.fromLTRB(
+        14,
+        4,
+        14,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 3,
         childAspectRatio: 0.54,

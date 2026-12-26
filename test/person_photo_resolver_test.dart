@@ -35,7 +35,7 @@ void main() {
     expect(resolver.cachedUrl('Bryan Cranston'), url);
   });
 
-  test('TVMaze falls back to medium when original is missing and Wikipedia upgrades small thumbs to 480px', () async {
+  test('TVMaze falls back to medium when original is missing and Wikipedia upgrades small thumbs to official 500px bucket', () async {
     final resolver = PersonPhotoResolver(
       httpClient: MockClient((req) async {
         if (req.url.host == 'api.tvmaze.com') {
@@ -78,10 +78,31 @@ void main() {
     );
     expect(
       await resolver.resolve('Wiki Actor'),
-      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/480px-Actor.jpg',
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/500px-Actor.jpg',
     );
 
-    // Direct helper checks: keeps >=480px and non-thumb URLs untouched
+    // Direct helper checks: snaps non-bucket widths up to official buckets and caps at 1280px.
+    expect(
+      PersonPhotoResolver.upgradeWikimediaThumbUrl(
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/220px-Actor.jpg',
+        minWidth: 480,
+      ),
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/500px-Actor.jpg',
+    );
+    expect(
+      PersonPhotoResolver.upgradeWikimediaThumbUrl(
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/330px-Actor.jpg',
+        minWidth: 700,
+      ),
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/960px-Actor.jpg',
+    );
+    expect(
+      PersonPhotoResolver.upgradeWikimediaThumbUrl(
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/330px-Actor.jpg',
+        minWidth: 2000,
+      ),
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/1280px-Actor.jpg',
+    );
     expect(
       PersonPhotoResolver.upgradeWikimediaThumbUrl(
         'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/640px-Actor.jpg',
@@ -128,13 +149,12 @@ void main() {
     expect(hosts, ['api.tvmaze.com', 'en.wikipedia.org', 'es.wikipedia.org']);
   });
 
-  test('does not permanently cache null after a transient network failure',
+  test('does not permanently cache null after transient network failures across sources',
       () async {
-    var calls = 0;
+    var offline = true;
     final resolver = PersonPhotoResolver(
       httpClient: MockClient((req) async {
-        calls++;
-        if (calls == 1) {
+        if (offline) {
           throw http.ClientException('offline');
         }
         return http.Response(
@@ -155,11 +175,143 @@ void main() {
     expect(await resolver.resolve('Zendaya'), isNull);
     expect(resolver.hasResolved('Zendaya'), isFalse);
 
+    offline = false;
     expect(
       await resolver.resolve('Zendaya'),
       'https://static.tvmaze.com/zendaya.jpg',
     );
-    expect(calls, 2);
+    expect(resolver.hasResolved('Zendaya'), isTrue);
+  });
+
+  test('continues to Wikipedia when TVMaze returns a transient 429/500 error',
+      () async {
+    final hosts = <String>[];
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        hosts.add(req.url.host);
+        if (req.url.host == 'api.tvmaze.com') {
+          return http.Response('rate limited', 429);
+        }
+        if (req.url.host == 'en.wikipedia.org') {
+          return http.Response(
+            jsonEncode({
+              'thumbnail': {
+                'source':
+                    'https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Justine_Triet.jpg/330px-Justine_Triet.jpg',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      }),
+    );
+
+    final url = await resolver.resolve('Justine Triet');
+    expect(
+      url,
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/1/12/Justine_Triet.jpg/500px-Justine_Triet.jpg',
+    );
+    expect(resolver.hasResolved('Justine Triet'), isTrue);
+    expect(hosts, ['api.tvmaze.com', 'en.wikipedia.org']);
+  });
+
+  test('matches hyphenated/accented names flexibly and falls back to IMDb suggestion with UX360 optimization',
+      () async {
+    final hosts = <String>[];
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        hosts.add(req.url.host);
+        if (req.url.host == 'api.tvmaze.com') {
+          if (req.url.queryParameters['q'] == 'Timothee Chalamet') {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode([
+                  {
+                    'score': 1.0,
+                    'person': {
+                      'name': 'Timothée Chalamet',
+                      'image': {
+                        'original': 'https://static.tvmaze.com/timothee.jpg',
+                      },
+                    },
+                  },
+                ]),
+              ),
+              200,
+              headers: const {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response('[]', 200);
+        }
+        if (req.url.host == 'en.wikipedia.org' ||
+            req.url.host == 'es.wikipedia.org') {
+          return http.Response('missing', 404);
+        }
+        if (req.url.host == 'v3.sg.media-imdb.com') {
+          return http.Response(
+            jsonEncode({
+              'd': [
+                {
+                  'id': 'tt17009710',
+                  'l': 'Milo Machado-Graner',
+                  'i': {
+                    'imageUrl': 'https://m.media-amazon.com/images/M/wrong_title._V1_.jpg',
+                  },
+                },
+                {
+                  'id': 'nm12765432',
+                  'l': 'Milo Machado-Graner',
+                  'i': {
+                    'imageUrl':
+                        'https://m.media-amazon.com/images/M/MV5BMiloHeadshot._V1_.jpg',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response('missing', 404);
+      }),
+    );
+
+    // Accent-flexible match on TVMaze.
+    expect(
+      await resolver.resolve('Timothee Chalamet'),
+      'https://static.tvmaze.com/timothee.jpg',
+    );
+
+    hosts.clear();
+    // Hyphen-flexible match on IMDb suggestion fallback + UX360 rewrite.
+    final miloUrl = await resolver.resolve('Milo Machado Graner');
+    expect(
+      miloUrl,
+      'https://m.media-amazon.com/images/M/MV5BMiloHeadshot._V1_UX360_.jpg',
+    );
+    expect(
+      hosts,
+      [
+        'api.tvmaze.com',
+        'en.wikipedia.org',
+        'es.wikipedia.org',
+        'v3.sg.media-imdb.com',
+      ],
+    );
+
+    // Direct helper leaves non-Amazon or already-sized URLs untouched.
+    expect(
+      PersonPhotoResolver.optimizeImdbImageUrl(
+        'https://m.media-amazon.com/images/M/abc._V1_UX360_.jpg',
+      ),
+      'https://m.media-amazon.com/images/M/abc._V1_UX360_.jpg',
+    );
+    expect(
+      PersonPhotoResolver.optimizeImdbImageUrl(
+        'https://cdn.example.com/photo._V1_.jpg',
+      ),
+      'https://cdn.example.com/photo._V1_.jpg',
+    );
   });
 
   test('deduplicates in-flight lookups and bounds concurrency', () async {

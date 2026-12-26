@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'package:kroma_tv/core/constants/app_constants.dart';
+import 'package:kroma_tv/core/utils/platform_capabilities.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
@@ -13,6 +14,7 @@ import 'package:kroma_tv/features/mobile/mobile_fullscreen_player.dart';
 import 'package:kroma_tv/features/mobile/mobile_live_tv_tab.dart';
 import 'package:kroma_tv/features/mobile/mobile_shell.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_detail_widgets.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _StubPlatformPlayer extends PlatformPlayer {
@@ -444,6 +446,71 @@ void main() {
           maxNavHeight: 120,
           minBodyHeight: 700,
         );
+      },
+    );
+
+    testWidgets(
+      'usa cápsula flotante VodGlassSurface con BackdropFilter, extendBody=true y eleva el toast sobre el dock',
+      (tester) async {
+        final prevTv = PlatformCapabilities.isAndroidTv;
+        PlatformCapabilities.isAndroidTv = false;
+        addTearDown(() => PlatformCapabilities.isAndroidTv = prevTv);
+
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            groups: _sampleGroups,
+            visibleChannels: const [_sampleChannel, _sampleChannel2],
+            statusToast: 'Lista sincronizada',
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              iptvRepositoryProvider.overrideWithValue(_FakeIptvRepository()),
+              sportsScheduleProvider.overrideWith(() => _NoopSportsNotifier()),
+            ],
+            child: const MaterialApp(
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: Size(390, 844),
+                  padding: EdgeInsets.only(bottom: 24),
+                  viewPadding: EdgeInsets.only(bottom: 24),
+                ),
+                child: KromaMobileShell(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final scaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+        expect(scaffold.extendBody, isTrue);
+
+        final navBar = find.byKey(const Key('mobile_bottom_nav_bar'));
+        expect(
+          find.descendant(of: navBar, matching: find.byType(VodGlassSurface)),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: navBar, matching: find.byType(BackdropFilter)),
+          findsOneWidget,
+        );
+
+        final toastFinder = find.byKey(const Key('mobile_status_toast'));
+        expect(toastFinder, findsOneWidget);
+        final toastRect = tester.getRect(toastFinder);
+        final navRect = tester.getRect(navBar);
+        expect(toastRect.bottom, lessThanOrEqualTo(navRect.top + 4.0));
+        expect(tester.takeException(), isNull);
       },
     );
   });

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
@@ -103,8 +104,16 @@ class VodDetailArtwork extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final url = imageUrl?.trim() ?? '';
-    final resolvedCacheWidth =
-        cacheWidth ?? (PlatformCapabilities.isAndroid ? 720 : 1280);
+    final isHero = cacheWidth == null;
+    final resolvedCacheWidth = cacheWidth ??
+        (PlatformCapabilities.isAndroidTv
+            ? 1080
+            : (PlatformCapabilities.isAndroid ? 1200 : 1600));
+    final filterQuality = isHero
+        ? FilterQuality.medium
+        : (PlatformCapabilities.isAndroid
+            ? FilterQuality.low
+            : FilterQuality.medium);
     if (url.startsWith('file://')) {
       final file = File(url.substring(7));
       if (file.existsSync()) {
@@ -114,6 +123,7 @@ class VodDetailArtwork extends StatelessWidget {
           width: double.infinity,
           height: double.infinity,
           cacheWidth: resolvedCacheWidth,
+          filterQuality: filterQuality,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => _fallback(),
         );
@@ -126,10 +136,8 @@ class VodDetailArtwork extends StatelessWidget {
         width: double.infinity,
         height: double.infinity,
         memCacheWidth: resolvedCacheWidth,
-        maxWidthDiskCache: resolvedCacheWidth,
-        filterQuality: PlatformCapabilities.isAndroid
-            ? FilterQuality.low
-            : FilterQuality.medium,
+        maxWidthDiskCache: isHero ? null : cacheWidth,
+        filterQuality: filterQuality,
         fadeInDuration: PlatformCapabilities.isAndroid
             ? Duration.zero
             : const Duration(milliseconds: 140),
@@ -153,24 +161,163 @@ class VodDetailArtwork extends StatelessWidget {
 
 class VodDetailHeroScrim extends StatelessWidget {
   final VodDetailPalette palette;
+  final Color? ambientColor;
+  final bool horizontalVignette;
 
-  const VodDetailHeroScrim({super.key, required this.palette});
+  const VodDetailHeroScrim({
+    super.key,
+    required this.palette,
+    this.ambientColor,
+    this.horizontalVignette = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    final base = ambientColor ?? palette.canvas;
+    final vertical = DecoratedBox(
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          stops: const [0.0, 0.42, 0.78, 1.0],
+          stops: const [0.0, 0.38, 0.76, 1.0],
           colors: [
-            palette.canvas.withValues(alpha: 0.18),
-            palette.canvas.withValues(alpha: 0.42),
-            palette.canvas.withValues(alpha: 0.88),
-            palette.canvas,
+            base.withValues(alpha: 0.16),
+            base.withValues(alpha: 0.40),
+            base.withValues(alpha: 0.88),
+            base,
           ],
         ),
+      ),
+    );
+    if (!horizontalVignette) return vertical;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        vertical,
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              stops: const [0.0, 0.46, 0.78, 1.0],
+              colors: [
+                base.withValues(alpha: 0.74),
+                base.withValues(alpha: 0.36),
+                base.withValues(alpha: 0.08),
+                Colors.transparent,
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Adaptive Liquid Glass pill/circular surface.
+///
+/// Uses [BackdropFilter] blur on mobile and Windows, and omits [BackdropFilter]
+/// completely on Android TV / Fire TV to preserve 60 fps D-pad fluidity.
+class VodGlassSurface extends StatelessWidget {
+  final Widget child;
+  final VodDetailPalette palette;
+  final Color? tintColor;
+  final BorderRadius? borderRadius;
+  final bool circular;
+  final EdgeInsetsGeometry? padding;
+  final double? width;
+  final double? height;
+  final bool focused;
+  final bool highlighted;
+  final bool active;
+  final Color? activeColor;
+
+  const VodGlassSurface({
+    super.key,
+    required this.child,
+    required this.palette,
+    this.tintColor,
+    this.borderRadius,
+    this.circular = false,
+    this.padding,
+    this.width,
+    this.height,
+    this.focused = false,
+    this.highlighted = false,
+    this.active = false,
+    this.activeColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isTv = PlatformCapabilities.isAndroidTv;
+    final resolvedRadius = circular
+        ? BorderRadius.circular(AppRadii.pill)
+        : (borderRadius ?? BorderRadius.circular(AppRadii.pill));
+    final accent = activeColor ?? palette.accent;
+    final baseTint = tintColor ?? palette.surfaceElevated;
+
+    final Color fill;
+    if (isTv) {
+      fill = active
+          ? Color.alphaBlend(
+              accent.withValues(alpha: 0.22),
+              baseTint.withValues(alpha: 0.82),
+            )
+          : Color.alphaBlend(
+              palette.ink.withValues(
+                alpha: (focused || highlighted) ? 0.14 : 0.08,
+              ),
+              baseTint.withValues(alpha: 0.78),
+            );
+    } else {
+      fill = active
+          ? Color.alphaBlend(
+              accent.withValues(alpha: 0.22),
+              baseTint.withValues(alpha: 0.48),
+            )
+          : Color.alphaBlend(
+              palette.ink.withValues(
+                alpha: (focused || highlighted) ? 0.14 : 0.08,
+              ),
+              baseTint.withValues(alpha: 0.44),
+            );
+    }
+
+    final borderColor = focused
+        ? palette.focusRing
+        : (active
+            ? accent.withValues(alpha: 0.56)
+            : palette.ink.withValues(alpha: highlighted ? 0.22 : 0.18));
+
+    final surface = AnimatedContainer(
+      duration: AppMotion.duration(
+        context,
+        const Duration(milliseconds: 110),
+      ),
+      width: width,
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: fill,
+        borderRadius: resolvedRadius,
+        border: Border.all(
+          color: borderColor,
+          width: focused ? 2.0 : 1.0,
+        ),
+      ),
+      child: child,
+    );
+
+    if (isTv) {
+      return ClipRRect(borderRadius: resolvedRadius, child: surface);
+    }
+
+    return ClipRRect(
+      borderRadius: resolvedRadius,
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: surface,
       ),
     );
   }
@@ -182,6 +329,8 @@ class VodDetailTitleMark extends StatelessWidget {
   final VodDetailPalette palette;
   final double logoHeight;
   final double titleSize;
+  final AlignmentGeometry alignment;
+  final TextAlign textAlign;
 
   const VodDetailTitleMark({
     super.key,
@@ -190,6 +339,8 @@ class VodDetailTitleMark extends StatelessWidget {
     required this.palette,
     this.logoHeight = 72,
     this.titleSize = 32,
+    this.alignment = Alignment.centerLeft,
+    this.textAlign = TextAlign.start,
   });
 
   @override
@@ -197,7 +348,7 @@ class VodDetailTitleMark extends StatelessWidget {
     final url = logoUrl?.trim() ?? '';
     if (url.startsWith('file://') || url.startsWith('http')) {
       return Align(
-        alignment: Alignment.centerLeft,
+        alignment: alignment,
         child: SizedBox(
           height: logoHeight,
           child: _LogoOrTitle(
@@ -205,11 +356,21 @@ class VodDetailTitleMark extends StatelessWidget {
             title: title,
             palette: palette,
             titleSize: titleSize,
+            alignment: alignment,
+            textAlign: textAlign,
           ),
         ),
       );
     }
-    return _TitleText(title: title, palette: palette, titleSize: titleSize);
+    return Align(
+      alignment: alignment,
+      child: _TitleText(
+        title: title,
+        palette: palette,
+        titleSize: titleSize,
+        textAlign: textAlign,
+      ),
+    );
   }
 }
 
@@ -218,12 +379,16 @@ class _LogoOrTitle extends StatefulWidget {
   final String title;
   final VodDetailPalette palette;
   final double titleSize;
+  final AlignmentGeometry alignment;
+  final TextAlign textAlign;
 
   const _LogoOrTitle({
     required this.url,
     required this.title,
     required this.palette,
     required this.titleSize,
+    required this.alignment,
+    required this.textAlign,
   });
 
   @override
@@ -235,11 +400,14 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedAlignment =
+        widget.alignment.resolve(Directionality.of(context));
     if (_failed) {
       return _TitleText(
         title: widget.title,
         palette: widget.palette,
         titleSize: widget.titleSize,
+        textAlign: widget.textAlign,
       );
     }
     if (widget.url.startsWith('file://')) {
@@ -249,12 +417,13 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
           title: widget.title,
           palette: widget.palette,
           titleSize: widget.titleSize,
+          textAlign: widget.textAlign,
         );
       }
       return Image.file(
         file,
         fit: BoxFit.contain,
-        alignment: Alignment.centerLeft,
+        alignment: resolvedAlignment,
         cacheHeight: 180,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) {
@@ -265,6 +434,7 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
             title: widget.title,
             palette: widget.palette,
             titleSize: widget.titleSize,
+            textAlign: widget.textAlign,
           );
         },
       );
@@ -272,7 +442,7 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
     return CachedNetworkImage(
       imageUrl: widget.url,
       fit: BoxFit.contain,
-      alignment: Alignment.centerLeft,
+      alignment: resolvedAlignment,
       memCacheHeight: 180,
       maxHeightDiskCache: 220,
       fadeInDuration: PlatformCapabilities.isAndroid
@@ -283,11 +453,13 @@ class _LogoOrTitleState extends State<_LogoOrTitle> {
         title: widget.title,
         palette: widget.palette,
         titleSize: widget.titleSize,
+        textAlign: widget.textAlign,
       ),
       placeholder: (_, _) => _TitleText(
         title: widget.title,
         palette: widget.palette,
         titleSize: widget.titleSize,
+        textAlign: widget.textAlign,
       ),
     );
   }
@@ -297,11 +469,13 @@ class _TitleText extends StatelessWidget {
   final String title;
   final VodDetailPalette palette;
   final double titleSize;
+  final TextAlign textAlign;
 
   const _TitleText({
     required this.title,
     required this.palette,
     required this.titleSize,
+    required this.textAlign,
   });
 
   @override
@@ -310,6 +484,7 @@ class _TitleText extends StatelessWidget {
       title,
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
+      textAlign: textAlign,
       style: TextStyle(
         fontFamily: AppFonts.display,
         fontSize: titleSize,
@@ -324,17 +499,20 @@ class _TitleText extends StatelessWidget {
 class VodDetailMetaRow extends StatelessWidget {
   final List<String> items;
   final VodDetailPalette palette;
+  final WrapAlignment alignment;
 
   const VodDetailMetaRow({
     super.key,
     required this.items,
     required this.palette,
+    this.alignment = WrapAlignment.start,
   });
 
   @override
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
     return Wrap(
+      alignment: alignment,
       spacing: 10,
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -359,6 +537,38 @@ class VodDetailMetaRow extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+/// Clean secondary genre line placed directly under [VodDetailMetaRow].
+class VodDetailGenresLine extends StatelessWidget {
+  final String? genres;
+  final VodDetailPalette palette;
+  final TextAlign textAlign;
+
+  const VodDetailGenresLine({
+    super.key,
+    required this.genres,
+    required this.palette,
+    this.textAlign = TextAlign.start,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final text = genres?.trim() ?? '';
+    if (text.isEmpty) return const SizedBox.shrink();
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      textAlign: textAlign,
+      style: TextStyle(
+        fontFamily: AppFonts.sans,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w400,
+        color: palette.inkMuted,
+      ),
     );
   }
 }
@@ -463,6 +673,7 @@ class VodDetailActionButton extends StatelessWidget {
   final VoidCallback? onFocused;
   final FocusNode? focusNode;
   final Color? activeColor;
+  final Color? ambientColor;
 
   const VodDetailActionButton({
     super.key,
@@ -477,6 +688,7 @@ class VodDetailActionButton extends StatelessWidget {
     this.onFocused,
     this.focusNode,
     this.activeColor,
+    this.ambientColor,
   });
 
   @override
@@ -484,53 +696,54 @@ class VodDetailActionButton extends StatelessWidget {
     final accent = activeColor ?? palette.accent;
 
     Widget buildFace(bool highlighted, bool focused) {
-      final bg = primary
-          ? palette.ink
-          : (active
-              ? accent.withValues(alpha: 0.18)
-              : (focused || highlighted
-                  ? palette.surfaceLift
-                  : palette.ink.withValues(alpha: 0.06)));
-      final fg = primary
-          ? palette.canvas
-          : (active ? accent : palette.ink);
-      return AnimatedContainer(
-        duration: AppMotion.duration(
-          context,
-          const Duration(milliseconds: 110),
-        ),
-        padding: EdgeInsets.symmetric(
-          horizontal: primary ? 16 : 12,
-          vertical: primary ? 10 : 8,
-        ),
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(AppRadii.md),
-          border: Border.all(
-            color: focused
-                ? palette.focusRing
-                : (active ? accent.withValues(alpha: 0.55) : Colors.transparent),
-            width: focused ? 2 : 1,
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: primary ? 20 : 17, color: fg),
-            const SizedBox(width: 6),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: fg,
-              ),
+      final fg = primary ? palette.canvas : (active ? accent : palette.ink);
+      final content = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: primary ? 21 : 17, color: fg),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: primary ? 14 : 13,
+              fontWeight: FontWeight.w600,
+              color: fg,
             ),
-          ],
-        ),
+          ),
+        ],
+      );
+
+      if (primary) {
+        return AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 110),
+          ),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
+          decoration: BoxDecoration(
+            color: palette.ink,
+            borderRadius: BorderRadius.circular(AppRadii.pill),
+            border: Border.all(
+              color: focused ? palette.accent : Colors.transparent,
+              width: focused ? 2.0 : 1.0,
+            ),
+          ),
+          child: content,
+        );
+      }
+
+      return VodGlassSurface(
+        palette: palette,
+        tintColor: ambientColor,
+        padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
+        focused: focused,
+        highlighted: highlighted,
+        active: active,
+        activeColor: accent,
+        child: content,
       );
     }
 
@@ -1510,36 +1723,42 @@ class VodTechnicalFooter extends StatelessWidget {
 class VodDetailBackButton extends StatelessWidget {
   final VodDetailPalette palette;
   final VoidCallback onBack;
+  final Color? ambientColor;
 
   const VodDetailBackButton({
     super.key,
     required this.palette,
     required this.onBack,
+    this.ambientColor,
   });
 
   @override
   Widget build(BuildContext context) {
-    Widget face(bool focused) {
-      return Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: palette.canvas.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(AppRadii.md),
-          border: Border.all(
-            color: focused ? palette.focusRing : palette.hairlineStrong,
-            width: focused ? 1.6 : 1,
-          ),
+    Widget face(bool highlighted, bool focused) {
+      return VodGlassSurface(
+        palette: palette,
+        tintColor: ambientColor,
+        circular: true,
+        width: 40,
+        height: 40,
+        focused: focused,
+        highlighted: highlighted,
+        child: Center(
+          child: Icon(Icons.arrow_back_rounded, size: 20, color: palette.ink),
         ),
-        child: Icon(Icons.arrow_back_rounded, size: 20, color: palette.ink),
       );
     }
 
     if (!palette.tvFocus) {
-      return GestureDetector(onTap: onBack, child: face(false));
+      return GestureDetector(
+        onTap: onBack,
+        behavior: HitTestBehavior.opaque,
+        child: face(false, false),
+      );
     }
     return TvFocusable(
       onTap: onBack,
-      builder: (context, highlighted, focused) => face(focused),
+      builder: (context, highlighted, focused) => face(highlighted, focused),
     );
   }
 }

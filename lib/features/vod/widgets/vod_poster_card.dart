@@ -85,6 +85,7 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
   final int voteCount;
   final bool loading;
   final bool compact;
+  final WrapAlignment alignment;
 
   const MultiSourceRatingBreakdown({
     super.key,
@@ -95,6 +96,7 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
     this.voteCount = 0,
     this.loading = false,
     this.compact = false,
+    this.alignment = WrapAlignment.start,
   });
 
   static String formatVotes(int votes) {
@@ -118,6 +120,7 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
     final score = compositeRating;
 
     return Wrap(
+      alignment: alignment,
       spacing: compact ? 14 : 18,
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,

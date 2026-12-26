@@ -495,9 +495,14 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
           ),
         ),
         if (providerGroups.isEmpty)
-          const SliverPadding(
-            padding: EdgeInsets.fromLTRB(16, 28, 16, 24),
-            sliver: SliverToBoxAdapter(
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              28,
+              16,
+              24 + MediaQuery.paddingOf(context).bottom,
+            ),
+            sliver: const SliverToBoxAdapter(
               child: Text(
                 'No hay grupos de canales cargados.',
                 textAlign: TextAlign.center,
@@ -511,7 +516,12 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
           )
         else
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              24 + MediaQuery.paddingOf(context).bottom,
+            ),
             sliver: SliverList.builder(
               itemCount: providerGroups.length,
               itemBuilder: (_, index) {
@@ -636,7 +646,12 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                   onAction: () => _goToPane(_paneGroups),
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 12, 24),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    12,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   itemCount: channels.length,
                   itemExtent: 64,
                   itemBuilder: (_, index) {
@@ -1054,7 +1069,12 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                   ),
                 )
               : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    16,
+                    24 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   itemCount: dayPrograms.length,
                   separatorBuilder: (_, _) => const Divider(
                     height: 1,

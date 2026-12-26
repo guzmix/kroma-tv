@@ -32,10 +32,21 @@ class PersonPhotoResolver {
   final String userAgent;
 
   static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static final RegExp _personPunctuationRegex = RegExp(r"[-–—'’`]+");
   static final RegExp _imdbIdRegex = RegExp(r'^tt\d+$');
+  static final RegExp _imdbPersonIdRegex = RegExp(r'^nm\d+$');
+  static final RegExp _imdbV1SuffixRegex =
+      RegExp(r'\._V1_\.jpg$', caseSensitive: false);
   static final RegExp _wikidataQidRegex = RegExp(r'^Q\d+$');
   static final RegExp _wikimediaThumbWidthRegex =
       RegExp(r'(/thumb/.+/)(\d+)(px-[^/]+)$', caseSensitive: false);
+  static const List<int> wikimediaThumbBuckets = <int>[
+    250,
+    330,
+    500,
+    960,
+    1280,
+  ];
   static const int _maxPrefetchedShows = 120;
   static const int _maxWorkCharacterEntries = 150;
 
@@ -56,6 +67,17 @@ class PersonPhotoResolver {
 
   static String cacheKey(String name) =>
       name.trim().toLowerCase().replaceAll(_multiSpaceRegex, ' ');
+
+  /// Normalizes person names for flexible matching across sources by folding
+  /// diacritics and treating hyphens/apostrophes as spaces (e.g.
+  /// `"Milo Machado Graner"` matches `"Milo Machado-Graner"`).
+  static String normalizePersonNameForMatch(String name) {
+    final folded = ChannelNameNormalizer.foldForSearch(name.trim());
+    return folded
+        .replaceAll(_personPunctuationRegex, ' ')
+        .replaceAll(_multiSpaceRegex, ' ')
+        .trim();
+  }
 
   static bool isHttpsUrl(String? raw) {
     final uri = Uri.tryParse((raw ?? '').trim());
@@ -311,29 +333,47 @@ class PersonPhotoResolver {
     await _acquireSlot();
     try {
       if (_cache.containsKey(key)) return cachedUrl(name);
+      var hadTransientFailure = false;
 
       final tvMaze = await _lookupTvMaze(name);
       if (tvMaze.transientFailure) {
-        return _cache[key];
-      }
-      if (tvMaze.url != null) {
+        hadTransientFailure = true;
+      } else if (tvMaze.url != null) {
         _store(key, tvMaze.url);
         return _cache[key];
       }
 
       final wikiEn = await _lookupWikipedia(name, language: 'en');
-      if (wikiEn.transientFailure) return _cache[key];
-      if (wikiEn.url != null) {
+      if (wikiEn.transientFailure) {
+        hadTransientFailure = true;
+      } else if (wikiEn.url != null) {
         _store(key, wikiEn.url);
         return _cache[key];
       }
 
       final wikiEs = await _lookupWikipedia(name, language: 'es');
-      if (wikiEs.transientFailure) return _cache[key];
+      if (wikiEs.transientFailure) {
+        hadTransientFailure = true;
+      } else if (wikiEs.url != null) {
+        _store(key, wikiEs.url);
+        return _cache[key];
+      }
+
+      final imdb = await _lookupImdbPerson(name);
+      if (imdb.transientFailure) {
+        hadTransientFailure = true;
+      } else if (imdb.url != null) {
+        _store(key, imdb.url);
+        return _cache[key];
+      }
+
+      if (hadTransientFailure) {
+        return _cache[key];
+      }
 
       // Confirmed miss across all sources: cache the empty result unless a
       // concurrent prefetch already stored a valid photo.
-      _store(key, wikiEs.url);
+      _store(key, null);
       return _cache[key];
     } finally {
       _releaseSlot();
@@ -357,12 +397,15 @@ class PersonPhotoResolver {
       if (decoded is! List || decoded.isEmpty) {
         return const _LookupResult.miss();
       }
-      final wanted = cacheKey(name);
+      final wanted = normalizePersonNameForMatch(name);
       for (final row in decoded) {
         if (row is! Map || row['person'] is! Map) continue;
         final person = row['person'] as Map;
         final candidate = (person['name']?.toString() ?? '').trim();
-        if (candidate.isEmpty || cacheKey(candidate) != wanted) continue;
+        if (candidate.isEmpty ||
+            normalizePersonNameForMatch(candidate) != wanted) {
+          continue;
+        }
         final url = _imageFromTvMaze(person['image']);
         return url == null ? const _LookupResult.miss() : _LookupResult.hit(url);
       }
@@ -371,6 +414,73 @@ class PersonPhotoResolver {
       AppLog.swallowed('PersonPhotoResolver: TVMaze people search', e, st);
       return const _LookupResult.transient();
     }
+  }
+
+  Future<_LookupResult> _lookupImdbPerson(String name) async {
+    try {
+      final uri = Uri.parse(
+        'https://v3.sg.media-imdb.com/suggestion/x/${Uri.encodeComponent(name)}.json',
+      );
+      requestCount++;
+      final resp = await _client
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/json',
+              'User-Agent': userAgent,
+            },
+          )
+          .timeout(timeout);
+      if (resp.statusCode == 404) return const _LookupResult.miss();
+      if (resp.statusCode != 200) {
+        AppLog.warn('PersonPhotoResolver: IMDb person HTTP ${resp.statusCode}');
+        return const _LookupResult.transient();
+      }
+      final decoded = jsonDecode(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+      final entries = decoded is Map ? decoded['d'] : null;
+      if (entries is! List || entries.isEmpty) {
+        return const _LookupResult.miss();
+      }
+      final wanted = normalizePersonNameForMatch(name);
+      for (final item in entries) {
+        if (item is! Map) continue;
+        final id = (item['id']?.toString() ?? '').trim();
+        if (!_imdbPersonIdRegex.hasMatch(id)) continue;
+        final label = (item['l']?.toString() ?? '').trim();
+        if (label.isEmpty || normalizePersonNameForMatch(label) != wanted) {
+          continue;
+        }
+        final imageObj = item['i'];
+        final rawUrl =
+            imageObj is Map ? imageObj['imageUrl']?.toString().trim() : null;
+        if (isHttpsUrl(rawUrl)) {
+          return _LookupResult.hit(optimizeImdbImageUrl(rawUrl!));
+        }
+      }
+      return const _LookupResult.miss();
+    } catch (e, st) {
+      AppLog.swallowed('PersonPhotoResolver: IMDb suggestion person', e, st);
+      return const _LookupResult.transient();
+    }
+  }
+
+  /// Rewrites raw multi-MB `m.media-amazon.com` IMDb headshots ending in
+  /// `._V1_.jpg` to lightweight `._V1_UX360_.jpg` thumbnails.
+  static String optimizeImdbImageUrl(String url) {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.toLowerCase() != 'm.media-amazon.com') {
+      return url;
+    }
+    if (!_imdbV1SuffixRegex.hasMatch(uri.path)) return url;
+    final upgradedPath = uri.path.replaceFirst(
+      _imdbV1SuffixRegex,
+      '._V1_UX360_.jpg',
+    );
+    return uri.replace(path: upgradedPath).toString();
   }
 
   Future<_LookupResult> _lookupWikipedia(
@@ -413,11 +523,19 @@ class PersonPhotoResolver {
     }
   }
 
+  static int _officialWikimediaBucket(int minWidth) {
+    for (final bucket in wikimediaThumbBuckets) {
+      if (bucket >= minWidth) return bucket;
+    }
+    return wikimediaThumbBuckets.last;
+  }
+
   /// Upgrades undersized Wikimedia thumbnail URLs (`/thumb/.../<N>px-...`) to
-  /// [minWidth]px so cast avatars stay sharp without downloading multi-MB raw
-  /// originals. Leaves non-thumb URLs and thumbnails already `>= minWidth`
-  /// untouched.
-  static String upgradeWikimediaThumbUrl(String url, {int minWidth = 480}) {
+  /// an official Wikimedia thumbnail bucket (`>= minWidth`, default `500px`,
+  /// capped at `1280px`) so cast avatars stay sharp without triggering HTTP 400
+  /// on non-standard sizes. Leaves non-thumb URLs and thumbnails already
+  /// `>= targetWidth` untouched.
+  static String upgradeWikimediaThumbUrl(String url, {int minWidth = 500}) {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.scheme != 'https') return url;
     final host = uri.host.toLowerCase();
@@ -427,11 +545,12 @@ class PersonPhotoResolver {
     final match = _wikimediaThumbWidthRegex.firstMatch(uri.path);
     if (match == null) return url;
     final currentWidth = int.tryParse(match.group(2) ?? '');
-    if (currentWidth == null || currentWidth >= minWidth) return url;
+    final targetWidth = _officialWikimediaBucket(minWidth);
+    if (currentWidth == null || currentWidth >= targetWidth) return url;
     final upgradedPath = uri.path.replaceRange(
       match.start,
       match.end,
-      '${match.group(1)}$minWidth${match.group(3)}',
+      '${match.group(1)}$targetWidth${match.group(3)}',
     );
     return uri.replace(path: upgradedPath).toString();
   }
