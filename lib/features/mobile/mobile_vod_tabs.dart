@@ -1043,16 +1043,33 @@ class _MobileLatestQualityShelf extends StatelessWidget {
           child: Row(
             children: [
               const Flexible(
-                child: Text(
-                  'Últimas novedades',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
-                    color: MobileColors.ink,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Últimas novedades',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w600,
+                        color: MobileColors.ink,
+                      ),
+                    ),
+                    Text(
+                      'Estrenos populares',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: MobileColors.inkMuted,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
