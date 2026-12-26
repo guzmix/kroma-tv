@@ -328,7 +328,11 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
         ),
 
         SliverToBoxAdapter(
-          child: SizedBox(height: widget.isMobile ? 28 : 40),
+          child: SizedBox(
+            height: widget.isMobile
+                ? 28 + MediaQuery.paddingOf(context).bottom
+                : 40,
+          ),
         ),
       ],
     );

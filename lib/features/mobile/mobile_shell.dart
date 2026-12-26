@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,6 +13,7 @@ import '../account/account_dialog.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../sports/sports_provider.dart';
 import '../sports/sports_tab_view.dart';
+import '../vod/widgets/vod_detail_widgets.dart';
 import 'mobile_fullscreen_player.dart';
 import 'mobile_home_tab.dart';
 import 'mobile_live_tv_tab.dart';
@@ -231,6 +233,7 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
       },
       child: Scaffold(
         backgroundColor: MobileColors.canvas,
+        extendBody: true,
         body: Stack(
           children: [
             IndexedStack(
@@ -328,10 +331,10 @@ class _MobileBottomNavBar extends StatelessWidget {
           end: Alignment.bottomCenter,
           colors: [
             MobileColors.canvas.withValues(alpha: 0.0),
-            MobileColors.canvas.withValues(alpha: 0.92),
-            MobileColors.canvas,
+            MobileColors.canvas.withValues(alpha: 0.42),
+            MobileColors.canvas.withValues(alpha: 0.72),
           ],
-          stops: const [0.0, 0.35, 1.0],
+          stops: const [0.0, 0.55, 1.0],
         ),
       ),
       child: SafeArea(
@@ -346,77 +349,84 @@ class _MobileBottomNavBar extends StatelessWidget {
                 compact ? 8 : 12,
                 8,
               ),
-              child: Container(
-                height: 52,
-                padding: const EdgeInsets.all(4),
+              child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: MobileColors.surface,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: MobileColors.hairlineStrong,
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_home'),
-                      icon: Icons.home_outlined,
-                      activeIcon: Icons.home_rounded,
-                      label: 'Inicio',
-                      selected: activeTab == MobileNavTab.home,
-                      compact: compact,
-                      onTap: () => onSelect(MobileNavTab.home),
-                    ),
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_sports'),
-                      icon: Icons.sports_soccer_outlined,
-                      activeIcon: Icons.sports_soccer_rounded,
-                      label: 'Deportes',
-                      selected: activeTab == MobileNavTab.sports,
-                      compact: compact,
-                      onTap: () => onSelect(MobileNavTab.sports),
-                    ),
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_liveTv'),
-                      icon: Icons.live_tv_outlined,
-                      activeIcon: Icons.live_tv_rounded,
-                      label: 'TV',
-                      selected: activeTab == MobileNavTab.liveTv,
-                      compact: compact,
-                      showLiveIndicator: true,
-                      onTap: () => onSelect(MobileNavTab.liveTv),
-                    ),
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_movies'),
-                      icon: Icons.movie_outlined,
-                      activeIcon: Icons.movie_rounded,
-                      label: 'Películas',
-                      selected: activeTab == MobileNavTab.movies,
-                      compact: compact,
-                      onTap: () => onSelect(MobileNavTab.movies),
-                    ),
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_series'),
-                      icon: Icons.video_library_outlined,
-                      activeIcon: Icons.video_library_rounded,
-                      label: 'Series',
-                      selected: activeTab == MobileNavTab.series,
-                      compact: compact,
-                      onTap: () => onSelect(MobileNavTab.series),
-                    ),
-                    _NavItem(
-                      itemKey: const Key('mobile_nav_favorites'),
-                      icon: Icons.star_outline_rounded,
-                      activeIcon: Icons.star_rounded,
-                      label: 'Favoritos',
-                      selected: activeTab == MobileNavTab.favorites,
-                      compact: compact,
-                      onTap: () => onSelect(MobileNavTab.favorites),
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  boxShadow: [
+                    BoxShadow(
+                      color: MobileColors.canvas.withValues(alpha: 0.48),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
                     ),
                   ],
+                ),
+                child: VodGlassSurface(
+                  palette: VodDetailPalette.mobile,
+                  tintColor: MobileColors.surface,
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  height: 54,
+                  padding: const EdgeInsets.all(4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_home'),
+                        icon: Icons.home_outlined,
+                        activeIcon: Icons.home_rounded,
+                        label: 'Inicio',
+                        selected: activeTab == MobileNavTab.home,
+                        compact: compact,
+                        onTap: () => onSelect(MobileNavTab.home),
+                      ),
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_sports'),
+                        icon: Icons.sports_soccer_outlined,
+                        activeIcon: Icons.sports_soccer_rounded,
+                        label: 'Deportes',
+                        selected: activeTab == MobileNavTab.sports,
+                        compact: compact,
+                        onTap: () => onSelect(MobileNavTab.sports),
+                      ),
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_liveTv'),
+                        icon: Icons.live_tv_outlined,
+                        activeIcon: Icons.live_tv_rounded,
+                        label: 'TV',
+                        selected: activeTab == MobileNavTab.liveTv,
+                        compact: compact,
+                        showLiveIndicator: true,
+                        onTap: () => onSelect(MobileNavTab.liveTv),
+                      ),
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_movies'),
+                        icon: Icons.movie_outlined,
+                        activeIcon: Icons.movie_rounded,
+                        label: 'Películas',
+                        selected: activeTab == MobileNavTab.movies,
+                        compact: compact,
+                        onTap: () => onSelect(MobileNavTab.movies),
+                      ),
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_series'),
+                        icon: Icons.video_library_outlined,
+                        activeIcon: Icons.video_library_rounded,
+                        label: 'Series',
+                        selected: activeTab == MobileNavTab.series,
+                        compact: compact,
+                        onTap: () => onSelect(MobileNavTab.series),
+                      ),
+                      _NavItem(
+                        itemKey: const Key('mobile_nav_favorites'),
+                        icon: Icons.star_outline_rounded,
+                        activeIcon: Icons.star_rounded,
+                        label: 'Favoritos',
+                        selected: activeTab == MobileNavTab.favorites,
+                        compact: compact,
+                        onTap: () => onSelect(MobileNavTab.favorites),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -483,7 +493,7 @@ class _NavItem extends StatelessWidget {
           child: InkWell(
             key: itemKey,
             onTap: onTap,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(AppRadii.pill),
             splashColor: MobileColors.accent.withValues(alpha: 0.14),
             highlightColor: MobileColors.accent.withValues(alpha: 0.08),
             child: AnimatedContainer(
@@ -500,12 +510,12 @@ class _NavItem extends StatelessWidget {
               ),
               decoration: BoxDecoration(
                 color: selected
-                    ? MobileColors.accent.withValues(alpha: 0.16)
+                    ? MobileColors.accent.withValues(alpha: 0.20)
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(AppRadii.pill),
                 border: Border.all(
                   color: selected
-                      ? MobileColors.accent.withValues(alpha: 0.40)
+                      ? MobileColors.accent.withValues(alpha: 0.48)
                       : Colors.transparent,
                   width: 1,
                 ),
@@ -619,13 +629,18 @@ class _MobileStatusToastOverlay extends ConsumerWidget {
       kromaControllerProvider.select((s) => s.statusToast),
     );
     if (toast == null) return const SizedBox.shrink();
+    final bottomOffset = math.max(
+      76.0 + MediaQuery.viewPaddingOf(context).bottom,
+      MediaQuery.paddingOf(context).bottom + 12.0,
+    );
     return Positioned(
       left: 20,
       right: 20,
-      bottom: 14,
+      bottom: bottomOffset,
       child: IgnorePointer(
         child: Center(
           child: Container(
+            key: const Key('mobile_status_toast'),
             padding: const EdgeInsets.symmetric(
               horizontal: 14,
               vertical: 9,

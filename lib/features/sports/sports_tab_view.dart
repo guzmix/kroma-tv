@@ -239,7 +239,13 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             ),
           ],
 
-          const SliverToBoxAdapter(child: SizedBox(height: 28)),
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: widget.isMobile
+                  ? 28 + MediaQuery.paddingOf(context).bottom
+                  : 28,
+            ),
+          ),
         ],
       ],
     );
