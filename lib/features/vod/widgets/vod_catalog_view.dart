@@ -456,9 +456,14 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             .toList();
     final curatedShelves = _getCuratedShelves(home, ctrl);
 
+    final hasLatest = widget.isSeries
+        ? home.latestQualitySeries.isNotEmpty
+        : home.latestQualityMovies.isNotEmpty;
+
     // Deterministic vertical shelf order so every ↓ / ↑ lands on index 0 (leftmost item)
     final shelfOrder = <String>[
       if (home.continueWatching.isNotEmpty) 'continue',
+      if (hasLatest) 'latest',
       if ((widget.isSeries ? home.topSeries.length : home.topMovies.length) > 0)
         'top25',
       for (final s in curatedShelves) s.id,
@@ -544,6 +549,92 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                     }
                   },
                   onRemove: () => ctrl.removeFromContinueWatching(item),
+                );
+              },
+            ),
+          ),
+
+        // 2b. Latest Quality Releases ("Últimas novedades")
+        if (hasLatest)
+          SliverToBoxAdapter(
+            child: NuvioHorizontalShelf(
+              key: const Key('vod_latest_quality_shelf'),
+              title: 'Últimas novedades',
+              eyebrowTag: 'Estrenos destacados',
+              badgeText: _latestQualityBadgeText(home),
+              height: metrics.shelfHeight,
+              itemScrollStep: metrics.shelfCardWidth * 3.2,
+              focusHandle: _handleFor('latest'),
+              onMoveUp: moveUpFor('latest'),
+              onMoveDown: moveDownFor('latest'),
+              itemCount: widget.isSeries
+                  ? home.latestQualitySeries.length
+                  : home.latestQualityMovies.length,
+              itemBuilder: (_, idx) {
+                if (widget.isSeries) {
+                  final s = home.latestQualitySeries[idx];
+                  return VodPosterCard(
+                    title: s.seriesName,
+                    posterUrl: s.posterUrl,
+                    backdropUrl: s.backdropUrl,
+                    plot: s.plot,
+                    genres: s.genres ??
+                        (s.canonicalGenre != 'Otros'
+                            ? s.canonicalGenre
+                            : null),
+                    year: s.year,
+                    rating: VodTaxonomy.effectiveQualityRating(
+                      s.rating,
+                      s.imdbRating,
+                      s.tmdbRating,
+                    ),
+                    metadataFetched: s.metadataFetched &&
+                        (s.castNames != null && s.castNames!.isNotEmpty),
+                    topCenterPill: s.seasonCount > 1
+                        ? '${s.seasonCount} temp.'
+                        : null,
+                    subtitleExtra: s.platform != 'Otros' ? s.platform : null,
+                    isFavorite: s.isFavorite,
+                    collapsedWidth: metrics.shelfCardWidth,
+                    expandedWidth:
+                        (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                    onTap: () => _openSeriesDetail(s),
+                    onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                    onNeedMetadata: () => ctrl.enrichSeriesIfNeeded(
+                      s,
+                      fetchCastIfMissing: true,
+                    ),
+                  );
+                }
+                final m = home.latestQualityMovies[idx];
+                final qBadge = ChannelNameNormalizer.extractBadgeFromName(
+                  m.title,
+                );
+                return VodPosterCard(
+                  title: m.cleanTitle,
+                  posterUrl: m.posterUrl,
+                  backdropUrl: m.backdropUrl,
+                  plot: m.plot,
+                  genres: m.genres ??
+                      (m.canonicalGenre != 'Otros' ? m.canonicalGenre : null),
+                  year: m.year,
+                  rating: VodTaxonomy.effectiveQualityRating(
+                    m.rating,
+                    m.imdbRating,
+                    m.tmdbRating,
+                  ),
+                  metadataFetched: m.metadataFetched &&
+                      (m.castNames != null && m.castNames!.isNotEmpty),
+                  topCenterPill: qBadge,
+                  subtitleExtra: m.platform != 'Otros' ? m.platform : null,
+                  watchProgress: m.watchProgress,
+                  isFavorite: m.isFavorite,
+                  collapsedWidth: metrics.shelfCardWidth,
+                  expandedWidth:
+                      (metrics.shelfCardWidth * 2.02).clamp(310.0, 360.0),
+                  onTap: () => _openMovieDetail(m),
+                  onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                  onNeedMetadata: () => ctrl.enrichMovieIfNeeded(m),
                 );
               },
             ),
@@ -885,6 +976,23 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     );
   }
 
+  String _latestQualityBadgeText(VodHomeData home) {
+    if (!widget.isSeries) {
+      return 'Lo más reciente · Nota ≥ 6.5';
+    }
+    final hasBelowPrimary = home.latestQualitySeries.any((s) {
+      final r = VodTaxonomy.effectiveQualityRating(
+        s.rating,
+        s.imdbRating,
+        s.tmdbRating,
+      );
+      return r != null && r < VodTaxonomy.latestSeriesMinRating;
+    });
+    return hasBelowPrimary
+        ? 'Lo más reciente · Nota ≥ 6.5'
+        : 'Lo más reciente · Nota ≥ 7.0';
+  }
+
   int _dailySeed(int salt) {
     final now = DateTime.now();
     return now.year * 10000 + now.month * 100 + now.day + salt * 97;
@@ -1075,14 +1183,16 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       eyebrowTag: 'Plan ligero',
     );
 
-    addIfEnough(
-      'mood_fresh',
-      'Recién salidas del horno',
-      'Estrenos recientes para descubrir hoy',
-      pool.where((m) => m.year != null && m.year! >= curYear - 2).toList(),
-      4,
-      eyebrowTag: 'Recién llegadas',
-    );
+    if (home.latestQualityMovies.isEmpty) {
+      addIfEnough(
+        'mood_fresh',
+        'Recién salidas del horno',
+        'Estrenos recientes para descubrir hoy',
+        pool.where((m) => m.year != null && m.year! >= curYear - 2).toList(),
+        4,
+        eyebrowTag: 'Recién llegadas',
+      );
+    }
 
     addIfEnough(
       'mood_dark',
@@ -1264,14 +1374,16 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       eyebrowTag: 'Modo relax',
     );
 
-    addIfEnough(
-      'mood_fresh_series',
-      'Lo más nuevo para empezar hoy',
-      'Estrenos recientes de tu catálogo',
-      pool.where((s) => s.year != null && s.year! >= curYear - 2).toList(),
-      15,
-      eyebrowTag: 'Estrenos',
-    );
+    if (home.latestQualitySeries.isEmpty) {
+      addIfEnough(
+        'mood_fresh_series',
+        'Lo más nuevo para empezar hoy',
+        'Estrenos recientes de tu catálogo',
+        pool.where((s) => s.year != null && s.year! >= curYear - 2).toList(),
+        15,
+        eyebrowTag: 'Estrenos',
+      );
+    }
 
     addIfEnough(
       'mood_gems_series',
