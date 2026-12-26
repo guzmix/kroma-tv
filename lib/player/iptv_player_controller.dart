@@ -23,6 +23,7 @@ import '../data/models/vod_item.dart';
 import '../data/repositories/iptv_repository.dart';
 import '../data/services/account_sync_service.dart';
 import '../data/services/episode_segments_service.dart';
+import '../data/services/latest_releases_popularity_service.dart';
 import '../data/services/media_metadata_service.dart';
 import '../data/services/stremio_addon_service.dart';
 import '../data/services/vod_taxonomy.dart';
@@ -509,6 +510,8 @@ class KromaController extends Notifier<KromaAppState> {
   @visibleForTesting
   http.Client? debugAddonHttpClientOverride;
   @visibleForTesting
+  LatestReleasesPopularityService? debugLatestPopularityServiceOverride;
+  @visibleForTesting
   bool debugSkipBoot = false;
   @visibleForTesting
   void Function(String property, String value)? debugPropertySetter;
@@ -588,6 +591,11 @@ class KromaController extends Notifier<KromaAppState> {
   bool _seriesHomeLiteLoaded = false;
   bool _seriesHomeLoaded = false;
   bool _seriesExplorerLoaded = false;
+  final Set<String> _popularLatestHydratedKeys = {};
+
+  LatestReleasesPopularityService get _latestPopularityService =>
+      debugLatestPopularityServiceOverride ??
+      LatestReleasesPopularityService.instance;
   bool _mobileMoviesTabActive = false;
   bool _mobileSeriesTabActive = false;
   bool _moviesExplorerRequested = false;
@@ -1432,6 +1440,9 @@ class KromaController extends Notifier<KromaAppState> {
     _seriesHomeLiteLoaded = false;
     _seriesHomeLoaded = false;
     _seriesExplorerLoaded = false;
+    if (!silent || playlistChanged || playlists.isEmpty) {
+      _popularLatestHydratedKeys.clear();
+    }
     if (playlists.isEmpty) {
       if (!_mobileMoviesTabActive) _moviesExplorerRequested = false;
       if (!_mobileSeriesTabActive) _seriesExplorerRequested = false;
@@ -1761,6 +1772,22 @@ class KromaController extends Notifier<KromaAppState> {
           visibleMovies: movies,
           isLoadingMovies: false,
         );
+        if (needsHome && !liteOnly && home != null) {
+          final hasMovies = (mCnt ?? state.moviesTotalCount) > 0 ||
+              home.latestQualityMovies.isNotEmpty ||
+              home.topMovies.isNotEmpty;
+          if (hasMovies) {
+            unawaited(
+              _hydratePopularLatestReleases(
+                MediaContentType.movie,
+                plId,
+                token,
+                todayKey,
+                forceRefresh: forceRefresh,
+              ),
+            );
+          }
+        }
         if (mCnt != null && sCnt != null) {
           if (mCnt == 0 && sCnt == 0 && state.playlists.isNotEmpty) {
             unawaited(_autoHydrateExistingPlaylistsVod(state.playlists, plId));
@@ -1907,6 +1934,22 @@ class KromaController extends Notifier<KromaAppState> {
           visibleSeries: series,
           isLoadingSeries: false,
         );
+        if (needsHome && !liteOnly && home != null) {
+          final hasSeries = (sCnt ?? state.seriesTotalCount) > 0 ||
+              home.latestQualitySeries.isNotEmpty ||
+              home.topSeries.isNotEmpty;
+          if (hasSeries) {
+            unawaited(
+              _hydratePopularLatestReleases(
+                MediaContentType.series,
+                plId,
+                token,
+                todayKey,
+                forceRefresh: forceRefresh,
+              ),
+            );
+          }
+        }
       } finally {
         if (!_isDisposed &&
             token == _reloadToken &&
@@ -1925,6 +1968,105 @@ class KromaController extends Notifier<KromaAppState> {
         _seriesLoadInFlight = null;
       }
     }
+  }
+
+  Future<void> _hydratePopularLatestReleases(
+    MediaContentType type,
+    int? playlistId,
+    int token,
+    int dayKey, {
+    bool forceRefresh = false,
+  }) async {
+    if (_isDisposed ||
+        token != _reloadToken ||
+        state.activePlaylistId != playlistId) {
+      return;
+    }
+    final cacheKey = '${type.name}|${playlistId ?? 'all'}|$dayKey';
+    if (!forceRefresh && _popularLatestHydratedKeys.contains(cacheKey)) {
+      return;
+    }
+    _popularLatestHydratedKeys.add(cacheKey);
+
+    try {
+      final popular = await _latestPopularityService.fetchPopularLatest(type);
+      if (_isDisposed ||
+          token != _reloadToken ||
+          state.activePlaylistId != playlistId ||
+          popular.isEmpty) {
+        return;
+      }
+
+      if (type == MediaContentType.movie) {
+        final current = state.movieHomeData.latestQualityMovies;
+        final resolved = await _repo.resolvePopularLatestMovies(
+          popular,
+          playlistId: playlistId,
+          fallbackPool: current,
+        );
+        if (_isDisposed ||
+            token != _reloadToken ||
+            state.activePlaylistId != playlistId ||
+            resolved.isEmpty) {
+          return;
+        }
+        if (!_sameLatestMovies(state.movieHomeData.latestQualityMovies, resolved)) {
+          state = state.copyWith(
+            movieHomeData: state.movieHomeData.withLatestQuality(
+              latestQualityMovies: resolved,
+            ),
+          );
+        }
+      } else if (type == MediaContentType.series) {
+        final current = state.seriesHomeData.latestQualitySeries;
+        final resolved = await _repo.resolvePopularLatestSeries(
+          popular,
+          playlistId: playlistId,
+          fallbackPool: current,
+        );
+        if (_isDisposed ||
+            token != _reloadToken ||
+            state.activePlaylistId != playlistId ||
+            resolved.isEmpty) {
+          return;
+        }
+        if (!_sameLatestSeries(state.seriesHomeData.latestQualitySeries, resolved)) {
+          state = state.copyWith(
+            seriesHomeData: state.seriesHomeData.withLatestQuality(
+              latestQualitySeries: resolved,
+            ),
+          );
+        }
+      }
+    } catch (e, st) {
+      AppLog.swallowed('vod.hydrate_popular_latest', e, st);
+    }
+  }
+
+  static bool _sameLatestMovies(List<VodItem> a, List<VodItem> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].normalizedTitle != b[i].normalizedTitle ||
+          a[i].rating != b[i].rating ||
+          a[i].imdbRating != b[i].imdbRating) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _sameLatestSeries(List<SeriesSummary> a, List<SeriesSummary> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].seriesName != b[i].seriesName ||
+          a[i].normalizedTitle != b[i].normalizedTitle ||
+          a[i].rating != b[i].rating ||
+          a[i].imdbRating != b[i].imdbRating) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<void> _autoHydrateExistingPlaylistsVod(

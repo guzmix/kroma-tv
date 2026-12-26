@@ -283,14 +283,304 @@ void main() {
       expect(strictSelected, hasLength(6));
       expect(strictSelected.any((s) => s.seriesName == 'Good 6.8'), isFalse);
     });
+
+    test('prioritizes popular mainstream releases over inflated 9.0 niche and breaks ties daily instead of alphabetically', () {
+      const refYear = 2026;
+      final pool = <SeriesSummary>[
+        _series(
+          name: 'Baki-Dou',
+          year: 2026,
+          rating: 9.0,
+          rankScore: 7.8,
+          genre: 'Animación',
+          platform: 'Netflix',
+        ),
+        _series(
+          name: 'A K-Drama Hit',
+          year: 2026,
+          rating: 9.0,
+          rankScore: 7.8,
+          genre: 'Drama',
+          platform: 'K-Dramas Corea',
+        ),
+        _series(
+          name: 'Off Campus',
+          year: 2026,
+          rating: 7.7,
+          rankScore: 7.1,
+          genre: 'Drama',
+          platform: 'Prime Video',
+        ),
+        _series(
+          name: 'Spider-Noir',
+          year: 2026,
+          rating: 8.0,
+          rankScore: 7.3,
+          genre: 'Acción',
+          platform: 'Prime Video',
+        ),
+        _series(
+          name: 'MobLand',
+          year: 2025,
+          rating: 8.3,
+          rankScore: 7.5,
+          genre: 'Thriller',
+          platform: 'SkyShowtime',
+        ),
+        _series(
+          name: 'La Odisea',
+          year: 2026,
+          rating: 8.4,
+          rankScore: 7.6,
+          genre: 'Acción',
+          platform: 'Otros',
+        ),
+      ];
+
+      final popSignals = <String, LatestPopularitySignal>{
+        'offcampus': const LatestPopularitySignal(rank: 2, imdbScore: 7.7, imdbVotes: 28000),
+        'spidernoir': const LatestPopularitySignal(rank: 1, imdbScore: 8.0, imdbVotes: 45000),
+        'mobland': const LatestPopularitySignal(rank: 3, imdbScore: 8.3, imdbVotes: 55000),
+        'laodisea': const LatestPopularitySignal(rank: 4, imdbScore: 8.4, imdbVotes: 70000),
+      };
+
+      final selected = VodTaxonomy.selectLatestQuality<SeriesSummary>(
+        pool,
+        referenceYear: refYear,
+        keyOf: (s) => s.normalizedTitle,
+        yearOf: (s) => s.year,
+        ratingOf: (s) => VodTaxonomy.effectiveQualityRating(
+          s.rating,
+          s.imdbRating,
+          s.tmdbRating,
+        ),
+        rankScoreOf: (s) => s.rankScore,
+        titleOf: (s) => s.seriesName,
+        groupOf: (s) => s.groupName,
+        genreOf: (s) => s.canonicalGenre,
+        imdbRatingOf: (s) => s.imdbRating,
+        voteCountOf: (s) => s.voteCount,
+        popularityMatchOf: (s) => popSignals[s.normalizedTitle],
+        dateSeed: DateTime(2026, 5, 10),
+        minRating: VodTaxonomy.latestSeriesMinRating,
+      );
+
+      // Top 4 must be exclusively the popular mainstream titles ahead of 9.0 niche entries.
+      expect(
+        selected.take(4).map((s) => s.seriesName).toSet(),
+        {'Spider-Noir', 'Off Campus', 'MobLand', 'La Odisea'},
+      );
+
+      // Verify tied local titles do not fall back to alphabetical order and rotate across days.
+      final tiedPool = [
+        for (final name in ['Alpha', 'Beta', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'])
+          _series(name: name, year: 2026, rating: 7.8, rankScore: 7.5),
+      ];
+      final day1 = VodTaxonomy.selectLatestQuality<SeriesSummary>(
+        tiedPool,
+        referenceYear: refYear,
+        keyOf: (s) => s.normalizedTitle,
+        yearOf: (s) => s.year,
+        ratingOf: (s) => s.rating,
+        rankScoreOf: (s) => s.rankScore,
+        titleOf: (s) => s.seriesName,
+        dateSeed: DateTime(2026, 5, 10),
+        minRating: VodTaxonomy.latestSeriesMinRating,
+      ).map((s) => s.seriesName).toList();
+      final day2 = VodTaxonomy.selectLatestQuality<SeriesSummary>(
+        tiedPool,
+        referenceYear: refYear,
+        keyOf: (s) => s.normalizedTitle,
+        yearOf: (s) => s.year,
+        ratingOf: (s) => s.rating,
+        rankScoreOf: (s) => s.rankScore,
+        titleOf: (s) => s.seriesName,
+        dateSeed: DateTime(2026, 5, 11),
+        minRating: VodTaxonomy.latestSeriesMinRating,
+      ).map((s) => s.seriesName).toList();
+
+      expect(day1, isNot(equals(['Alpha', 'Beta', 'Charlie', 'Delta', 'Echo', 'Foxtrot', 'Golf', 'Hotel'])));
+      expect(day1, isNot(equals(day2)));
+    });
+
+    test('excludes EN/VOSE/LAT foreign tracks, podcasts, compilations, and kids/reality shows', () {
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(title: 'EN - A Beautiful Obsession'),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(title: 'Serie Nueva [VOSE]'),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(title: 'Estreno (LAT)'),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(
+          title: 'Normal Title',
+          groupName: 'Series Latino',
+        ),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(
+          title: 'Heartstopper Forever: The Official Podcast',
+        ),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(
+          title: 'Bluey Compilados',
+          canonicalGenre: 'Infantil',
+        ),
+        isTrue,
+      );
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(
+          title: 'La Isla de las Tentaciones',
+          genres: 'Reality-TV',
+        ),
+        isTrue,
+      );
+      // Normal Spanish titles containing "en" / "de" as words must NOT be excluded.
+      expect(
+        VodTaxonomy.isExcludedFromLatestReleases(
+          title: 'Atrapado en el tiempo',
+          groupName: 'Netflix · Drama',
+          canonicalGenre: 'Drama',
+        ),
+        isFalse,
+      );
+    });
+
+    test('enforces niche diversity quotas (max 2 Animation, max 2 Documentary, max 4 niche total)', () {
+      const refYear = 2026;
+      final pool = <SeriesSummary>[
+        for (var i = 1; i <= 8; i++)
+          _series(
+            name: 'Mainstream $i',
+            year: 2026,
+            rating: 7.6,
+            rankScore: 7.4,
+            genre: 'Drama',
+          ),
+        for (var i = 1; i <= 5; i++)
+          _series(
+            name: 'Anime $i',
+            year: 2026,
+            rating: 8.2,
+            rankScore: 7.9,
+            genre: 'Animación',
+          ),
+        for (var i = 1; i <= 4; i++)
+          _series(
+            name: 'Docu $i',
+            year: 2026,
+            rating: 8.1,
+            rankScore: 7.8,
+            genre: 'Documentales',
+          ),
+        for (var i = 1; i <= 3; i++)
+          _series(
+            name: 'KDrama $i',
+            year: 2026,
+            rating: 8.3,
+            rankScore: 7.9,
+            genre: 'Drama',
+            platform: 'K-Dramas Corea',
+          ),
+      ];
+
+      final selected = VodTaxonomy.selectLatestQuality<SeriesSummary>(
+        pool,
+        referenceYear: refYear,
+        keyOf: (s) => s.normalizedTitle,
+        yearOf: (s) => s.year,
+        ratingOf: (s) => s.rating,
+        rankScoreOf: (s) => s.rankScore,
+        titleOf: (s) => s.seriesName,
+        groupOf: (s) => s.groupName,
+        genreOf: (s) => s.canonicalGenre,
+        dateSeed: DateTime(2026, 5, 10),
+        minRating: VodTaxonomy.latestSeriesMinRating,
+      );
+
+      final animCount = selected.where((s) => s.canonicalGenre == 'Animación').length;
+      final docCount = selected.where((s) => s.canonicalGenre == 'Documentales').length;
+      final nicheCount = selected
+          .where(
+            (s) => VodTaxonomy.isNicheLatestRelease(
+              title: s.seriesName,
+              groupName: s.groupName,
+              canonicalGenre: s.canonicalGenre,
+            ),
+          )
+          .length;
+
+      expect(animCount, lessThanOrEqualTo(2));
+      expect(docCount, lessThanOrEqualTo(2));
+      expect(nicheCount, lessThanOrEqualTo(4));
+      expect(selected.where((s) => s.seriesName.startsWith('Mainstream')).length, 8);
+    });
+
+    test('suppresses ambiguous short classic acclaim for >=2024 releases and shrinks inflated 9.0 without votes', () {
+      // Documentary "León" (2026) must NOT inherit Léon (1994)'s 8.88 acclaim.
+      final leon2026 = VodTaxonomy.computeRankScore(
+        cleanTitle: 'León',
+        rawGroup: 'Documentales',
+        normalizedTitle: 'leon',
+        compositeRating: 7.5,
+        year: 2026,
+      );
+      final leon1994 = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Léon',
+        rawGroup: 'Acción',
+        normalizedTitle: 'leon',
+        compositeRating: 8.5,
+        year: 1994,
+      );
+      expect(leon2026, lessThan(7.5));
+      expect(leon1994, greaterThan(8.5));
+
+      // Modern acclaimed titles >= 2024 retain their acclaim.
+      final anora2024 = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Anora',
+        rawGroup: 'Drama',
+        normalizedTitle: 'anora',
+        compositeRating: 7.9,
+        year: 2024,
+      );
+      expect(anora2024, greaterThan(8.2));
+
+      // Unverified Xtream 9.0 with 0 votes must rank BELOW a real 8.3 title.
+      final inflated90 = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Estreno Desconocido',
+        rawGroup: 'Series',
+        compositeRating: 9.0,
+        voteCount: 0,
+        year: 2026,
+      );
+      final real83 = VodTaxonomy.computeRankScore(
+        cleanTitle: 'Serie Real Aclamada',
+        rawGroup: 'Series',
+        compositeRating: 8.3,
+        imdbRating: 8.3,
+        voteCount: 45000,
+        year: 2026,
+      );
+      expect(inflated90, lessThan(real83));
+    });
   });
 
   group('VodHomeData propagation', () {
-    test('preserves and updates latestQualityMovies and latestQualitySeries across copy helpers', () {
+    test('preserves and updates latestQualityMovies and latestQualitySeries across copy helpers and prunes items whose enriched rating drops below floor', () {
       final m1 = _movie(id: 10, title: 'Estreno A', year: 2026, rating: 7.8);
+      final m2 = _movie(id: 11, title: 'Estreno B', year: 2026, rating: 7.4);
       final s1 = _series(name: 'Serie Nueva', year: 2026, rating: 8.1);
+      final s2 = _series(name: 'Proyecto Final', year: 2026, rating: 9.0);
 
-      final movieHome = VodHomeData(latestQualityMovies: [m1]);
+      final movieHome = VodHomeData(latestQualityMovies: [m1, m2]);
       expect(movieHome.isEmpty, isFalse);
 
       final updatedMovie = m1.copyWith(isFavorite: true);
@@ -298,24 +588,40 @@ void main() {
         movieHome.replaceMovie(updatedMovie).latestQualityMovies.first.isFavorite,
         isTrue,
       );
+      // Enriched movie dropping to 6.1 is pruned from latestQualityMovies.
+      final prunedMovieHome = movieHome.replaceMovie(
+        m2.copyWith(rating: 6.1, imdbRating: 6.1, metadataFetched: true),
+      );
+      expect(
+        prunedMovieHome.latestQualityMovies.map((m) => m.cleanTitle).toList(),
+        ['Estreno A'],
+      );
       expect(
         movieHome.withPeople(directorCards: const []).latestQualityMovies,
-        hasLength(1),
+        hasLength(2),
       );
       expect(
         movieHome.upsertContinueWatching(m1.copyWith(resumePositionSec: 60, durationSec: 3600)).latestQualityMovies,
-        hasLength(1),
+        hasLength(2),
       );
 
-      final seriesHome = VodHomeData(latestQualitySeries: [s1]);
+      final seriesHome = VodHomeData(latestQualitySeries: [s1, s2]);
       expect(seriesHome.isEmpty, isFalse);
       expect(
         seriesHome.replaceSeries(s1.copyWith(isFavorite: true)).latestQualitySeries.first.isFavorite,
         isTrue,
       );
+      // Enriched series dropping from 9.0 Xtream to 6.4 IMDb is pruned from latestQualitySeries.
+      final prunedSeriesHome = seriesHome.replaceSeries(
+        s2.copyWith(rating: 6.4, imdbRating: 6.4, metadataFetched: true),
+      );
+      expect(
+        prunedSeriesHome.latestQualitySeries.map((s) => s.seriesName).toList(),
+        ['Serie Nueva'],
+      );
       expect(
         seriesHome.upsertSeriesContinueWatching(seriesName: 'Serie Nueva', resolvedItem: null).latestQualitySeries,
-        hasLength(1),
+        hasLength(2),
       );
     });
   });
@@ -582,7 +888,7 @@ void main() {
       expect(find.byKey(const Key('vod_latest_quality_shelf')), findsOneWidget);
       expect(find.text('Últimas novedades'), findsOneWidget);
       expect(find.text('ESTRENOS DESTACADOS'), findsOneWidget);
-      expect(find.text('Lo más reciente · Nota ≥ 6.5'), findsOneWidget);
+      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsOneWidget);
       expect(find.text('Recién salidas del horno'), findsNothing);
     });
 
@@ -636,7 +942,7 @@ void main() {
 
       expect(find.byKey(const Key('vod_latest_quality_shelf')), findsOneWidget);
       expect(find.text('Últimas novedades'), findsOneWidget);
-      expect(find.text('Lo más reciente · Nota ≥ 7.0'), findsOneWidget);
+      expect(find.text('Estrenos populares · Nota ≥ 7.0'), findsOneWidget);
       expect(find.text('Lo más nuevo para empezar hoy'), findsNothing);
 
       // Update with a 6.7 fallback series -> badge adjusts to ≥ 6.5.
@@ -654,7 +960,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Lo más reciente · Nota ≥ 6.5'), findsOneWidget);
+      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsOneWidget);
     });
   });
 

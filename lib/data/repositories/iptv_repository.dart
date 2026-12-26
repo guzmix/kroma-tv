@@ -18,6 +18,7 @@ import '../parsers/m3u_parser.dart';
 import '../parsers/xmltv_parser.dart';
 import '../parsers/xtream_client.dart';
 import '../services/epg_http_client.dart';
+import '../services/latest_releases_popularity_service.dart';
 import '../services/media_metadata_service.dart';
 import '../services/vod_taxonomy.dart';
 import '../../core/utils/app_log.dart';
@@ -506,6 +507,41 @@ class IptvRepository {
       _db.findMoviesByNormalizedTitles(
         normalizedTitles,
         playlistId: playlistId,
+      );
+
+  Future<List<SeriesSummary>> findSeriesByNormalizedTitles(
+    List<String> normalizedTitles, {
+    int? playlistId,
+  }) =>
+      _db.findSeriesByNormalizedTitles(
+        normalizedTitles,
+        playlistId: playlistId,
+      );
+
+  Future<List<VodItem>> resolvePopularLatestMovies(
+    List<PopularReleaseEntry> popular, {
+    int? playlistId,
+    List<VodItem> fallbackPool = const [],
+    DateTime? now,
+  }) =>
+      _db.resolvePopularLatestMovies(
+        popular,
+        playlistId: playlistId,
+        fallbackPool: fallbackPool,
+        now: now,
+      );
+
+  Future<List<SeriesSummary>> resolvePopularLatestSeries(
+    List<PopularReleaseEntry> popular, {
+    int? playlistId,
+    List<SeriesSummary> fallbackPool = const [],
+    DateTime? now,
+  }) =>
+      _db.resolvePopularLatestSeries(
+        popular,
+        playlistId: playlistId,
+        fallbackPool: fallbackPool,
+        now: now,
       );
 
   Future<List<VodItem>> getMoviesPendingCredits({

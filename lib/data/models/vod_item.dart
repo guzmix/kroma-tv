@@ -554,6 +554,28 @@ class VodHomeData {
     );
   }
 
+  VodHomeData withLatestQuality({
+    List<VodItem>? latestQualityMovies,
+    List<SeriesSummary>? latestQualitySeries,
+  }) {
+    return VodHomeData(
+      heroMovies: heroMovies,
+      heroSeries: heroSeries,
+      continueWatching: continueWatching,
+      latestQualityMovies: latestQualityMovies ?? this.latestQualityMovies,
+      latestQualitySeries: latestQualitySeries ?? this.latestQualitySeries,
+      topMovies: topMovies,
+      topSeries: topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
+
   VodHomeData replaceMovie(VodItem updated) {
     if (updated.id == null) return this;
     List<VodItem> swap(List<VodItem> list) {
@@ -568,6 +590,30 @@ class VodHomeData {
       return changed ? out : list;
     }
 
+    List<VodItem> swapLatest(List<VodItem> list) {
+      var changed = false;
+      final out = <VodItem>[];
+      for (final m in list) {
+        if (m.id == updated.id) {
+          changed = true;
+          final eff = VodTaxonomy.effectiveQualityRating(
+            updated.rating,
+            updated.imdbRating,
+            updated.tmdbRating,
+          );
+          final dropForLowQuality =
+              (eff != null && eff < VodTaxonomy.latestMovieMinRating) ||
+                  (updated.metadataFetched && eff == null);
+          if (!dropForLowQuality) {
+            out.add(updated);
+          }
+        } else {
+          out.add(m);
+        }
+      }
+      return changed ? out : list;
+    }
+
     final nextRows = <String, List<VodItem>>{};
     for (final entry in movieGenreRows.entries) {
       nextRows[entry.key] = swap(entry.value);
@@ -577,7 +623,7 @@ class VodHomeData {
       heroMovies: swap(heroMovies),
       heroSeries: heroSeries,
       continueWatching: swap(continueWatching),
-      latestQualityMovies: swap(latestQualityMovies),
+      latestQualityMovies: swapLatest(latestQualityMovies),
       latestQualitySeries: latestQualitySeries,
       topMovies: swap(topMovies),
       topSeries: topSeries,
@@ -663,6 +709,30 @@ class VodHomeData {
       return changed ? out : list;
     }
 
+    List<SeriesSummary> swapLatest(List<SeriesSummary> list) {
+      var changed = false;
+      final out = <SeriesSummary>[];
+      for (final s in list) {
+        if (s.seriesName == updated.seriesName) {
+          changed = true;
+          final eff = VodTaxonomy.effectiveQualityRating(
+            updated.rating,
+            updated.imdbRating,
+            updated.tmdbRating,
+          );
+          final dropForLowQuality =
+              (eff != null && eff < VodTaxonomy.latestSeriesFallbackMinRating) ||
+                  (updated.metadataFetched && eff == null);
+          if (!dropForLowQuality) {
+            out.add(updated);
+          }
+        } else {
+          out.add(s);
+        }
+      }
+      return changed ? out : list;
+    }
+
     final nextRows = <String, List<SeriesSummary>>{};
     for (final entry in seriesGenreRows.entries) {
       nextRows[entry.key] = swap(entry.value);
@@ -673,7 +743,7 @@ class VodHomeData {
       heroSeries: swap(heroSeries),
       continueWatching: continueWatching,
       latestQualityMovies: latestQualityMovies,
-      latestQualitySeries: swap(latestQualitySeries),
+      latestQualitySeries: swapLatest(latestQualitySeries),
       topMovies: topMovies,
       topSeries: swap(topSeries),
       platformCounts: platformCounts,

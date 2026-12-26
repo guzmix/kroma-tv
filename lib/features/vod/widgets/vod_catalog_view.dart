@@ -978,7 +978,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 
   String _latestQualityBadgeText(VodHomeData home) {
     if (!widget.isSeries) {
-      return 'Lo más reciente · Nota ≥ 6.5';
+      return 'Estrenos populares · Nota ≥ 6.5';
     }
     final hasBelowPrimary = home.latestQualitySeries.any((s) {
       final r = VodTaxonomy.effectiveQualityRating(
@@ -989,8 +989,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
       return r != null && r < VodTaxonomy.latestSeriesMinRating;
     });
     return hasBelowPrimary
-        ? 'Lo más reciente · Nota ≥ 6.5'
-        : 'Lo más reciente · Nota ≥ 7.0';
+        ? 'Estrenos populares · Nota ≥ 6.5'
+        : 'Estrenos populares · Nota ≥ 7.0';
   }
 
   int _dailySeed(int salt) {

@@ -24,6 +24,7 @@ import '../models/vod_audio_subtitle_pref.dart';
 import '../models/vod_item.dart';
 import '../parsers/m3u_parser.dart';
 import '../services/episode_segments_service.dart';
+import '../services/latest_releases_popularity_service.dart';
 import '../services/vod_taxonomy.dart';
 
 class SearchHit {
@@ -2396,7 +2397,7 @@ class AppDatabase {
                 CASE WHEN imdb_rating > 0 THEN imdb_rating END,
                 CASE WHEN tmdb_rating > 0 THEN tmdb_rating END
               ) DESC
-            LIMIT 120
+            LIMIT 300
             ''', [
               latestMinYear,
               latestMaxYear,
@@ -2447,7 +2448,7 @@ class AppDatabase {
               max_year DESC,
               max_rank DESC,
               COALESCE(max_rating, max_imdb, max_tmdb) DESC
-            LIMIT 120
+            LIMIT 300
             ''', [
               ?playlistId,
               latestMinYear,
@@ -2558,6 +2559,13 @@ class AppDatabase {
           m.tmdbRating,
         ),
         rankScoreOf: (m) => m.rankScore,
+        titleOf: (m) => m.cleanTitle.isNotEmpty ? m.cleanTitle : m.title,
+        groupOf: (m) => m.groupName,
+        genreOf: (m) => m.canonicalGenre,
+        genresTextOf: (m) => m.genres,
+        imdbRatingOf: (m) => m.imdbRating,
+        voteCountOf: (m) => m.voteCount,
+        dateSeed: today,
         minRating: VodTaxonomy.latestMovieMinRating,
         count: 25,
       );
@@ -2655,6 +2663,13 @@ class AppDatabase {
               s.tmdbRating,
             ),
             rankScoreOf: (s) => s.rankScore,
+            titleOf: (s) => s.seriesName,
+            groupOf: (s) => s.groupName,
+            genreOf: (s) => s.canonicalGenre,
+            genresTextOf: (s) => s.genres,
+            imdbRatingOf: (s) => s.imdbRating,
+            voteCountOf: (s) => s.voteCount,
+            dateSeed: today,
             minRating: VodTaxonomy.latestSeriesMinRating,
             fallbackMinRating: VodTaxonomy.latestSeriesFallbackMinRating,
             count: 25,
@@ -4147,6 +4162,504 @@ class AppDatabase {
     }
 
     return <VodItem>[...byId.values, ...extraWithoutId];
+  }
+
+  /// Indexed batch lookup of series summaries by exact [normalizedTitles]
+  /// hitting `idx_vod_type_norm` (`content_type, normalized_title`).
+  Future<List<SeriesSummary>> findSeriesByNormalizedTitles(
+    List<String> normalizedTitles, {
+    int? playlistId,
+  }) async {
+    final clean = normalizedTitles
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+
+    final db = await database;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    const chunkSize = 400;
+    final byKey = <String, SeriesSummary>{};
+
+    for (var i = 0; i < clean.length; i += chunkSize) {
+      final slice = clean.sublist(i, (i + chunkSize).clamp(0, clean.length));
+      final placeholders = List.filled(slice.length, '?').join(',');
+      final rows = await db.rawQuery('''
+        SELECT
+          MIN(playlist_id) AS pl_id,
+          COALESCE(series_name, clean_title) AS s_name,
+          MIN(normalized_title) AS norm_title,
+          MIN(group_name) AS grp,
+          MIN(platform) AS plat,
+          MIN(canonical_genre) AS c_genre,
+          MAX(poster_url) AS poster,
+          MAX(backdrop_url) AS backdrop,
+          MAX(year) AS max_year,
+          MAX(CASE WHEN rating > 0 THEN rating END) AS max_rating,
+          MAX(rating_source) AS r_src,
+          MAX(CASE WHEN imdb_rating > 0 THEN imdb_rating END) AS max_imdb,
+          MAX(letterboxd_rating) AS max_lb,
+          MAX(CASE WHEN tmdb_rating > 0 THEN tmdb_rating END) AS max_tmdb,
+          MAX(vote_count) AS max_votes,
+          MAX(rank_score) AS max_rank,
+          MAX(plot) AS plot_txt,
+          MAX(genres) AS genres_txt,
+          MAX(cast_names) AS cast_txt,
+          MAX(director) AS dir_txt,
+          MAX(imdb_id) AS imdb,
+          MAX(xtream_series_id) AS xt_sid,
+          MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
+          COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
+          SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
+          MAX(is_favorite) AS fav,
+          MAX(last_watched_ms) AS last_w,
+          MAX(metadata_fetched) AS meta_ok
+        FROM vod_items
+        WHERE content_type = 'series'
+          AND normalized_title IN ($placeholders)$plClause
+        GROUP BY CASE
+          WHEN normalized_title IS NOT NULL AND normalized_title != '' THEN normalized_title
+          ELSE COALESCE(series_name, clean_title)
+        END
+        ORDER BY max_rank DESC, COALESCE(max_rating, max_imdb, max_tmdb) DESC, max_year DESC
+        ''', [...slice, ?playlistId]);
+      for (final r in rows) {
+        final s = _seriesFromAggRow(r);
+        final key = (s.normalizedTitle.isNotEmpty
+                ? s.normalizedTitle
+                : s.seriesName)
+            .trim()
+            .toLowerCase();
+        byKey.putIfAbsent(key, () => s);
+      }
+    }
+
+    return byKey.values.toList(growable: false);
+  }
+
+  Future<List<VodItem>> _findMoviesByImdbIds(
+    List<String> imdbIds, {
+    int? playlistId,
+  }) async {
+    final clean = imdbIds
+        .map((id) => id.trim().toLowerCase())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+
+    final db = await database;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final placeholders = List.filled(clean.length, '?').join(',');
+    final rows = await db.rawQuery('''
+      SELECT * FROM vod_items
+      WHERE content_type = 'movie'
+        AND imdb_id IS NOT NULL
+        AND LOWER(imdb_id) IN ($placeholders)$plClause
+      ORDER BY rank_score DESC, rating DESC, year DESC
+      ''', [...clean, ?playlistId]);
+    return rows.map(VodItem.fromMap).toList(growable: false);
+  }
+
+  Future<List<SeriesSummary>> _findSeriesByImdbIds(
+    List<String> imdbIds, {
+    int? playlistId,
+  }) async {
+    final clean = imdbIds
+        .map((id) => id.trim().toLowerCase())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+
+    final db = await database;
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final placeholders = List.filled(clean.length, '?').join(',');
+    final rows = await db.rawQuery('''
+      SELECT
+        MIN(playlist_id) AS pl_id,
+        COALESCE(series_name, clean_title) AS s_name,
+        MIN(normalized_title) AS norm_title,
+        MIN(group_name) AS grp,
+        MIN(platform) AS plat,
+        MIN(canonical_genre) AS c_genre,
+        MAX(poster_url) AS poster,
+        MAX(backdrop_url) AS backdrop,
+        MAX(year) AS max_year,
+        MAX(CASE WHEN rating > 0 THEN rating END) AS max_rating,
+        MAX(rating_source) AS r_src,
+        MAX(CASE WHEN imdb_rating > 0 THEN imdb_rating END) AS max_imdb,
+        MAX(letterboxd_rating) AS max_lb,
+        MAX(CASE WHEN tmdb_rating > 0 THEN tmdb_rating END) AS max_tmdb,
+        MAX(vote_count) AS max_votes,
+        MAX(rank_score) AS max_rank,
+        MAX(plot) AS plot_txt,
+        MAX(genres) AS genres_txt,
+        MAX(cast_names) AS cast_txt,
+        MAX(director) AS dir_txt,
+        MAX(imdb_id) AS imdb,
+        MAX(xtream_series_id) AS xt_sid,
+        MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
+        COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
+        SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
+        MAX(is_favorite) AS fav,
+        MAX(last_watched_ms) AS last_w,
+        MAX(metadata_fetched) AS meta_ok
+      FROM vod_items
+      WHERE content_type = 'series'
+        AND imdb_id IS NOT NULL
+        AND LOWER(imdb_id) IN ($placeholders)$plClause
+      GROUP BY CASE
+        WHEN normalized_title IS NOT NULL AND normalized_title != '' THEN normalized_title
+        ELSE COALESCE(series_name, clean_title)
+      END
+      ORDER BY max_rank DESC, COALESCE(max_rating, max_imdb, max_tmdb) DESC, max_year DESC
+      ''', [...clean, ?playlistId]);
+    return rows.map(_seriesFromAggRow).toList(growable: false);
+  }
+
+  static ({
+    Map<String, List<PopularReleaseEntry>> byImdb,
+    Map<String, List<PopularReleaseEntry>> byNorm,
+  }) _indexPopularEntries(List<PopularReleaseEntry> popular) {
+    final byImdb = <String, List<PopularReleaseEntry>>{};
+    final byNorm = <String, List<PopularReleaseEntry>>{};
+    for (final entry in popular) {
+      final imdb = entry.imdbId?.trim().toLowerCase();
+      if (imdb != null && imdb.isNotEmpty) {
+        (byImdb[imdb] ??= <PopularReleaseEntry>[]).add(entry);
+      }
+      for (final norm in entry.normalizedTitles) {
+        if (norm.isNotEmpty) {
+          (byNorm[norm] ??= <PopularReleaseEntry>[]).add(entry);
+        }
+      }
+    }
+    return (byImdb: byImdb, byNorm: byNorm);
+  }
+
+  static PopularReleaseEntry? _matchPopularRelease({
+    required String normalizedTitle,
+    required String? imdbId,
+    required int? year,
+    required Map<String, List<PopularReleaseEntry>> byImdb,
+    required Map<String, List<PopularReleaseEntry>> byNorm,
+  }) {
+    PopularReleaseEntry? best;
+    void consider(List<PopularReleaseEntry>? list, {required bool requireYearMatch}) {
+      if (list == null) return;
+      for (final entry in list) {
+        if (requireYearMatch && !entry.isYearCompatible(year)) continue;
+        if (best == null || entry.rank < best!.rank) {
+          best = entry;
+        }
+      }
+    }
+
+    final cleanImdb = imdbId?.trim().toLowerCase();
+    if (cleanImdb != null && cleanImdb.isNotEmpty) {
+      consider(byImdb[cleanImdb], requireYearMatch: false);
+    }
+    if (best == null && normalizedTitle.isNotEmpty) {
+      consider(byNorm[normalizedTitle], requireYearMatch: true);
+    }
+    return best;
+  }
+
+  /// Cross-references [popular] real-world releases against the local movie
+  /// catalog (using indexed `normalized_title` and `imdb_id` lookups), injects
+  /// missing IMDb ratings/votes/ids in memory, merges with [fallbackPool], and
+  /// runs [VodTaxonomy.selectLatestQuality].
+  Future<List<VodItem>> resolvePopularLatestMovies(
+    List<PopularReleaseEntry> popular, {
+    int? playlistId,
+    List<VodItem> fallbackPool = const [],
+    DateTime? now,
+  }) async {
+    final today = now ?? DateTime.now();
+    final curYear = today.year;
+    if (popular.isEmpty) return fallbackPool;
+
+    final allNorms = <String>{};
+    final allImdbIds = <String>{};
+    for (final entry in popular) {
+      allNorms.addAll(entry.normalizedTitles);
+      if (entry.imdbId != null && entry.imdbId!.isNotEmpty) {
+        allImdbIds.add(entry.imdbId!);
+      }
+    }
+
+    final lookups = await Future.wait<List<VodItem>>([
+      findMoviesByNormalizedTitles(allNorms.toList(), playlistId: playlistId),
+      _findMoviesByImdbIds(allImdbIds.toList(), playlistId: playlistId),
+    ]);
+
+    final index = _indexPopularEntries(popular);
+    final matchByKey = <String, PopularReleaseEntry>{};
+    final mergedByKey = <String, VodItem>{};
+
+    void ingest(VodItem item) {
+      final norm = item.normalizedTitle.isNotEmpty
+          ? item.normalizedTitle
+          : ChannelNameNormalizer.normalize(item.cleanTitle);
+      final match = _matchPopularRelease(
+        normalizedTitle: norm,
+        imdbId: item.imdbId,
+        year: item.year,
+        byImdb: index.byImdb,
+        byNorm: index.byNorm,
+      );
+
+      var hydrated = item;
+      if (match != null) {
+        final nextImdb = item.imdbRating ?? match.imdbScore;
+        final shouldOverrideUnverified =
+            item.imdbRating == null &&
+            item.letterboxdRating == null &&
+            match.imdbScore != null;
+        final nextRating = shouldOverrideUnverified
+            ? match.imdbScore
+            : (VodTaxonomy.effectiveQualityRating(
+                  item.rating,
+                  item.imdbRating,
+                  item.tmdbRating,
+                ) ??
+                match.imdbScore);
+        final nextVotes =
+            item.voteCount > 0 ? item.voteCount : match.imdbVotes;
+        final nextImdbId = (item.imdbId != null && item.imdbId!.isNotEmpty)
+            ? item.imdbId
+            : match.imdbId;
+        final nextYear = item.year ?? match.year;
+        final nextRank = VodTaxonomy.computeRankScore(
+          cleanTitle: item.cleanTitle,
+          rawGroup: item.groupName,
+          normalizedTitle: norm,
+          compositeRating: nextRating,
+          imdbRating: nextImdb,
+          letterboxdRating5: item.letterboxdRating,
+          tmdbRating: item.tmdbRating,
+          voteCount: nextVotes,
+          year: nextYear,
+          hasPoster: item.posterUrl != null && item.posterUrl!.isNotEmpty,
+        );
+        hydrated = item.copyWith(
+          year: nextYear,
+          rating: nextRating,
+          imdbRating: nextImdb,
+          voteCount: nextVotes,
+          imdbId: nextImdbId,
+          rankScore: nextRank,
+        );
+      }
+
+      final dedupeKey = item.id != null ? 'id:${item.id}' : 'norm:$norm';
+      final existing = mergedByKey[dedupeKey];
+      if (existing == null ||
+          (match != null && matchByKey[dedupeKey] == null)) {
+        mergedByKey[dedupeKey] = hydrated;
+        if (match != null) {
+          matchByKey[dedupeKey] = match;
+        }
+      }
+    }
+
+    for (final item in lookups[0]) {
+      ingest(item);
+    }
+    for (final item in lookups[1]) {
+      ingest(item);
+    }
+    for (final item in fallbackPool) {
+      ingest(item);
+    }
+
+    final candidates = mergedByKey.values.toList(growable: false);
+    if (candidates.isEmpty) return fallbackPool;
+
+    final selected = VodTaxonomy.selectLatestQuality<VodItem>(
+      candidates,
+      referenceYear: curYear,
+      keyOf: (m) => m.normalizedTitle.isNotEmpty
+          ? m.normalizedTitle
+          : m.cleanTitle,
+      yearOf: (m) => m.year,
+      ratingOf: (m) => VodTaxonomy.effectiveQualityRating(
+        m.rating,
+        m.imdbRating,
+        m.tmdbRating,
+      ),
+      rankScoreOf: (m) => m.rankScore,
+      titleOf: (m) => m.cleanTitle.isNotEmpty ? m.cleanTitle : m.title,
+      groupOf: (m) => m.groupName,
+      genreOf: (m) => m.canonicalGenre,
+      genresTextOf: (m) => m.genres,
+      imdbRatingOf: (m) => m.imdbRating,
+      voteCountOf: (m) => m.voteCount,
+      popularityMatchOf: (m) {
+        final norm = m.normalizedTitle.isNotEmpty
+            ? m.normalizedTitle
+            : ChannelNameNormalizer.normalize(m.cleanTitle);
+        final key = m.id != null ? 'id:${m.id}' : 'norm:$norm';
+        return matchByKey[key];
+      },
+      dateSeed: today,
+      minRating: VodTaxonomy.latestMovieMinRating,
+      count: 25,
+    );
+
+    return selected.isNotEmpty ? selected : fallbackPool;
+  }
+
+  /// Cross-references [popular] real-world series releases against the local
+  /// catalog (using indexed `normalized_title` and `imdb_id` lookups), injects
+  /// missing IMDb ratings/votes/ids in memory, merges with [fallbackPool], and
+  /// runs [VodTaxonomy.selectLatestQuality].
+  Future<List<SeriesSummary>> resolvePopularLatestSeries(
+    List<PopularReleaseEntry> popular, {
+    int? playlistId,
+    List<SeriesSummary> fallbackPool = const [],
+    DateTime? now,
+  }) async {
+    final today = now ?? DateTime.now();
+    final curYear = today.year;
+    if (popular.isEmpty) return fallbackPool;
+
+    final allNorms = <String>{};
+    final allImdbIds = <String>{};
+    for (final entry in popular) {
+      allNorms.addAll(entry.normalizedTitles);
+      if (entry.imdbId != null && entry.imdbId!.isNotEmpty) {
+        allImdbIds.add(entry.imdbId!);
+      }
+    }
+
+    final lookups = await Future.wait<List<SeriesSummary>>([
+      findSeriesByNormalizedTitles(allNorms.toList(), playlistId: playlistId),
+      _findSeriesByImdbIds(allImdbIds.toList(), playlistId: playlistId),
+    ]);
+
+    final index = _indexPopularEntries(popular);
+    final matchByKey = <String, PopularReleaseEntry>{};
+    final mergedByKey = <String, SeriesSummary>{};
+
+    void ingest(SeriesSummary item) {
+      final norm = item.normalizedTitle.isNotEmpty
+          ? item.normalizedTitle
+          : ChannelNameNormalizer.normalize(item.seriesName);
+      final match = _matchPopularRelease(
+        normalizedTitle: norm,
+        imdbId: item.imdbId,
+        year: item.year,
+        byImdb: index.byImdb,
+        byNorm: index.byNorm,
+      );
+
+      var hydrated = item;
+      if (match != null) {
+        final nextImdb = item.imdbRating ?? match.imdbScore;
+        final shouldOverrideUnverified =
+            item.imdbRating == null &&
+            item.letterboxdRating == null &&
+            match.imdbScore != null;
+        final nextRating = shouldOverrideUnverified
+            ? match.imdbScore
+            : (VodTaxonomy.effectiveQualityRating(
+                  item.rating,
+                  item.imdbRating,
+                  item.tmdbRating,
+                ) ??
+                match.imdbScore);
+        final nextVotes =
+            item.voteCount > 0 ? item.voteCount : match.imdbVotes;
+        final nextImdbId = (item.imdbId != null && item.imdbId!.isNotEmpty)
+            ? item.imdbId
+            : match.imdbId;
+        final nextYear = item.year ?? match.year;
+        final nextRank = VodTaxonomy.computeRankScore(
+          cleanTitle: item.seriesName,
+          rawGroup: item.groupName,
+          normalizedTitle: norm,
+          compositeRating: nextRating,
+          imdbRating: nextImdb,
+          letterboxdRating5: item.letterboxdRating,
+          tmdbRating: item.tmdbRating,
+          voteCount: nextVotes,
+          year: nextYear,
+          hasPoster: item.posterUrl != null && item.posterUrl!.isNotEmpty,
+        );
+        hydrated = item.copyWith(
+          year: nextYear,
+          rating: nextRating,
+          imdbRating: nextImdb,
+          voteCount: nextVotes,
+          imdbId: nextImdbId,
+          rankScore: nextRank,
+        );
+      }
+
+      final dedupeKey = norm.isNotEmpty
+          ? norm
+          : item.seriesName.trim().toLowerCase();
+      final existing = mergedByKey[dedupeKey];
+      if (existing == null ||
+          (match != null && matchByKey[dedupeKey] == null)) {
+        mergedByKey[dedupeKey] = hydrated;
+        if (match != null) {
+          matchByKey[dedupeKey] = match;
+        }
+      }
+    }
+
+    for (final item in lookups[0]) {
+      ingest(item);
+    }
+    for (final item in lookups[1]) {
+      ingest(item);
+    }
+    for (final item in fallbackPool) {
+      ingest(item);
+    }
+
+    final candidates = mergedByKey.values.toList(growable: false);
+    if (candidates.isEmpty) return fallbackPool;
+
+    final selected = VodTaxonomy.selectLatestQuality<SeriesSummary>(
+      candidates,
+      referenceYear: curYear,
+      keyOf: (s) => s.normalizedTitle.isNotEmpty
+          ? s.normalizedTitle
+          : s.seriesName,
+      yearOf: (s) => s.year,
+      ratingOf: (s) => VodTaxonomy.effectiveQualityRating(
+        s.rating,
+        s.imdbRating,
+        s.tmdbRating,
+      ),
+      rankScoreOf: (s) => s.rankScore,
+      titleOf: (s) => s.seriesName,
+      groupOf: (s) => s.groupName,
+      genreOf: (s) => s.canonicalGenre,
+      genresTextOf: (s) => s.genres,
+      imdbRatingOf: (s) => s.imdbRating,
+      voteCountOf: (s) => s.voteCount,
+      popularityMatchOf: (s) {
+        final norm = s.normalizedTitle.isNotEmpty
+            ? s.normalizedTitle
+            : ChannelNameNormalizer.normalize(s.seriesName);
+        final key = norm.isNotEmpty
+            ? norm
+            : s.seriesName.trim().toLowerCase();
+        return matchByKey[key];
+      },
+      dateSeed: today,
+      minRating: VodTaxonomy.latestSeriesMinRating,
+      fallbackMinRating: VodTaxonomy.latestSeriesFallbackMinRating,
+      count: 25,
+    );
+
+    return selected.isNotEmpty ? selected : fallbackPool;
   }
 
   /// Relevance score for search ranking: exact title > prefix > contains > cast/director > genre/group.
