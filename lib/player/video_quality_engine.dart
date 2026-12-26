@@ -48,77 +48,90 @@ class VideoQualityEngine {
       : _shaders = shaders ?? ShaderManager.instance;
 
   /// One-time high-quality baseline tuning applied when the libmpv Player boots.
-  Future<void> configurePlayerBaseline(Player player) async {
+  Future<void> configurePlayerBaseline(
+    Player player, {
+    bool? isDesktopOverride,
+    Future<void> Function(String key, String value)? propertySetterOverride,
+  }) async {
     final platform = player.platform;
-    if (platform is! NativePlayer) return;
+    if (propertySetterOverride == null && platform is! NativePlayer) return;
+    final isDesktop = isDesktopOverride ?? PlatformCapabilities.isDesktop;
 
-    if (PlatformCapabilities.isDesktop) {
+    Future<void> setProp(String key, String value) {
+      if (propertySetterOverride != null) {
+        return propertySetterOverride(key, value);
+      }
+      return _safeSet(platform as NativePlayer, key, value);
+    }
+
+    if (isDesktop && propertySetterOverride == null) {
       await _shaders.ensureInitialized();
     }
 
     // Hardware decoding with copy-back ensures full GLSL shader & filter compatibility on ANGLE/GLES3
-    await _safeSet(platform, 'hwdec', PlatformCapabilities.hwdecValue);
+    await setProp('hwdec', PlatformCapabilities.hwdecValue);
 
     // High-precision built-in scalers on desktop; pure zero-copy hardware fast path on Android TV / Fire TV
-    if (PlatformCapabilities.isDesktop) {
-      await _safeSet(platform, 'scale', 'ewa_lanczossharp');
-      await _safeSet(platform, 'cscale', 'ewa_lanczos');
-      await _safeSet(platform, 'dscale', 'mitchell');
-      await _safeSet(platform, 'correct-downscaling', 'yes');
-      await _safeSet(platform, 'linear-downscaling', 'yes');
-      await _safeSet(platform, 'sigmoid-upscaling', 'yes');
-      await _safeSet(platform, 'dither-depth', 'auto');
-      await _safeSet(platform, 'dither', 'fruit');
+    if (isDesktop) {
+      await setProp('scale', 'ewa_lanczossharp');
+      await setProp('cscale', 'ewa_lanczos');
+      await setProp('dscale', 'mitchell');
+      await setProp('correct-downscaling', 'yes');
+      await setProp('linear-downscaling', 'yes');
+      await setProp('sigmoid-upscaling', 'yes');
+      await setProp('dither-depth', 'auto');
+      await setProp('dither', 'fruit');
       // HDR perceptual tone-mapping defaults
-      await _safeSet(platform, 'hdr-compute-peak', 'yes');
-      await _safeSet(platform, 'gamut-mapping-mode', 'perceptual');
+      await setProp('hdr-compute-peak', 'yes');
+      await setProp('gamut-mapping-mode', 'perceptual');
     } else {
-      await _safeSet(platform, 'profile', 'fast');
-      await _safeSet(platform, 'scale', 'bilinear');
-      await _safeSet(platform, 'cscale', 'bilinear');
-      await _safeSet(platform, 'dscale', 'bilinear');
-      await _safeSet(platform, 'correct-downscaling', 'no');
-      await _safeSet(platform, 'linear-downscaling', 'no');
-      await _safeSet(platform, 'sigmoid-upscaling', 'no');
-      await _safeSet(platform, 'dither', 'no');
-      await _safeSet(platform, 'deband', 'no');
-      await _safeSet(platform, 'deinterlace', 'no');
-      await _safeSet(platform, 'interpolation', 'no');
-      await _safeSet(platform, 'video-sync', 'audio');
-      await _safeSet(platform, 'tone-mapping', 'clip');
-      await _safeSet(platform, 'hdr-compute-peak', 'no');
-      await _safeSet(platform, 'glsl-shaders', '');
-      await _safeSet(platform, 'framedrop', 'vo');
-      await _safeSet(platform, 'vd-lavc-fast', 'yes');
-      await _safeSet(platform, 'vd-lavc-skiploopfilter', 'nonref');
-      await _safeSet(platform, 'vd-lavc-threads', '0');
+      await setProp('hwdec-codecs', 'all');
+      await setProp('profile', 'fast');
+      await setProp('scale', 'bilinear');
+      await setProp('cscale', 'bilinear');
+      await setProp('dscale', 'bilinear');
+      await setProp('correct-downscaling', 'no');
+      await setProp('linear-downscaling', 'no');
+      await setProp('sigmoid-upscaling', 'no');
+      await setProp('dither', 'no');
+      await setProp('deband', 'no');
+      await setProp('deinterlace', 'no');
+      await setProp('interpolation', 'no');
+      await setProp('video-sync', 'audio');
+      await setProp('tone-mapping', 'clip');
+      await setProp('hdr-compute-peak', 'no');
+      await setProp('glsl-shaders', '');
+      await setProp('framedrop', 'vo');
+      await setProp('vd-lavc-fast', 'yes');
+      await setProp('vd-lavc-threads', '0');
+      await setProp('audio-buffer', '0.4');
+      await setProp('demuxer-readahead-secs', '6');
+      await setProp('cache-pause-initial', 'yes');
+      await setProp('cache-pause-wait', '1.5');
     }
 
     // IPTV live-stream fast zapping & automatic network recovery
     // Keep cache lean on 1 GB RAM Fire TV Sticks so we never hit OOM
-    await _safeSet(platform, 'cache', 'yes');
-    await _safeSet(
-      platform,
+    await setProp('cache', 'yes');
+    await setProp(
       'demuxer-max-bytes',
-      PlatformCapabilities.isDesktop ? '48MiB' : '20MiB',
+      isDesktop ? '48MiB' : '20MiB',
     );
-    await _safeSet(
-      platform,
+    await setProp(
       'demuxer-max-back-bytes',
-      PlatformCapabilities.isDesktop ? '16MiB' : '6MiB',
+      isDesktop ? '16MiB' : '6MiB',
     );
-    await _safeSet(platform, 'network-timeout', '15');
-    await _safeSet(
-      platform,
+    await setProp('network-timeout', '15');
+    await setProp(
       'stream-lavf-o',
       'reconnect=1,reconnect_streamed=1,reconnect_delay_max=4',
     );
-    await _safeSet(platform, 'audio-normalize-downmix', 'yes');
-    await _safeSet(platform, 'alang', 'es-ES,es-es,spa-es,es,spa,castellano,spanish');
-    await _safeSet(platform, 'sid', 'no');
-    await _safeSet(platform, 'sub-auto', 'no');
-    await _safeSet(platform, 'subs-fallback', 'no');
-    await _safeSet(platform, 'keep-open', 'no');
+    await setProp('audio-normalize-downmix', 'yes');
+    await setProp('alang', 'es-ES,es-es,spa-es,es,spa,castellano,spanish');
+    await setProp('sid', 'no');
+    await setProp('sub-auto', 'no');
+    await setProp('subs-fallback', 'no');
+    await setProp('keep-open', 'no');
   }
 
   /// Resolves auto-adaptive decisions based on real-time stream telemetry and host GPU tier.
@@ -325,37 +338,10 @@ class VideoQualityEngine {
     }
 
     if (requested.preset == VideoQualityPreset.auto) {
-      if (!metrics.hasVideo) {
-        return (
-          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
-          'Auto TV listo — esperando metadatos del canal...',
-        );
-      }
-      final effectiveFps = metrics.fps > 1 ? metrics.fps : metrics.containerFps;
-      final highFrameRate = effectiveFps > 30;
-      if (highFrameRate) {
-        return (
-          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
-          'Auto TV: >30fps prioriza fluidez (salida original)',
-        );
-      }
-      final wantsEnhance = metrics.isLowBitrate || metrics.isInterlaced || metrics.isSd;
-      if (!wantsEnhance) {
-        return (
-          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
-          'Auto TV: señal suficiente → salida original',
-        );
-      }
-      final p = _buildTvEnhanceProfile(
-        VideoQualityPreset.auto,
-        metrics,
-        sharpness: 0.24,
-        deblock: true,
+      return (
+        VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+        'Auto TV: hardware directo sin shaders (máxima fluidez)',
       );
-      final reason = metrics.isLowBitrate
-          ? 'Auto TV → bitrate bajo (${metrics.bitrateBadge.isEmpty ? "estimado" : metrics.bitrateBadge}): Nitidez TV'
-          : 'Auto TV → ${metrics.isInterlaced ? "entrelazado" : "SD"}: Nitidez TV';
-      return _safeChromaProfile(p, reason, metrics);
     }
 
     // Otros presets manuales (deportes, cine, ultra) se ejecutan en TV con

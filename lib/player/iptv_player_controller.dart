@@ -521,7 +521,14 @@ class KromaController extends Notifier<KromaAppState> {
   @visibleForTesting
   bool? debugUseMobileUiOverride;
   @visibleForTesting
+  bool? debugIsDesktopOverride;
+  @visibleForTesting
+  Future<StreamMetrics> Function()? debugPollMetricsOverride;
+  @visibleForTesting
   Duration debugDeferredLoadDelay = _defaultDeferredLoadDelay;
+
+  bool get _isDesktopPlatform =>
+      debugIsDesktopOverride ?? PlatformCapabilities.isDesktop;
 
   Duration get _effectiveDeferredLoadDelay {
     if (PlatformCapabilities.isAndroidTv &&
@@ -542,6 +549,7 @@ class KromaController extends Notifier<KromaAppState> {
   final Set<String> _enrichingSeriesNames = {};
   final Set<String> _castAttemptedSeriesNames = {};
   Timer? _metricsTimer;
+  Timer? _initialMetricsTimer;
   Timer? _epgRefreshTimer;
   Timer? _reconnectTimer;
   Timer? _codecFallbackTimer;
@@ -837,17 +845,22 @@ class KromaController extends Notifier<KromaAppState> {
     });
 
     _metricsTimer = Timer.periodic(
-      PlatformCapabilities.isDesktop
+      _isDesktopPlatform
           ? const Duration(milliseconds: 1200)
-          : const Duration(seconds: 3),
+          : const Duration(seconds: 8),
       (_) => _pollMetricsAndAutoAdapt(),
     );
 
-    _resumeSaveTimer = Timer.periodic(const Duration(seconds: 12), (_) {
-      if (!state.isGuideOpen && state.playingVod != null) {
-        _persistActiveVodResume();
-      }
-    });
+    _resumeSaveTimer = Timer.periodic(
+      _isDesktopPlatform
+          ? const Duration(seconds: 12)
+          : const Duration(seconds: 30),
+      (_) {
+        if (!state.isGuideOpen && state.playingVod != null) {
+          _persistActiveVodResume();
+        }
+      },
+    );
 
     _scheduleHomeBackgroundPrewarm();
   }
@@ -2750,6 +2763,7 @@ class KromaController extends Notifier<KromaAppState> {
       play: true,
     );
     if (_isDisposed || _streamLoadEpoch != epoch) return;
+    _scheduleInitialAndroidMetricsPoll(epoch);
 
     if (_streamLoadEpoch == epoch &&
         !identical(player.state.tracks, tracksBeforeOpen) &&
@@ -3389,6 +3403,8 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   Future<void> exitVodToCatalog() async {
+    _initialMetricsTimer?.cancel();
+    _initialMetricsTimer = null;
     final vod = state.playingVod;
     await _persistActiveVodResume();
     await player.pause();
@@ -4151,6 +4167,8 @@ class KromaController extends Notifier<KromaAppState> {
       Media(channel.streamUrl, httpHeaders: httpHeaders),
       play: true,
     );
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
+    _scheduleInitialAndroidMetricsPoll(epoch);
   }
 
   Future<void> zapRelative(int delta) async {
@@ -4394,6 +4412,8 @@ class KromaController extends Notifier<KromaAppState> {
   }
 
   void _resetQualityRuntimeForNewStream() {
+    _initialMetricsTimer?.cancel();
+    _initialMetricsTimer = null;
     _lastAutoSignature = '';
     _activeShaders = const [];
     _autoDecisionSummary = '';
@@ -4401,6 +4421,26 @@ class KromaController extends Notifier<KromaAppState> {
     _tvEnhanceActive = false;
     _tvFallbackEpoch = -1;
   }
+
+  void _scheduleInitialAndroidMetricsPoll(int epoch) {
+    _initialMetricsTimer?.cancel();
+    if (_isDesktopPlatform || _isDisposed) return;
+    _initialMetricsTimer = Timer(
+      const Duration(milliseconds: 2500),
+      () {
+        if (_isDisposed ||
+            _streamLoadEpoch != epoch ||
+            !state.hasActivePlayback) {
+          return;
+        }
+        unawaited(_pollMetricsAndAutoAdapt(fromInitialProbe: true));
+      },
+    );
+  }
+
+  @visibleForTesting
+  Future<void> pollMetricsForTesting({bool fromInitialProbe = false}) =>
+      _pollMetricsAndAutoAdapt(fromInitialProbe: fromInitialProbe);
 
   Future<void> _applySilentAutoQuality({
     VideoQualityProfile? profileOverride,
@@ -4433,21 +4473,32 @@ class KromaController extends Notifier<KromaAppState> {
     );
   }
 
-  Future<void> _pollMetricsAndAutoAdapt() async {
+  Future<void> _pollMetricsAndAutoAdapt({bool fromInitialProbe = false}) async {
     if (!state.hasActivePlayback) return;
+    final isDesktop = _isDesktopPlatform;
+    if (!isDesktop &&
+        !fromInitialProbe &&
+        !state.isGuideOpen &&
+        !_tvEnhanceActive &&
+        state.streamMetrics.hasVideo) {
+      return;
+    }
+
     final previous = state.streamMetrics;
-    final metrics = await _qualityEngine.pollStreamMetrics(
-      player,
-      activeShaderNames: _activeShaders,
-      autoDecisionSummary: _autoDecisionSummary,
-      activeEnhancementMode: _activeEnhancementMode,
-    );
+    final metrics = debugPollMetricsOverride != null
+        ? await debugPollMetricsOverride!()
+        : await _qualityEngine.pollStreamMetrics(
+            player,
+            activeShaderNames: _activeShaders,
+            autoDecisionSummary: _autoDecisionSummary,
+            activeEnhancementMode: _activeEnhancementMode,
+          );
     if (_isDisposed || !state.hasActivePlayback) return;
     if (metrics != previous) {
       state = state.copyWith(streamMetrics: metrics);
     }
 
-    if (!PlatformCapabilities.isDesktop) {
+    if (!isDesktop) {
       if (_tvEnhanceActive &&
           _tvFallbackEpoch != _streamLoadEpoch &&
           _qualityEngine.shouldFallbackFromTvEnhancement(
@@ -4473,7 +4524,7 @@ class KromaController extends Notifier<KromaAppState> {
           preset == VideoQualityPreset.lite;
       if (shouldAdapt && metrics.hasVideo) {
         final signature =
-            '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}_${metrics.isLowBitrate}_${metrics.isSd}_${metrics.fps >= 48}';
+            '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}';
         if (signature != _lastAutoSignature) {
           _lastAutoSignature = signature;
           await _applySilentAutoQuality();
@@ -4574,6 +4625,7 @@ class KromaController extends Notifier<KromaAppState> {
     _reloadToken++;
     _creditsHydrationToken++;
     _metricsTimer?.cancel();
+    _initialMetricsTimer?.cancel();
     _epgRefreshTimer?.cancel();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();

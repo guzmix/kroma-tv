@@ -117,10 +117,10 @@ class _StaticLiveMoviesNotifier extends HomeLiveMoviesNotifier {
   HomeLiveMoviesState build() => initial;
 
   @override
-  Future<void> ensureLoaded() async {}
+  Future<void> ensureLoaded({bool awaitEnrichment = false}) async {}
 
   @override
-  Future<void> refresh() async {}
+  Future<void> refresh({bool awaitEnrichment = false}) async {}
 }
 
 class _TestWarpController extends WarpVpnController {
