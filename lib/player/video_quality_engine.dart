@@ -127,7 +127,7 @@ class VideoQualityEngine {
       'reconnect=1,reconnect_streamed=1,reconnect_delay_max=4',
     );
     await setProp('audio-normalize-downmix', 'yes');
-    await setProp('alang', 'es-ES,es-es,spa-es,es,spa,castellano,spanish');
+    await setProp('alang', 'es-ES,es-es,spa-es,castellano,es,spa');
     await setProp('sid', 'no');
     await setProp('sub-auto', 'no');
     await setProp('subs-fallback', 'no');

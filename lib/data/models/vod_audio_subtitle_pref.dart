@@ -211,7 +211,7 @@ class ResolvedExternalVodSelection {
 /// Robust language & track matching for VOD audio and subtitles.
 class VodTrackMatcher {
   static final RegExp _latinoRe = RegExp(
-    r'\b(latino|lat|latin|es[-_]?419|419|es[-_]?mx|mx|mexico|méxico|hispano|america|américa|la)\b',
+    r'\b(latino|latam|lat|latin|es[-_]?419|419|es[-_]?mx|es[-_]?la|es[-_]?ar|es[-_]?co|es[-_]?cl|es[-_]?us|mx|mexico|méxico|hispano|america|américa|la|latin\s+america|latinoamerica|latinoamérica)\b',
   );
   static final RegExp _spainRe = RegExp(
     r'\b(es[-_]?es|spa[-_]?es|castellano|cast|españa|espana|spain|iberico|ibérico|peninsular)\b',
@@ -247,8 +247,18 @@ class VodTrackMatcher {
       lang.startsWith('eng-') ||
       lang.startsWith('eng_');
 
+  /// Returns `true` when [track] is labelled as Latin American Spanish audio.
+  static bool isLatinoAudioTrack(AudioTrack track) {
+    if (track.id == 'auto' || track.id == 'no') return false;
+    final lang = (track.language ?? '').trim().toLowerCase();
+    final title = (track.title ?? '').trim().toLowerCase();
+    final combined = '$lang $title';
+    return _latinoRe.hasMatch(combined);
+  }
+
   /// Picks the best Spanish (Spain / Castilian) audio track, preferring explicit
-  /// Spain/Castilian over neutral Spanish, and neutral Spanish over Latino.
+  /// Spain/Castilian over neutral Spanish. Latin American Spanish tracks are
+  /// strictly excluded from automatic standard selection.
   static AudioTrack? pickSpanishSpainAudioTrack(List<AudioTrack> tracks) {
     final candidates = realAudioTracks(tracks);
     if (candidates.isEmpty) return null;
@@ -257,25 +267,37 @@ class VodTrackMatcher {
     var bestScore = 0;
 
     for (final t in candidates) {
+      if (isLatinoAudioTrack(t)) continue;
+
       final lang = (t.language ?? '').trim().toLowerCase();
       final title = (t.title ?? '').trim().toLowerCase();
       final combined = '$lang $title';
 
-      final isLatino = _latinoRe.hasMatch(combined);
-      final isExplicitSpain = _spainRe.hasMatch(combined) && !isLatino;
+      final isExplicitSpain = _spainRe.hasMatch(combined);
       final isSpanishLang = _isSpanishLangCode(lang) ||
           _genericEsRe.hasMatch(title) ||
           isExplicitSpain;
 
       if (!isSpanishLang) continue;
 
-      final score = isExplicitSpain ? 100 : (isLatino ? 40 : 75);
+      final score = isExplicitSpain ? 100 : 75;
       if (score > bestScore) {
         bestScore = score;
         bestTrack = t;
       }
     }
     return bestTrack;
+  }
+
+  /// Fallback audio track when no Castilian/neutral Spanish audio is available:
+  /// prefers English (VO), otherwise the first real non-Latino track. Returns
+  /// `null` only if no non-Latino track exists.
+  static AudioTrack? pickNonLatinoFallbackAudioTrack(List<AudioTrack> tracks) {
+    final nonLatino = realAudioTracks(tracks)
+        .where((t) => !isLatinoAudioTrack(t))
+        .toList();
+    if (nonLatino.isEmpty) return null;
+    return pickEnglishAudioTrack(nonLatino) ?? nonLatino.first;
   }
 
   /// Picks the best English audio track (`en`/`eng`/`english`/`inglés`, with
@@ -409,8 +431,9 @@ class VodTrackMatcher {
   }
 
   /// Defaults for external addon movies: prefer Spanish (Spain) audio; if no
-  /// Spanish audio exists, turn on the best embedded Spanish subtitle when
-  /// available. IPTV movies keep the existing `es-ES` + no-subtitles default.
+  /// Castilian/neutral Spanish audio exists, turn on the best embedded Spanish
+  /// subtitle when available and steer away from any Latin American audio track
+  /// towards a non-Latino fallback (e.g. English VO).
   static ResolvedVodTrackSelection resolveForExternalPlayback(Tracks tracks) {
     final realAudio = realAudioTracks(tracks.audio);
     final realSubs = realSubtitleTracks(tracks.subtitle);
@@ -423,14 +446,18 @@ class VodTrackMatcher {
             language: audioForLanguage.language,
             title: audioForLanguage.title,
           );
-    final audioIsSpanish =
-        audioLang == 'es' || audioLang == 'es-es' || audioLang == 'es-419';
+    final audioIsSpanish = audioLang == 'es' || audioLang == 'es-es';
+
+    AudioTrack? resolvedAudio = preferredAudio;
     SubtitleTrack? subtitle;
     if (!audioIsSpanish) {
       subtitle = pickSubtitleTrackForLanguage(realSubs, 'es');
+      if (resolvedAudio == null && realAudio.any(isLatinoAudioTrack)) {
+        resolvedAudio = pickNonLatinoFallbackAudioTrack(realAudio);
+      }
     }
     return ResolvedVodTrackSelection(
-      audio: preferredAudio,
+      audio: resolvedAudio,
       subtitle: subtitle ?? SubtitleTrack.no(),
     );
   }

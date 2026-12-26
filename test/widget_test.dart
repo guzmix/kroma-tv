@@ -2,12 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/core/utils/platform_capabilities.dart';
 import 'package:kroma_tv/data/db/app_database.dart';
 import 'package:kroma_tv/data/models/stream_metrics.dart';
 import 'package:kroma_tv/data/models/video_quality_profile.dart';
+import 'package:kroma_tv/data/models/vod_audio_subtitle_pref.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/parsers/m3u_parser.dart';
 import 'package:kroma_tv/data/parsers/xmltv_parser.dart';
@@ -377,6 +379,120 @@ http://provider.test/series/u/p/9002.mkv
         const AudioTrack('2', 'French', 'fre'),
       ];
       expect(KromaController.pickPreferredSpanishAudioTrack(tracks), isNull);
+    });
+
+    test('never selects Latin American Spanish as standard audio and picks non-Latino fallback', () {
+      const latino419 = AudioTrack('1', 'Español Latino', 'es-419');
+      const latinoLatam = AudioTrack('2', 'Spanish (LatAm)', 'spa');
+      const latinoAr = AudioTrack('3', 'Español Argentina', 'es-ar');
+      const latinoLa = AudioTrack('4', 'Audio Latin America', 'es-la');
+      const english = AudioTrack('5', 'English 5.1', 'en');
+      const french = AudioTrack('6', 'Français', 'fr');
+
+      expect(VodTrackMatcher.isLatinoAudioTrack(latino419), isTrue);
+      expect(VodTrackMatcher.isLatinoAudioTrack(latinoLatam), isTrue);
+      expect(VodTrackMatcher.isLatinoAudioTrack(latinoAr), isTrue);
+      expect(VodTrackMatcher.isLatinoAudioTrack(latinoLa), isTrue);
+      expect(VodTrackMatcher.isLatinoAudioTrack(english), isFalse);
+
+      // [es-419, en] -> pickSpanishSpainAudioTrack returns null, never es-419
+      expect(
+        VodTrackMatcher.pickSpanishSpainAudioTrack([latino419, english]),
+        isNull,
+      );
+      expect(
+        VodTrackMatcher.resolveForPreset(
+          VodAudioSubtitlePreset.spanishSpainNoSubs,
+          Tracks(audio: [latino419, english]),
+        ).audio,
+        isNull,
+      );
+
+      // Non-Latino fallback prefers English, else first non-Latino track
+      expect(
+        VodTrackMatcher.pickNonLatinoFallbackAudioTrack([latino419, english, french])?.id,
+        '5',
+      );
+      expect(
+        VodTrackMatcher.pickNonLatinoFallbackAudioTrack([latino419, french])?.id,
+        '6',
+      );
+
+      // [es-419 only] -> returns null cleanly (never mutes or crashes)
+      expect(
+        VodTrackMatcher.pickNonLatinoFallbackAudioTrack([latino419]),
+        isNull,
+      );
+
+      // External playback with [es-419, en] + Spanish subs -> English audio + Spanish subs
+      final externalSel = VodTrackMatcher.resolveForExternalPlayback(
+        Tracks(
+          audio: [latino419, english],
+          subtitle: [
+            const SubtitleTrack('10', 'Español', 'es'),
+            const SubtitleTrack('11', 'English', 'en'),
+          ],
+        ),
+      );
+      expect(externalSel.audio?.id, '5');
+      expect(externalSel.subtitle.id, '10');
+    });
+
+    test('KromaController switches away from mpv-selected Latino audio when non-Latino exists, and keeps sole Latino track intact', () async {
+      const latino = AudioTrack('1', 'Español (Latinoamérica)', 'es-419');
+      const english = AudioTrack('2', 'English', 'en');
+
+      final fakePlatform = _RecordingAudioPlatformPlayer(initialAudio: latino);
+      final container = ProviderContainer(
+        overrides: [
+          kromaControllerProvider.overrideWith(
+            () => _AudioDefaultsTestController(
+              Player(platformPlayer: fakePlatform),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(kromaControllerProvider.notifier)
+          as _AudioDefaultsTestController;
+
+      // Live TV with [es-419, en] while mpv defaulted to es-419 -> switches to English
+      await ctrl.applyDefaultLanguageAndSubtitlesForTesting(
+        Tracks(audio: [latino, english]),
+        epoch: 1,
+      );
+      expect(fakePlatform.appliedAudioIds, ['2']);
+
+      // VOD standard playback with [es-419, en] -> switches to English
+      fakePlatform.appliedAudioIds.clear();
+      fakePlatform.setCurrentAudio(latino);
+      ctrl.setPlayingVodForTest(
+        VodItem(
+          id: 77,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Movie',
+          cleanTitle: 'Movie',
+          normalizedTitle: 'movie',
+          groupName: 'Cine',
+          streamUrl: 'https://example.com/movie.mkv',
+        ),
+      );
+      await ctrl.applyDefaultLanguageAndSubtitlesForTesting(
+        Tracks(audio: [latino, english]),
+        epoch: 2,
+      );
+      expect(fakePlatform.appliedAudioIds, ['2']);
+
+      // [es-419 only] -> never sets 'no' or crashes
+      fakePlatform.appliedAudioIds.clear();
+      fakePlatform.setCurrentAudio(latino);
+      await ctrl.applyDefaultLanguageAndSubtitlesForTesting(
+        Tracks(audio: [latino]),
+        epoch: 3,
+      );
+      expect(fakePlatform.appliedAudioIds, isEmpty);
     });
   });
 
@@ -845,4 +961,51 @@ Endpoint = 162.159.192.1:2408
       expect(WarpVpnService.isValidWireGuardConfig('not a wireguard file'), isFalse);
     });
   });
+}
+
+class _RecordingAudioPlatformPlayer extends PlatformPlayer {
+  final List<String> appliedAudioIds = [];
+
+  _RecordingAudioPlatformPlayer({required AudioTrack initialAudio})
+      : super(
+          configuration: const PlayerConfiguration(title: 'AudioDefaultsTest'),
+        ) {
+    state = state.copyWith(track: Track(audio: initialAudio));
+  }
+
+  void setCurrentAudio(AudioTrack audio) {
+    state = state.copyWith(track: Track(audio: audio));
+  }
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {
+    appliedAudioIds.add(track.id);
+    state = state.copyWith(track: state.track.copyWith(audio: track));
+  }
+
+  @override
+  Future<void> setSubtitleTrack(SubtitleTrack track) async {}
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {}
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _AudioDefaultsTestController extends KromaController {
+  final Player fakePlayer;
+
+  _AudioDefaultsTestController(this.fakePlayer);
+
+  @override
+  KromaAppState build() {
+    debugPlayerOverride = fakePlayer;
+    debugSkipBoot = true;
+    return super.build();
+  }
+
+  void setPlayingVodForTest(VodItem vod) {
+    state = state.copyWith(playingVod: vod);
+  }
 }
