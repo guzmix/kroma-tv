@@ -34,6 +34,19 @@ class EpgUpdateStatus {
       ? null
       : DateTime.fromMillisecondsSinceEpoch(lastUpdatedMs!).toLocal();
 
+  /// Returns true when the EPG has never succeeded, last attempt failed,
+  /// succeeded on a different local calendar day, or has a future timestamp.
+  bool needsDailyRefresh({DateTime? nowLocal}) {
+    final lastLocal = lastUpdatedLocal;
+    if (!success || lastLocal == null) return true;
+    final ref = (nowLocal ?? DateTime.now()).toLocal();
+    final sameLocalDay = lastLocal.year == ref.year &&
+        lastLocal.month == ref.month &&
+        lastLocal.day == ref.day;
+    if (!sameLocalDay) return true;
+    return lastLocal.isAfter(ref);
+  }
+
   String get displayLine {
     if (lastUpdatedMs == null) return summary;
     final stamp = _formatLocal(lastUpdatedLocal!);

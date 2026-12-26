@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'core/utils/platform_capabilities.dart';
 import 'features/home/startup_splash_gate.dart';
 import 'features/mobile/mobile_shell.dart';
 import 'features/player_screen/player_screen.dart';
+import 'player/iptv_player_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -67,8 +69,35 @@ Future<void> main() async {
   runApp(const ProviderScope(child: KromaTvApp()));
 }
 
-class KromaTvApp extends StatelessWidget {
+class KromaTvApp extends ConsumerStatefulWidget {
   const KromaTvApp({super.key});
+
+  @override
+  ConsumerState<KromaTvApp> createState() => _KromaTvAppState();
+}
+
+class _KromaTvAppState extends ConsumerState<KromaTvApp>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(
+        ref.read(kromaControllerProvider.notifier).maybeAutoRefreshDailyEpg(),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

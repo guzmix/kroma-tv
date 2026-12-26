@@ -538,6 +538,13 @@ class KromaController extends Notifier<KromaAppState> {
     return debugDeferredLoadDelay;
   }
 
+  Duration get _effectiveDailyEpgDelay {
+    if (debugDeferredLoadDelay == _defaultDeferredLoadDelay) {
+      return const Duration(milliseconds: 1200);
+    }
+    return debugDeferredLoadDelay;
+  }
+
   late final Player player;
   late final VideoController videoController;
   bool get hasVideoController => _hasVideoController;
@@ -559,6 +566,7 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _seriesPeopleRefreshTimer;
   Timer? _enrichmentFlushTimer;
   Timer? _deferredEpgTimer;
+  Timer? _deferredDailyEpgTimer;
   Timer? _deferredVodTimer;
   Timer? _homePrewarmTimer;
   final Map<int, VodItem> _pendingEnrichedMovies = {};
@@ -571,6 +579,8 @@ class KromaController extends Notifier<KromaAppState> {
   int _reloadToken = 0;
   bool _epgWindowLoaded = false;
   DateTime? _lastEpgWindowLoadedAtUtc;
+  String? _lastAutoEpgAttemptDayKey;
+  bool _autoEpgCheckInFlight = false;
   bool _vodCountsLoaded = false;
   bool _moviesHomeLiteLoaded = false;
   bool _moviesHomeLoaded = false;
@@ -1212,6 +1222,10 @@ class KromaController extends Notifier<KromaAppState> {
 
     final nowMap = await _repo.getNowPlayingMap();
     if (_isDisposed) return;
+    if (forceRefresh) {
+      _epgWindowLoaded = false;
+      _lastEpgWindowLoadedAtUtc = null;
+    }
     state = state.copyWith(nowPlayingEpg: nowMap);
   }
 
@@ -1272,6 +1286,7 @@ class KromaController extends Notifier<KromaAppState> {
     final reloadToken = ++_reloadToken;
     final groupTokenAtStart = _selectGroupToken;
     _deferredEpgTimer?.cancel();
+    _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
     _invalidateGroupChannelsCache();
 
@@ -1495,6 +1510,16 @@ class KromaController extends Notifier<KromaAppState> {
         ),
       );
     });
+
+    final hasConfiguredEpg = playlists.any(
+      (p) => p.epgUrl != null && p.epgUrl!.trim().isNotEmpty,
+    );
+    if (hasConfiguredEpg) {
+      _deferredDailyEpgTimer = Timer(_effectiveDailyEpgDelay, () {
+        if (_isDisposed || reloadToken != _reloadToken) return;
+        unawaited(maybeAutoRefreshDailyEpg());
+      });
+    }
   }
 
   Future<void> _loadEpgWindowDeferred(int expectedToken) async {
@@ -4332,30 +4357,89 @@ class KromaController extends Notifier<KromaAppState> {
     );
   }
 
-  Future<void> refreshAllEpg() async {
-    if (state.isSyncingEpg) return;
+  static String _localDayKey(DateTime local) {
+    final y = local.year.toString().padLeft(4, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final d = local.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  /// Silently refreshes XMLTV EPG once per local calendar day when playlists
+  /// have EPG URLs configured and today's update has not succeeded yet.
+  Future<bool> maybeAutoRefreshDailyEpg({
+    DateTime? nowLocal,
+    bool forceCheck = false,
+  }) async {
+    if (_isDisposed ||
+        _autoEpgCheckInFlight ||
+        state.isSyncingEpg ||
+        state.isLoadingData ||
+        state.playlists.isEmpty) {
+      return false;
+    }
+    final hasEpgUrls = state.playlists.any(
+      (p) => p.epgUrl != null && p.epgUrl!.trim().isNotEmpty,
+    );
+    if (!hasEpgUrls) return false;
+
+    final refLocal = (nowLocal ?? DateTime.now()).toLocal();
+    final dayKey = _localDayKey(refLocal);
+    if (!forceCheck && _lastAutoEpgAttemptDayKey == dayKey) {
+      return false;
+    }
+
+    _autoEpgCheckInFlight = true;
+    try {
+      final status = await _repo.getEpgUpdateStatus();
+      if (_isDisposed || state.isSyncingEpg) return false;
+      if (!status.needsDailyRefresh(nowLocal: refLocal)) {
+        _lastAutoEpgAttemptDayKey = dayKey;
+        return false;
+      }
+
+      _lastAutoEpgAttemptDayKey = dayKey;
+      await refreshAllEpg(silent: true);
+      return true;
+    } finally {
+      _autoEpgCheckInFlight = false;
+    }
+  }
+
+  Future<void> refreshAllEpg({bool silent = false}) async {
+    if (state.isSyncingEpg || _isDisposed) return;
     final epgUrls = state.playlists
-        .map((p) => p.epgUrl)
+        .map((p) => p.epgUrl?.trim())
         .whereType<String>()
         .where((u) => u.isNotEmpty)
         .toSet();
     if (epgUrls.isEmpty) {
-      showToast('No hay ninguna URL XMLTV configurada en tus listas');
+      if (!silent) {
+        showToast('No hay ninguna URL XMLTV configurada en tus listas');
+      }
       return;
     }
 
     state = state.copyWith(isSyncingEpg: true);
-    showToast('Actualizando guía EPG en segundo plano...');
+    if (!silent) {
+      showToast('Actualizando guía EPG en segundo plano...');
+    }
     try {
       final total = await _repo.syncEpgUrls(epgUrls.toList());
+      if (_isDisposed) return;
       await _refreshEpgMapsFromDb(forceRefresh: true);
-      showToast('Guía EPG actualizada ($total programas)');
+      if (!silent && !_isDisposed) {
+        showToast('Guía EPG actualizada ($total programas)');
+      }
     } catch (e, st) {
       AppLog.swallowed('EPG refresh failed', e, st);
-      final message = e.toString().replaceFirst('Exception: ', '');
-      showToast('Error al actualizar la EPG: $message');
+      if (!silent && !_isDisposed) {
+        final message = e.toString().replaceFirst('Exception: ', '');
+        showToast('Error al actualizar la EPG: $message');
+      }
     } finally {
-      state = state.copyWith(isSyncingEpg: false);
+      if (!_isDisposed) {
+        state = state.copyWith(isSyncingEpg: false);
+      }
     }
   }
 
@@ -4680,6 +4764,7 @@ class KromaController extends Notifier<KromaAppState> {
     _seriesPeopleRefreshTimer?.cancel();
     _enrichmentFlushTimer?.cancel();
     _deferredEpgTimer?.cancel();
+    _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
     _homePrewarmTimer?.cancel();
     for (final s in _subs) {
