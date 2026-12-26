@@ -138,7 +138,7 @@ class KromaAppState {
   final bool isLoadingData;
 
   KromaAppState({
-    this.activeSection = AppSection.live,
+    this.activeSection = AppSection.home,
     this.playlists = const [],
     this.activePlaylistId,
     this.isHydratingVod = false,
@@ -1539,8 +1539,24 @@ class KromaController extends Notifier<KromaAppState> {
       return;
     }
 
-    // TV / Desktop: only load the active VOD tab immediately; when on Live TV,
-    // keep heavy VOD queries lazy until the user switches to Movies/Series.
+    // TV / Desktop: only load the active VOD tab immediately; when on Home,
+    // hydrate lightweight Home shelves; when on Live TV, keep heavy VOD queries
+    // lazy until the user switches to Movies/Series.
+    if (state.activeSection == AppSection.home) {
+      await Future.wait([
+        ensureMoviesLoaded(
+          includeExplorerList: false,
+          silent: silent,
+          liteOnly: true,
+        ),
+        ensureSeriesLoaded(
+          includeExplorerList: false,
+          silent: silent,
+          liteOnly: true,
+        ),
+      ]);
+      return;
+    }
     if (state.activeSection == AppSection.movies) {
       await ensureMoviesLoaded(
         includeExplorerList: state.movieExplorerOpen || includeMoviesExplorer,

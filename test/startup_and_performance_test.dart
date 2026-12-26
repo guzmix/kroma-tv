@@ -668,6 +668,8 @@ void main() {
         addTearDown(container.dispose);
 
         final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.setActiveSection(AppSection.live);
+        repo.getEpgWindowCalls = 0;
         await ctrl.reloadLibrary();
 
         // Immediately after reloadLibrary returns: Live TV is interactive,
@@ -1236,6 +1238,7 @@ void main() {
         addTearDown(container.dispose);
 
         final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.setActiveSection(AppSection.live);
         await ctrl.reloadLibrary(
           preferredPlaylistId: plId,
           forceExplicitPlaylistId: true,
@@ -1946,6 +1949,7 @@ void main() {
         addTearDown(container.dispose);
 
         final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.setActiveSection(AppSection.live);
         await ctrl.reloadLibrary(
           preferredPlaylistId: plId,
           forceExplicitPlaylistId: true,
@@ -2063,6 +2067,7 @@ void main() {
         addTearDown(container.dispose);
 
         final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.setActiveSection(AppSection.live);
         await ctrl.reloadLibrary(
           preferredPlaylistId: plId,
           forceExplicitPlaylistId: true,

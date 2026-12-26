@@ -24,6 +24,7 @@ import 'package:kroma_tv/features/home/unified_home_view.dart';
 import 'package:kroma_tv/features/mobile/mobile_home_tab.dart';
 import 'package:kroma_tv/features/mobile/mobile_theme.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
+import 'package:kroma_tv/features/player_screen/player_screen.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
@@ -74,6 +75,8 @@ class _TestKromaController extends KromaController {
     super.build();
     return initial;
   }
+
+  void setTestState(KromaAppState next) => state = next;
 
   @override
   Future<void> ensureMoviesLoaded({
@@ -2200,6 +2203,171 @@ void main() {
           maxSlides: 2,
         );
         expect(onlyLowLive, isEmpty);
+      },
+    );
+  });
+
+  group('Bloque 1 — Arranque en Inicio y foco inicial en pestaña Inicio', () {
+    test('KromaAppState inicia por defecto en AppSection.home', () {
+      final state = KromaAppState();
+      expect(state.activeSection, AppSection.home);
+    });
+
+    testWidgets(
+      'PlayerScreen sitúa el foco inicial en Inicio (HomeTab), navega con →/← en la barra superior y baja/sube con ↓/↑ al Hero',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            recentChannels: const [_sportsChannel],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: PlayerScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(ctrl.state.activeSection, AppSection.home);
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // → mueve a la siguiente pestaña de la barra superior (TV / LiveTab).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'LiveTab');
+
+        // ← vuelve a la pestaña Inicio (HomeTab).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // ↓ baja al primer elemento interactivo del contenido de Inicio (Hero).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final focusInHome = FocusManager.instance.primaryFocus;
+        expect(focusInHome, isNotNull);
+        expect(focusInHome?.debugLabel, isNot('HomeTab'));
+        expect(
+          find.ancestor(
+            of: find.byWidget(focusInHome!.context!.widget),
+            matching: find.byType(UnifiedHomeView),
+          ),
+          findsWidgets,
+        );
+
+        // ↑ desde la parte superior de UnifiedHomeView devuelve el foco a HomeTab.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'PlayerScreen aplica foco en HomeTab cuando hasPlaylists pasa de false a true en AppSection.home',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: true,
+            playlists: const [],
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: PlayerScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('HomeTab'));
+
+        ctrl.setTestState(
+          ctrl.state.copyWith(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
       },
     );
   });

@@ -79,6 +79,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       FocusNode(debugLabel: 'NextEpisodeBtn');
   bool _wasSkipIntroVisible = false;
   bool _wasNextEpisodeVisible = false;
+  bool _initialHomeFocusApplied = false;
   DateTime? _lastBackPressAt;
 
   void _handleVodSegmentVisibilityChanged({
@@ -155,6 +156,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     super.initState();
     _kickOsdTimer();
     _headerBarNode.addListener(_onHeaderFocusChanged);
+    _requestInitialHomeFocusIfNeeded();
     _startupUpdateTimer = Timer(
       const Duration(seconds: 6),
       () => _checkForUpdates(manual: false),
@@ -167,17 +169,19 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       });
     }
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-      _windowListenerId = WindowManager.instance.addListener((event) {
-        if (!mounted) return;
-        if (event is WindowEnteredFullScreenEvent) {
-          setState(() => _isOsFullscreen = true);
-        } else if (event is WindowExitedFullScreenEvent) {
-          setState(() {
-            _isOsFullscreen = false;
-            _enteredOsFullscreenDirectlyFromGuide = false;
-          });
-        }
-      });
+      try {
+        _windowListenerId = WindowManager.instance.addListener((event) {
+          if (!mounted) return;
+          if (event is WindowEnteredFullScreenEvent) {
+            setState(() => _isOsFullscreen = true);
+          } else if (event is WindowExitedFullScreenEvent) {
+            setState(() {
+              _isOsFullscreen = false;
+              _enteredOsFullscreenDirectlyFromGuide = false;
+            });
+          }
+        });
+      } catch (_) {}
     }
   }
 
@@ -185,7 +189,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void dispose() {
     _headerBarNode.removeListener(_onHeaderFocusChanged);
     if (_windowListenerId != null) {
-      WindowManager.instance.removeListener(_windowListenerId!);
+      try {
+        WindowManager.instance.removeListener(_windowListenerId!);
+      } catch (_) {}
     }
     if (Platform.isAndroid) {
       _remoteChannel.setMethodCallHandler(null);
@@ -304,6 +310,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
+  void _requestInitialHomeFocusIfNeeded() {
+    if (_initialHomeFocusApplied) return;
+    final current = ref.read(kromaControllerProvider);
+    if (!current.hasPlaylists ||
+        !current.isGuideOpen ||
+        current.isLoadingData ||
+        current.activeSection != AppSection.home) {
+      return;
+    }
+    _initialHomeFocusApplied = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
+      final latest = ref.read(kromaControllerProvider);
+      if (!latest.hasPlaylists ||
+          !latest.isGuideOpen ||
+          latest.activeSection != AppSection.home) {
+        return;
+      }
+      if (_homeTabNode.canRequestFocus) {
+        _homeTabNode.requestFocus();
+      }
+    });
+  }
+
   void _focusHeaderBar() {
     final section = ref.read(kromaControllerProvider).activeSection;
     ref.read(kromaControllerProvider.notifier).enterHeaderFocus();
@@ -348,10 +380,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _setOsFullscreen(bool enabled, {bool directFromGuide = false}) {
     if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
-    final win = WindowManager.instance.getCurrent();
-    if (win != null) {
-      win.isFullScreen = enabled;
-    }
+    try {
+      final win = WindowManager.instance.getCurrent();
+      if (win != null) {
+        win.isFullScreen = enabled;
+      }
+    } catch (_) {}
     if (mounted) {
       setState(() {
         _isOsFullscreen = enabled;
@@ -902,7 +936,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _focusLiveGuide();
         return KeyEventResult.handled;
       }
-      if (_vodFocusHandle.focusHero() || _focusFirstVodChild()) {
+      final focusedVodHero = (state.activeSection == AppSection.movies ||
+              state.activeSection == AppSection.series) &&
+          _vodFocusHandle.focusHero();
+      if (focusedVodHero || _focusFirstVodChild()) {
         return KeyEventResult.handled;
       }
     }
@@ -1192,6 +1229,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       (previous, next) {
         if (previous != next) {
           _videoKey.currentState?.setSubtitleViewPadding(next);
+        }
+      },
+    );
+    ref.listen<({bool hasPlaylists, bool isLoadingData, AppSection activeSection})>(
+      kromaControllerProvider.select(
+        (s) => (
+          hasPlaylists: s.hasPlaylists,
+          isLoadingData: s.isLoadingData,
+          activeSection: s.activeSection,
+        ),
+      ),
+      (previous, next) {
+        if (next.hasPlaylists &&
+            !next.isLoadingData &&
+            next.activeSection == AppSection.home) {
+          _requestInitialHomeFocusIfNeeded();
         }
       },
     );
