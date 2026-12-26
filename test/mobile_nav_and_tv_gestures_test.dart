@@ -517,7 +517,7 @@ void main() {
     );
 
     testWidgets(
-      'en split player alterna Canales <-> Guía EPG y Canales -> Grupos con swipe lateral',
+      'en split player usa selector burbuja de 3 niveles sin barra de texto, salta directo entre paneles y mantiene swipe y handleBack',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -568,8 +568,67 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Con canal reproduciéndose inicia en Canales.
+        final bubbleSwitch = find.byKey(
+          const Key('mobile_live_pane_bubble_switch'),
+        );
+        final bubbleThumb = find.byKey(
+          const Key('mobile_live_pane_bubble_thumb'),
+        );
+        final tab0 = find.byKey(const Key('mobile_live_pane_tab_0'));
+        final tab1 = find.byKey(const Key('mobile_live_pane_tab_1'));
+        final tab2 = find.byKey(const Key('mobile_live_pane_tab_2'));
+
+        // Sin barra de texto inferior (_LivePaneIndicatorBar): no aparecen pestañas de texto.
+        expect(find.text('Canales'), findsNothing);
+        expect(find.text('Guía EPG'), findsNothing);
+        expect(
+          find.descendant(of: bubbleSwitch, matching: find.byType(Text)),
+          findsNothing,
+        );
+
+        // Selector burbuja con las 3 zonas táctiles y tooltips.
+        expect(bubbleSwitch, findsOneWidget);
+        expect(bubbleThumb, findsOneWidget);
+        expect(tab0, findsOneWidget);
+        expect(tab1, findsOneWidget);
+        expect(tab2, findsOneWidget);
+        expect(find.byTooltip('Grupos'), findsOneWidget);
+        expect(find.byTooltip('Canales'), findsOneWidget);
+        expect(find.byTooltip('Guía EPG'), findsOneWidget);
+
+        // Con canal reproduciéndose inicia en Canales (centro = índice 1).
         expect(find.text('DAZN 1'), findsOneWidget);
+        expect(
+          tester.getCenter(bubbleThumb).dx,
+          closeTo(tester.getCenter(tab1).dx, 0.5),
+        );
+
+        // Tap directo a Grupos (0).
+        await tester.tap(tab0);
+        await tester.pumpAndSettle();
+        expect(find.text('Mis grupos'), findsOneWidget);
+        expect(
+          tester.getCenter(bubbleThumb).dx,
+          closeTo(tester.getCenter(tab0).dx, 0.5),
+        );
+
+        // Tap directo a Guía EPG (2).
+        await tester.tap(tab2);
+        await tester.pumpAndSettle();
+        expect(find.text('Telediario Especial'), findsOneWidget);
+        expect(
+          tester.getCenter(bubbleThumb).dx,
+          closeTo(tester.getCenter(tab2).dx, 0.5),
+        );
+
+        // Tap directo a Canales (1).
+        await tester.tap(tab1);
+        await tester.pumpAndSettle();
+        expect(find.text('DAZN 1'), findsOneWidget);
+        expect(
+          tester.getCenter(bubbleThumb).dx,
+          closeTo(tester.getCenter(tab1).dx, 0.5),
+        );
 
         // Swipe izquierda -> Guía EPG.
         await tester.fling(
@@ -579,6 +638,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.text('Telediario Especial'), findsOneWidget);
+        expect(
+          tester.getCenter(bubbleThumb).dx,
+          closeTo(tester.getCenter(tab2).dx, 0.5),
+        );
 
         // Swipe derecha -> vuelve a Canales.
         await tester.fling(
@@ -598,13 +661,74 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Mis grupos'), findsOneWidget);
 
-        // Volver a Guía EPG mediante pestaña del indicador y comprobar handleBack().
-        await tester.tap(find.byKey(const Key('mobile_live_pane_tab_2')));
+        // Volver a Guía EPG mediante el selector burbuja y comprobar handleBack().
+        await tester.tap(tab2);
         await tester.pumpAndSettle();
         expect(find.text('Telediario Especial'), findsOneWidget);
         expect(liveController.handleBack(), isTrue);
         await tester.pumpAndSettle();
         expect(find.text('DAZN 1'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'cabecera con selector burbuja de 3 pasos no provoca overflow en ancho móvil estrecho (360px)',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 740);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        const longChannel = Channel(
+          id: 199,
+          playlistId: 1,
+          channelNumber: 99,
+          name: 'Canal Ultra Deportes Internacional FHD 50FPS HEVC',
+          normalizedName: 'canalultradeportes',
+          streamUrl: 'https://iptv.example.com/live/199.ts',
+          groupName: 'España TDT',
+        );
+
+        final liveController = MobileLiveTvController();
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            groups: _sampleGroups,
+            selectedGroupKey: 'España TDT',
+            visibleChannels: const [longChannel],
+            playingChannel: longChannel,
+            isPlaying: true,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              iptvRepositoryProvider.overrideWithValue(_FakeIptvRepository()),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: MobileLiveTvTab(
+                  controller: liveController,
+                  onOpenSearch: () {},
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('mobile_live_pane_bubble_switch')),
+          findsOneWidget,
+        );
+        expect(find.text('Canales'), findsNothing);
+        expect(find.text('Guía EPG'), findsNothing);
+        expect(tester.takeException(), isNull);
       },
     );
 
