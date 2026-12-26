@@ -7,19 +7,24 @@ import 'package:http/http.dart' as http;
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../models/vod_item.dart';
+import 'vod_taxonomy.dart';
 
 /// A trending/popular recent movie or series release returned by an external
 /// popularity signal (JustWatch Spain primary, Cinemeta `top.json` fallback).
-class PopularReleaseEntry {
+class PopularReleaseEntry implements LatestPopularitySignal {
+  @override
   final int rank;
   final String title;
   final String? originalTitle;
   final Set<String> normalizedTitles;
   final String? imdbId;
   final int? year;
+  @override
   final double? imdbScore;
+  @override
   final int imdbVotes;
   final List<String> genres;
+  @override
   final bool isNiche;
 
   const PopularReleaseEntry({

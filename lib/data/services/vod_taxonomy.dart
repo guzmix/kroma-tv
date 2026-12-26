@@ -1,4 +1,22 @@
+import 'dart:math' as math;
+
 import '../../core/utils/channel_name_normalizer.dart';
+
+/// Minimal popularity signal contract consumed by [VodTaxonomy.selectLatestQuality].
+/// Implemented by `PopularReleaseEntry` so callers can pass entries directly.
+class LatestPopularitySignal {
+  final int rank;
+  final double? imdbScore;
+  final int imdbVotes;
+  final bool isNiche;
+
+  const LatestPopularitySignal({
+    required this.rank,
+    this.imdbScore,
+    this.imdbVotes = 0,
+    this.isNiche = false,
+  });
+}
 
 /// Unified taxonomy & Bayesian multi-source acclaim scoring for Movies and Series.
 /// Extracts clean Platforms, unified Genres, Decades, fixes UTF-8 mojibake from IPTV servers,
@@ -42,6 +60,173 @@ class VodTaxonomy {
   static const int latestPrimaryLookbackYears = 2;
   static const int latestFallbackLookbackYears = 4;
   static const int latestMinDesiredCount = 6;
+  static const int latestMaxAnimationCount = 2;
+  static const int latestMaxDocumentaryCount = 2;
+  static const int latestMaxTotalNicheCount = 4;
+  static const int latestNichePhenomenonMinVotes = 35000;
+
+  /// Short or generic classic titles that collide with unrelated recent titles
+  /// (e.g. documentary "León" 2026 vs "Léon" 1994). Suppressed in
+  /// [_iconicAcclaimScores] when `year >= 2024`.
+  static const Set<String> _ambiguousShortClassicKeys = {
+    'leon',
+    'her',
+    'up',
+    'coco',
+    'flow',
+    'from',
+    'dark',
+    'lost',
+    'heat',
+    'roma',
+    'rome',
+    'caza',
+    'barry',
+    'house',
+    'alien',
+    'drive',
+    'fargo',
+    'silo',
+    'rush',
+    'matrix',
+    'origen',
+  };
+
+  static final RegExp _excludedLangPrefixRegex = RegExp(
+    r'^(?:en|eng|fr|fre|de|ger|it|ita|pt|por|tr|tur|ru|rus|ar|ara|pl|pol|nl|lat|latino)\s*[-:|/]\s*',
+    caseSensitive: false,
+  );
+  static final RegExp _excludedBracketLangRegex = RegExp(
+    r'[\[\(]\s*(?:en|eng|fr|fre|de|ger|it|ita|pt|por|tr|tur|lat|latino|vose|sub|sub\s*esp)\s*[\]\)]',
+    caseSensitive: false,
+  );
+  static final RegExp _excludedLangTokenRegex = RegExp(
+    r'\b(?:vose|latino|lat|audio\s+latino|espanol\s+latino|subtitulad[oa]s?|sub\s*esp|only\s*sub)\b',
+  );
+  static final RegExp _excludedGroupForeignLangRegex = RegExp(
+    r'\b(?:english|french|german|italian|portuguese|turkish)\b',
+  );
+  static final RegExp _excludedTrailingShortLangRegex = RegExp(
+    r'(?:^|\s|\||-)(?:EN|ENG|FR|DE|IT|PT|TR)(?:\s*$|\s*\||\s*-)',
+  );
+  static final RegExp _excludedNoiseShowRegex = RegExp(
+    r'\b(?:podcasts?|compilados?|compilacion(?:es)?|compilations?|behind\s+the\s+scenes|making\s+of|after\s*show|recaps?|bloopers?)\b',
+  );
+  static final RegExp _excludedGenreRegex = RegExp(
+    r'\b(?:infantil|infantiles|kids|children|preescolar|preschool|reality|reality-tv|rly|talk[\s-]?show|game[\s-]?show)\b',
+  );
+  static final RegExp _nicheAnimationGroupOrGenreRegex = RegExp(
+    r'\b(?:animacion|animation|anime|animes|ani)\b',
+  );
+  static final RegExp _nicheAnimationTitleRegex = RegExp(
+    r'\b(?:anime|animes)\b',
+  );
+  static final RegExp _nicheDocumentaryGroupOrGenreRegex = RegExp(
+    r'\b(?:documental|documentales|documentary|docuserie|docuseries|doc)\b',
+  );
+  static final RegExp _nicheDocumentaryTitleRegex = RegExp(
+    r'\b(?:documental|documentales|documentary|docuserie|docuseries)\b',
+  );
+  static final RegExp _nicheRegionalRegex = RegExp(
+    r'\b(?:k-?drama|k-?dramas|doramas?|corea|corean[oa]s?|korean|asiatic[oa]s?|asian|turc[oa]s?|turkish|telenovelas?|c-?drama|j-?drama|bollywood|hindi)\b',
+  );
+
+  /// Returns true when a title belongs to foreign-language/VOSE/Latin-American
+  /// dub tracks, podcasts/compilations/extras, or Kids/Reality/Talk/Game shows
+  /// that should never appear in the mainstream "Últimas novedades" shelf.
+  static bool isExcludedFromLatestReleases({
+    required String title,
+    String? groupName,
+    String? canonicalGenre,
+    String? genres,
+  }) {
+    final cleanTitle = repairMojibake(title).trim();
+    final cleanGroup = repairMojibake(groupName ?? '').trim();
+    final cleanCanonical = repairMojibake(canonicalGenre ?? '').trim();
+    final cleanGenres = repairMojibake(genres ?? '').trim();
+
+    if (_excludedLangPrefixRegex.hasMatch(cleanTitle) ||
+        _excludedLangPrefixRegex.hasMatch(cleanGroup) ||
+        _excludedBracketLangRegex.hasMatch(cleanTitle) ||
+        _excludedBracketLangRegex.hasMatch(cleanGroup) ||
+        _excludedTrailingShortLangRegex.hasMatch(cleanTitle) ||
+        _excludedTrailingShortLangRegex.hasMatch(cleanGroup)) {
+      return true;
+    }
+
+    final foldedTitle = foldDiacritics(cleanTitle);
+    final foldedGroup = foldDiacritics(cleanGroup);
+    final foldedGenres = foldDiacritics('$cleanCanonical $cleanGenres');
+
+    if (_excludedLangTokenRegex.hasMatch(foldedTitle) ||
+        _excludedLangTokenRegex.hasMatch(foldedGroup) ||
+        _excludedGroupForeignLangRegex.hasMatch(foldedGroup)) {
+      return true;
+    }
+
+    if (_excludedNoiseShowRegex.hasMatch(foldedTitle) ||
+        _excludedNoiseShowRegex.hasMatch(foldedGroup) ||
+        _excludedNoiseShowRegex.hasMatch(foldedGenres)) {
+      return true;
+    }
+
+    if (cleanCanonical == 'Infantil' ||
+        _excludedGenreRegex.hasMatch(foldedGenres) ||
+        _excludedGenreRegex.hasMatch(foldedGroup)) {
+      return true;
+    }
+
+    return false;
+  }
+
+  /// Classifies a release into its niche diversity bucket (`animation`,
+  /// `documentary`, `regional_niche`) or `null` for mainstream fiction.
+  static String? _classifyNicheKind({
+    required String title,
+    String? groupName,
+    String? canonicalGenre,
+    String? genres,
+  }) {
+    final cleanCanonical = repairMojibake(canonicalGenre ?? '').trim();
+    final foldedTitle = foldDiacritics(title);
+    final foldedGroup = foldDiacritics(groupName ?? '');
+    final foldedGenres = foldDiacritics(genres ?? '');
+    final groupAndGenres = '$foldedGroup $foldedGenres';
+
+    if (cleanCanonical == 'Animación' ||
+        _nicheAnimationGroupOrGenreRegex.hasMatch(groupAndGenres) ||
+        _nicheAnimationTitleRegex.hasMatch(foldedTitle)) {
+      return 'animation';
+    }
+    if (cleanCanonical == 'Documentales' ||
+        _nicheDocumentaryGroupOrGenreRegex.hasMatch(groupAndGenres) ||
+        _nicheDocumentaryTitleRegex.hasMatch(foldedTitle)) {
+      return 'documentary';
+    }
+    if (_nicheRegionalRegex.hasMatch(groupAndGenres) ||
+        _nicheRegionalRegex.hasMatch(foldedTitle)) {
+      return 'regional_niche';
+    }
+    return null;
+  }
+
+  /// Returns true for niche categories (Animation/Anime, Documentaries,
+  /// K-Dramas/Doramas/Asian/Turkish/Telenovelas) subject to diversity quotas
+  /// in "Últimas novedades".
+  static bool isNicheLatestRelease({
+    required String title,
+    String? groupName,
+    String? canonicalGenre,
+    String? genres,
+  }) {
+    return _classifyNicheKind(
+          title: title,
+          groupName: groupName,
+          canonicalGenre: canonicalGenre,
+          genres: genres,
+        ) !=
+        null;
+  }
 
   /// Returns the first positive finite rating across composite, IMDb, and TMDB.
   static double? effectiveQualityRating(
@@ -60,15 +245,15 @@ class VodTaxonomy {
   }
 
   /// Selects the most recent quality releases from [pool], excluding unrated
-  /// titles and invalid future years (`> referenceYear + 1`).
+  /// titles, invalid future years (`> referenceYear + 1`), and excluded
+  /// foreign/podcast/kids/reality noise.
   ///
-  /// Strategy:
-  /// 1. Primary window (`referenceYear - primaryLookbackYears`) at [minRating].
-  /// 2. If fewer than [minDesiredCount], expands window to
-  ///    `referenceYear - fallbackLookbackYears` keeping [minRating].
-  /// 3. If [fallbackMinRating] is provided (Series: 7.0 -> 6.5) and still fewer
-  ///    than [minDesiredCount], relaxes rating down to [fallbackMinRating]
-  ///    (never below [latestSeriesFallbackMinRating]).
+  /// Prioritizes real-world popular mainstream releases ([popularityMatchOf]),
+  /// defends against unverified inflated Xtream ratings (`>= 8.9` with 0 votes),
+  /// breaks ties deterministically per calendar day (never alphabetically),
+  /// and enforces niche diversity quotas (max 2 Animation/Anime, max 2
+  /// Documentaries, max 4 niche total, relaxed only if needed to reach
+  /// [minDesiredCount]).
   static List<T> selectLatestQuality<T>(
     List<T> pool, {
     required int referenceYear,
@@ -76,6 +261,14 @@ class VodTaxonomy {
     required int? Function(T item) yearOf,
     required double? Function(T item) ratingOf,
     required double Function(T item) rankScoreOf,
+    String Function(T item)? titleOf,
+    String? Function(T item)? groupOf,
+    String? Function(T item)? genreOf,
+    String? Function(T item)? genresTextOf,
+    double? Function(T item)? imdbRatingOf,
+    int Function(T item)? voteCountOf,
+    LatestPopularitySignal? Function(T item)? popularityMatchOf,
+    DateTime? dateSeed,
     double minRating = latestMovieMinRating,
     double? fallbackMinRating,
     int primaryLookbackYears = latestPrimaryLookbackYears,
@@ -85,39 +278,196 @@ class VodTaxonomy {
   }) {
     if (pool.isEmpty || count <= 0) return const [];
     final maxValidYear = referenceYear + 1;
+    final dayKey = dailyDateKey(dateSeed ?? DateTime.now());
 
-    final valid = <({T item, int year, double rating, double rank, String key})>[];
+    final valid = <({
+      T item,
+      int year,
+      double rating,
+      double rank,
+      double effectiveRank,
+      String key,
+      int tier,
+      double popScore,
+      int popRank,
+      bool isNiche,
+      String? nicheBucket,
+      double dailyTie,
+    })>[];
+
     for (final item in pool) {
       final year = yearOf(item);
       if (year == null || year <= 0 || year > maxValidYear) continue;
-      final rating = ratingOf(item);
+
+      final title = titleOf?.call(item) ?? '';
+      final group = groupOf?.call(item);
+      final genre = genreOf?.call(item);
+      final genresText = genresTextOf?.call(item);
+
+      if (title.isNotEmpty ||
+          group != null ||
+          genre != null ||
+          genresText != null) {
+        if (isExcludedFromLatestReleases(
+          title: title,
+          groupName: group,
+          canonicalGenre: genre,
+          genres: genresText,
+        )) {
+          continue;
+        }
+      }
+
+      final pop = popularityMatchOf?.call(item);
+      final popRating =
+          (pop != null &&
+                  pop.imdbScore != null &&
+                  pop.imdbScore!.isFinite &&
+                  pop.imdbScore! > 0)
+              ? pop.imdbScore
+              : null;
+      final rating = popRating ?? ratingOf(item);
       if (rating == null || !rating.isFinite || rating <= 0) continue;
+
+      final localNicheKind = _classifyNicheKind(
+        title: title,
+        groupName: group,
+        canonicalGenre: genre,
+        genres: genresText,
+      );
+      final isNiche = localNicheKind != null || (pop?.isNiche ?? false);
+      final nicheBucket =
+          localNicheKind ?? ((pop?.isNiche ?? false) ? 'other_niche' : null);
+
+      final imdbR = imdbRatingOf?.call(item) ?? popRating;
+      final votes = math.max(voteCountOf?.call(item) ?? 0, pop?.imdbVotes ?? 0);
+      final hasVerifiedSignal = (imdbR != null && imdbR > 0) || votes > 0;
+      final isSuspiciousInflated =
+          pop == null && !hasVerifiedSignal && rating >= 8.9;
+
+      final rawRank = rankScoreOf(item);
+      final effectiveRank =
+          isSuspiciousInflated ? math.min(rawRank, 6.4) : rawRank;
+
+      final int tier;
+      double popScore = 0.0;
+      int popRank = 999999;
+      if (pop != null) {
+        final isMainstreamOrPhenomenon =
+            !isNiche || pop.imdbVotes >= latestNichePhenomenonMinVotes;
+        tier = isMainstreamOrPhenomenon ? 3 : 2;
+        popRank = pop.rank;
+        final rankComponent = ((121 - pop.rank.clamp(1, 120)) / 120.0) * 4.5;
+        final votesComponent = pop.imdbVotes > 0
+            ? (math.log(pop.imdbVotes + 1) / math.ln10).clamp(0.0, 6.5) * 0.45
+            : 0.0;
+        final recencyComponent =
+            (year - (referenceYear - fallbackLookbackYears)).clamp(0, 6) * 0.45;
+        final ratingComponent = rating.clamp(6.0, 9.5) * 0.30;
+        final nichePenalty = isNiche ? -0.60 : 0.0;
+        popScore = rankComponent +
+            votesComponent +
+            recencyComponent +
+            ratingComponent +
+            nichePenalty;
+      } else if (!isNiche && !isSuspiciousInflated) {
+        tier = 1;
+      } else {
+        tier = 0;
+      }
+
+      final key = keyOf(item).trim().toLowerCase();
+      final dailyTie = _dailyHashUnit('$dayKey|latest|$key');
+
       valid.add((
         item: item,
         year: year,
         rating: rating,
-        rank: rankScoreOf(item),
-        key: keyOf(item).trim().toLowerCase(),
+        rank: rawRank,
+        effectiveRank: effectiveRank,
+        key: key,
+        tier: tier,
+        popScore: popScore,
+        popRank: popRank,
+        isNiche: isNiche,
+        nicheBucket: nicheBucket,
+        dailyTie: dailyTie,
       ));
     }
     if (valid.isEmpty) return const [];
 
     valid.sort((a, b) {
+      final tCmp = b.tier.compareTo(a.tier);
+      if (tCmp != 0) return tCmp;
+
+      if (a.tier >= 2) {
+        final pCmp = b.popScore.compareTo(a.popScore);
+        if (pCmp != 0) return pCmp;
+        final rCmp = a.popRank.compareTo(b.popRank);
+        if (rCmp != 0) return rCmp;
+        final yCmp = b.year.compareTo(a.year);
+        if (yCmp != 0) return yCmp;
+        return b.dailyTie.compareTo(a.dailyTie);
+      }
+
+      if (a.tier == 0) {
+        final mainstreamCmp = (b.isNiche ? 0 : 1).compareTo(a.isNiche ? 0 : 1);
+        if (mainstreamCmp != 0) return mainstreamCmp;
+        final yCmp = b.year.compareTo(a.year);
+        if (yCmp != 0) return yCmp;
+        final rCmp = b.effectiveRank.compareTo(a.effectiveRank);
+        if (rCmp != 0) return rCmp;
+        return b.dailyTie.compareTo(a.dailyTie);
+      }
+
+      // Tier 1: local reliable mainstream titles.
       final yCmp = b.year.compareTo(a.year);
       if (yCmp != 0) return yCmp;
       final rCmp = b.rank.compareTo(a.rank);
       if (rCmp != 0) return rCmp;
-      return b.rating.compareTo(a.rating);
+      final ratCmp = b.rating.compareTo(a.rating);
+      if (ratCmp != 0) return ratCmp;
+      return b.dailyTie.compareTo(a.dailyTie);
     });
 
     List<T> pick({required int minYear, required double ratingFloor}) {
       final seen = <String>{};
       final out = <T>[];
+      final deferredNiche = <T>[];
+      var animCount = 0;
+      var docCount = 0;
+      var totalNiche = 0;
+
       for (final entry in valid) {
         if (entry.year < minYear || entry.rating < ratingFloor) continue;
         if (entry.key.isNotEmpty && !seen.add(entry.key)) continue;
+
+        if (entry.isNiche) {
+          final overAnim = entry.nicheBucket == 'animation' &&
+              animCount >= latestMaxAnimationCount;
+          final overDoc = entry.nicheBucket == 'documentary' &&
+              docCount >= latestMaxDocumentaryCount;
+          final overTotal = totalNiche >= latestMaxTotalNicheCount;
+          if (overAnim || overDoc || overTotal) {
+            deferredNiche.add(entry.item);
+            continue;
+          }
+          totalNiche++;
+          if (entry.nicheBucket == 'animation') animCount++;
+          if (entry.nicheBucket == 'documentary') docCount++;
+        }
+
         out.add(entry.item);
         if (out.length >= count) break;
+      }
+
+      // Relax niche quota ONLY when mainstream catalog cannot fill minDesiredCount.
+      final relaxTarget = math.min(minDesiredCount, count);
+      if (out.length < relaxTarget && deferredNiche.isNotEmpty) {
+        for (final item in deferredNiche) {
+          if (out.length >= relaxTarget) break;
+          out.add(item);
+        }
       }
       return out;
     }
@@ -419,7 +769,13 @@ class VodTaxonomy {
     final norm = (normalizedTitle != null && normalizedTitle.isNotEmpty)
         ? normalizedTitle
         : ChannelNameNormalizer.normalize(cleanTitle);
-    final canonicalAcclaim = _iconicAcclaimScores[norm];
+    final rawAcclaim = _iconicAcclaimScores[norm];
+    final canonicalAcclaim = (rawAcclaim != null &&
+            year != null &&
+            year >= 2024 &&
+            _ambiguousShortClassicKeys.contains(norm))
+        ? null
+        : rawAcclaim;
 
     // 1. If we have real verified multi-source rating + real voteCount (e.g. Letterboxd/IMDb)
     final r = compositeRating ??
@@ -449,11 +805,20 @@ class VodTaxonomy {
     }
 
     // 3. Unverified TMDB-only score from Xtream:
-    // Suspicious raw 9.4..10.0 without votes on TMDB are almost always 1-vote obscure entries -> shrink heavily!
+    // Suspicious raw 8.9..10.0 without votes on TMDB/Xtream are frequently
+    // 1-vote obscure entries -> shrink heavily so verified 7.5-8.5 hits win.
     double score = 5.5;
     if (r != null) {
-      if (r >= 9.3 && imdbRating == null && letterboxdRating5 == null) {
+      if (r >= 9.3 &&
+          imdbRating == null &&
+          letterboxdRating5 == null &&
+          voteCount == 0) {
         score = 6.1; // Protect Top 25 from 1-vote 10/10 noise
+      } else if (r >= 8.9 &&
+          imdbRating == null &&
+          letterboxdRating5 == null &&
+          voteCount == 0) {
+        score = 6.4; // Shrink inflated Xtream ~9.0 ratings with zero votes
       } else {
         // Gentle shrinkage toward 6.3 until multi-source votes verify it
         score = (r * 0.58) + (6.3 * 0.42);
