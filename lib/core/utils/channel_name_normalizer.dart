@@ -24,6 +24,23 @@ class ChannelNameNormalizer {
     r'\s*\[(Geo-blocked|Not 24/7)\]',
     caseSensitive: false,
   );
+  static final RegExp _displayCountryPrefixRegExp = RegExp(
+    r'^(?:(?:\||\[|\()\s*(?:ES|ESP|SPAIN|US|USA|UK|FR|IT|DE|PT|LAT|MX|AR|CO)\s*(?:\||\]|\))\s*|(?:ES|ESP|SPAIN|US|USA|UK|FR|IT|DE|PT|LAT|MX|AR|CO)\s*(?:\||:|[-–—])\s*)+',
+    caseSensitive: false,
+  );
+  static final RegExp _displayQualityBracketRegExp = RegExp(
+    r'[\(\[\{]\s*(?:(?:4K|UHD|FHD|FULL\s*HD|HD|SD|HEVC|H\.?265|H\.?264|2160P?|1080[PI]?|720[PI]?|576[PI]?|480[PI]?|50FPS|60FPS|25FPS|RAW|VIP|BACKUP|HDR10?|ES|ESP|SPAIN|GEO-BLOCKED|NOT\s*24/7)\s*[/|+\-·•]?\s*)+[\)\]\}]',
+    caseSensitive: false,
+  );
+  static final RegExp _displayQualityTokenRegExp = RegExp(
+    r'\b(?:4K|UHD|FHD|FULL\s*HD|HD|SD|HEVC|H\.?265|H\.?264|2160P?|1080[PI]?|720[PI]?|576[PI]?|480[PI]?|50FPS|60FPS|25FPS|RAW|HDR10?)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _displayEdgeSeparatorsRegExp = RegExp(
+    r'^[\s|:\-–—•·/]+|[\s|:\-–—•·/]+$',
+  );
+  static final RegExp _multiSpaceRegExp = RegExp(r'\s{2,}');
+  static final RegExp _hasAlnumRegExp = RegExp(r'[A-Za-z0-9À-ÿ]');
   static final RegExp _fullHdBadgeRegExp = RegExp(r'\bFULL\s*HD\b');
   static final RegExp _hdBadgeRegExp = RegExp(r'\bHD\b');
   static final RegExp _sdBadgeRegExp = RegExp(r'\bSD\b');
@@ -76,6 +93,25 @@ class ChannelNameNormalizer {
   static String cleanDisplayName(String raw) {
     if (!raw.contains('[')) return raw.trim();
     return raw.replaceAll(_displayNoiseRegExp, '').trim();
+  }
+
+  /// Strips quality, codec, and country prefix noise for channel cards that
+  /// display resolution in a dedicated badge pill. Falls back safely to
+  /// [cleanDisplayName] if stripping would leave an empty string.
+  static String stripQualityForDisplay(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    var s = trimmed;
+    s = s.replaceAll(_displayQualityBracketRegExp, ' ');
+    s = s.replaceFirst(_displayCountryPrefixRegExp, '');
+    s = s.replaceAll(_displayQualityTokenRegExp, ' ');
+    s = s.replaceAll(_displayEdgeSeparatorsRegExp, '');
+    s = s.replaceAll(_multiSpaceRegExp, ' ').trim();
+    if (s.isEmpty || !_hasAlnumRegExp.hasMatch(s)) {
+      final fallback = cleanDisplayName(raw);
+      return fallback.isNotEmpty ? fallback : trimmed;
+    }
+    return s;
   }
 
   /// Extracts a quick pre-tune resolution tag from the M3U channel title.

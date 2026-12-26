@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
+import '../../core/utils/channel_name_normalizer.dart';
 
 /// Resolves actor/director headshots from free, keyless APIs.
 ///
@@ -31,12 +32,19 @@ class PersonPhotoResolver {
   final String userAgent;
 
   static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static final RegExp _imdbIdRegex = RegExp(r'^tt\d+$');
+  static final RegExp _wikidataQidRegex = RegExp(r'^Q\d+$');
   static const int _maxPrefetchedShows = 120;
+  static const int _maxWorkCharacterEntries = 150;
 
   final LinkedHashMap<String, String?> _cache = LinkedHashMap<String, String?>();
   final Map<String, Future<String?>> _inFlight = <String, Future<String?>>{};
   final LinkedHashSet<String> _prefetchedShows = LinkedHashSet<String>();
   final Map<String, Future<void>> _inFlightPrefetches = <String, Future<void>>{};
+  final LinkedHashMap<String, Map<String, String>> _workCharactersCache =
+      LinkedHashMap<String, Map<String, String>>();
+  final Map<String, Future<Map<String, String>>> _inFlightWorkCharacters =
+      <String, Future<Map<String, String>>>{};
   final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
   int _active = 0;
   int peakActive = 0;
@@ -74,6 +82,163 @@ class PersonPhotoResolver {
     final future = _resolveUncached(name.trim(), key);
     _inFlight[key] = future;
     return future.whenComplete(() => _inFlight.remove(key));
+  }
+
+  static String _foldedCharacterKey(String name) =>
+      ChannelNameNormalizer.foldForSearch(cacheKey(name));
+
+  /// Returns a cached character name for [personName] in [mediaKey], or `null`
+  /// when not yet resolved or unavailable.
+  String? cachedCharacter(String mediaKey, String personName) {
+    final wKey = cacheKey(mediaKey);
+    final pKey = cacheKey(personName);
+    if (wKey.isEmpty || pKey.isEmpty) return null;
+    final map = _workCharactersCache[wKey];
+    if (map == null) return null;
+    // Promote LRU entry.
+    _workCharactersCache.remove(wKey);
+    _workCharactersCache[wKey] = map;
+    return map[pKey] ?? map[_foldedCharacterKey(personName)];
+  }
+
+  /// Resolves actor -> character mappings for a movie or series using TVMaze
+  /// `embed=cast` (for series) and Wikidata SPARQL by [imdbId] (for movies or
+  /// series without TVMaze cast characters). Cached with LRU eviction and
+  /// deduplicated in flight.
+  Future<Map<String, String>> resolveWorkCharacters({
+    required String mediaKey,
+    String? imdbId,
+    String? seriesTitle,
+  }) {
+    final wKey = cacheKey(mediaKey);
+    if (wKey.isEmpty) return Future<Map<String, String>>.value(const {});
+    final cached = _workCharactersCache[wKey];
+    if (cached != null) {
+      _workCharactersCache.remove(wKey);
+      _workCharactersCache[wKey] = cached;
+      return Future<Map<String, String>>.value(Map.unmodifiable(cached));
+    }
+    final existing = _inFlightWorkCharacters[wKey];
+    if (existing != null) return existing;
+
+    final future = _resolveWorkCharactersUncached(
+      wKey: wKey,
+      imdbId: imdbId?.trim(),
+      seriesTitle: seriesTitle?.trim(),
+    );
+    _inFlightWorkCharacters[wKey] = future;
+    return future.whenComplete(() => _inFlightWorkCharacters.remove(wKey));
+  }
+
+  Future<Map<String, String>> _resolveWorkCharactersUncached({
+    required String wKey,
+    String? imdbId,
+    String? seriesTitle,
+  }) async {
+    var confirmedResponse = false;
+
+    if (seriesTitle != null && seriesTitle.length >= 2) {
+      final showKey = cacheKey(seriesTitle);
+      if (!_prefetchedShows.contains(showKey)) {
+        await prefetchSeriesCast(seriesTitle);
+      }
+      if (_prefetchedShows.contains(showKey)) {
+        confirmedResponse = true;
+      }
+      final fromShow = _workCharactersCache[showKey];
+      if (fromShow != null && fromShow.isNotEmpty) {
+        _storeWorkCharacters(wKey, fromShow);
+        return Map.unmodifiable(fromShow);
+      }
+    }
+
+    if (imdbId != null && _imdbIdRegex.hasMatch(imdbId)) {
+      final wiki = await _lookupWikidataCharacters(imdbId);
+      if (wiki.transientFailure) {
+        return const {};
+      }
+      _storeWorkCharacters(wKey, wiki.characters);
+      return Map.unmodifiable(wiki.characters);
+    }
+
+    if (confirmedResponse) {
+      _storeWorkCharacters(wKey, const {});
+    }
+    return const {};
+  }
+
+  Future<_WorkCharactersResult> _lookupWikidataCharacters(String imdbId) async {
+    await _acquireSlot();
+    try {
+      final query =
+          'SELECT ?actorLabel ?charLabel WHERE { '
+          '?work wdt:P345 "$imdbId" . '
+          '?work p:P161 ?stmt . '
+          '?stmt ps:P161 ?actor ; pq:P453 ?char . '
+          'SERVICE wikibase:label { bd:serviceParam wikibase:language "es,en". } '
+          '} LIMIT 40';
+      final uri = Uri.https('query.wikidata.org', '/sparql', {
+        'format': 'json',
+        'query': query,
+      });
+      requestCount++;
+      final resp = await _client
+          .get(
+            uri,
+            headers: {
+              'Accept': 'application/sparql-results+json',
+              'User-Agent': userAgent,
+            },
+          )
+          .timeout(timeout);
+      if (resp.statusCode != 200) {
+        AppLog.warn(
+          'PersonPhotoResolver: Wikidata SPARQL HTTP ${resp.statusCode}',
+        );
+        return const _WorkCharactersResult.transient();
+      }
+      final decoded = jsonDecode(
+        utf8.decode(resp.bodyBytes, allowMalformed: true),
+      );
+      if (decoded is! Map) return const _WorkCharactersResult.ok({});
+      final results = decoded['results'];
+      final bindings = results is Map ? results['bindings'] : null;
+      if (bindings is! List) return const _WorkCharactersResult.ok({});
+
+      final map = <String, String>{};
+      for (final row in bindings) {
+        if (row is! Map) continue;
+        final actorObj = row['actorLabel'];
+        final charObj = row['charLabel'];
+        final actorName =
+            actorObj is Map ? (actorObj['value']?.toString() ?? '').trim() : '';
+        final charName =
+            charObj is Map ? (charObj['value']?.toString() ?? '').trim() : '';
+        if (actorName.isEmpty ||
+            charName.isEmpty ||
+            _wikidataQidRegex.hasMatch(actorName) ||
+            _wikidataQidRegex.hasMatch(charName)) {
+          continue;
+        }
+        map.putIfAbsent(cacheKey(actorName), () => charName);
+        map.putIfAbsent(_foldedCharacterKey(actorName), () => charName);
+      }
+      return _WorkCharactersResult.ok(map);
+    } catch (e, st) {
+      AppLog.swallowed('PersonPhotoResolver: Wikidata SPARQL characters', e, st);
+      return const _WorkCharactersResult.transient();
+    } finally {
+      _releaseSlot();
+    }
+  }
+
+  void _storeWorkCharacters(String wKey, Map<String, String> characters) {
+    final copy = Map<String, String>.unmodifiable(characters);
+    _workCharactersCache.remove(wKey);
+    _workCharactersCache[wKey] = copy;
+    while (_workCharactersCache.length > _maxWorkCharacterEntries) {
+      _workCharactersCache.remove(_workCharactersCache.keys.first);
+    }
   }
 
   /// Seeds the cache from TVMaze `singlesearch/shows?...&embed=cast` when the
@@ -114,6 +279,7 @@ class PersonPhotoResolver {
       if (decoded is! Map) return;
       final embedded = decoded['_embedded'];
       if (embedded is! Map || embedded['cast'] is! List) return;
+      final showChars = <String, String>{};
       for (final entry in embedded['cast'] as List) {
         if (entry is! Map || entry['person'] is! Map) continue;
         final person = entry['person'] as Map;
@@ -122,6 +288,17 @@ class PersonPhotoResolver {
         if (name.length >= 2 && url != null) {
           _store(cacheKey(name), url);
         }
+        final character = entry['character'];
+        if (name.length >= 2 && character is Map) {
+          final charName = (character['name']?.toString() ?? '').trim();
+          if (charName.isNotEmpty) {
+            showChars.putIfAbsent(cacheKey(name), () => charName);
+            showChars.putIfAbsent(_foldedCharacterKey(name), () => charName);
+          }
+        }
+      }
+      if (showChars.isNotEmpty) {
+        _storeWorkCharacters(showKey, showChars);
       }
     } catch (e, st) {
       AppLog.swallowed('PersonPhotoResolver: TVMaze embed=cast', e, st);
@@ -291,4 +468,14 @@ class _LookupResult {
   const _LookupResult.hit(this.url) : transientFailure = false;
   const _LookupResult.miss() : url = null, transientFailure = false;
   const _LookupResult.transient() : url = null, transientFailure = true;
+}
+
+class _WorkCharactersResult {
+  final Map<String, String> characters;
+  final bool transientFailure;
+
+  const _WorkCharactersResult.ok(this.characters) : transientFailure = false;
+  const _WorkCharactersResult.transient()
+      : characters = const {},
+        transientFailure = true;
 }

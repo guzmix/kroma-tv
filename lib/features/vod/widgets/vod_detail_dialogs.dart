@@ -353,6 +353,10 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                 directors: _movie.directorList,
                 cast: _movie.castList,
                 palette: palette,
+                mediaKey: (_movie.imdbId?.trim().isNotEmpty ?? false)
+                    ? _movie.imdbId!.trim()
+                    : 'movie:${_movie.normalizedTitle}',
+                imdbId: _movie.imdbId,
                 onSelectPerson: (name) {
                   Navigator.of(context).pop();
                   ctrl.openMovieExplorer(person: name);
@@ -550,7 +554,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
         alreadySorted: true,
       );
       final index = VodDetailLogic.indexOfEpisode(seasonEps, primary);
-      final offset = (index * 258.0).clamp(
+      final offset = (index * 262.0).clamp(
         0.0,
         _episodeScroll.position.maxScrollExtent,
       );
@@ -882,7 +886,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
               onSeasonMenu: _showSeasonWatchedMenu,
             ),
           SizedBox(
-            height: compact ? 236 : 248,
+            height: compact ? 144 : 156,
             child: _loadingEpisodes
                 ? const Center(
                     child: CircularProgressIndicator(
@@ -897,14 +901,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                           key: const ValueKey('series_episodes_list'),
                           controller: _episodeScroll,
                           scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                          padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
                           itemCount: seasonEpisodes.length,
                           separatorBuilder: (_, _) => const SizedBox(width: 10),
                           itemBuilder: (context, idx) {
                             final ep = seasonEpisodes[idx];
                             return VodEpisodeCard(
                               episode: ep,
-                              fallbackArtUrl: art,
                               palette: palette,
                               antiSpoiler: _antiSpoiler,
                               onPlay: () {
@@ -928,12 +931,11 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
             child: ListView(
               padding: EdgeInsets.zero,
               children: [
-                if (!compact)
+                if (!compact && (_series.plot?.trim().isNotEmpty ?? false))
                   Padding(
                     padding: const EdgeInsets.fromLTRB(28, 8, 28, 4),
                     child: VodExpandableSynopsis(
-                      text: _series.plot ??
-                          'Elige una temporada y un episodio para reproducir.',
+                      text: _series.plot!,
                       palette: palette,
                       collapsedLines: 2,
                     ),
@@ -942,6 +944,11 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                   directors: _series.directorList,
                   cast: _series.castList,
                   palette: palette,
+                  mediaKey: (_series.imdbId?.trim().isNotEmpty ?? false)
+                      ? _series.imdbId!.trim()
+                      : 'series:${_series.normalizedTitle}',
+                  imdbId: _series.imdbId,
+                  seriesTitle: _series.seriesName,
                   onSelectPerson: (name) {
                     Navigator.of(context).pop();
                     ctrl.openSeriesExplorer(person: name);

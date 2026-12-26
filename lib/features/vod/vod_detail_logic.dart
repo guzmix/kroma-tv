@@ -18,6 +18,12 @@ class VodDetailLogic {
     r'\b(atmos|truehd|dts(?:-hd)?|eac3|ac3|aac|5\.1|7\.1)\b',
     caseSensitive: false,
   );
+  static final RegExp _epPrefixCode = RegExp(
+    r'^(?:S\d{1,2}\s*[·\-.]?\s*E\d{1,3}|T\d{1,2}\s*[·\-.]?\s*E\d{1,3}|\d{1,2}x\d{1,3}|(?:Ep(?:isod(?:io|e))?|Cap(?:[ií]tulo)?)\.?\s*\d{1,3})(?:\s*[-–—:|·•]\s*|\s+|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _epLeadingSep = RegExp(r'^[\s\-–—:|·•]+');
+  static final RegExp _epTrailingSep = RegExp(r'[\s\-–—:|·•]+$');
 
   static String moviePrimaryCta(VodItem movie) =>
       movie.hasResume ? 'Continuar' : 'Reproducir';
@@ -71,6 +77,68 @@ class VodDetailLogic {
 
   static bool hideEpisodeSpoilers(VodItem episode, bool antiSpoiler) =>
       antiSpoiler && !episode.isWatched;
+
+  /// Strips redundant series name and episode-code prefixes (e.g.
+  /// `Ragnarok - S01E01 - El chico nuevo`, `S01E01 - El chico nuevo`,
+  /// `1x01 · El chico nuevo`) so episode cards show the clean episode name.
+  static String cleanEpisodeTitle(VodItem ep) {
+    final series = (ep.seriesName ?? '').trim();
+    final foldedSeries = ChannelNameNormalizer.foldForSearch(series);
+
+    String strip(String input) {
+      var s = input.trim();
+      if (s.isEmpty) return '';
+      if (series.isNotEmpty && s.length >= series.length) {
+        final head = ChannelNameNormalizer.foldForSearch(
+          s.substring(0, series.length),
+        );
+        if (head == foldedSeries) {
+          final rest = s.substring(series.length);
+          if (rest.isEmpty ||
+              RegExp(r'^[\s\-–—:|·•]').hasMatch(rest)) {
+            s = rest.replaceFirst(_epLeadingSep, '');
+          }
+        }
+      }
+      for (var i = 0; i < 2; i++) {
+        final next = s.replaceFirst(_epPrefixCode, '');
+        if (next == s) break;
+        s = next.replaceFirst(_epLeadingSep, '');
+      }
+      s = s.replaceFirst(_epLeadingSep, '').replaceFirst(_epTrailingSep, '').trim();
+      return s;
+    }
+
+    final cleanedTitle = strip(ep.title);
+    if (cleanedTitle.isNotEmpty &&
+        ChannelNameNormalizer.foldForSearch(cleanedTitle) != foldedSeries) {
+      return cleanedTitle;
+    }
+
+    final cleanField = strip(ep.cleanTitle);
+    if (cleanField.isNotEmpty &&
+        ChannelNameNormalizer.foldForSearch(cleanField) != foldedSeries) {
+      return cleanField;
+    }
+
+    final fallback = ep.effectiveEpisodeNumber > 0
+        ? 'Episodio ${ep.effectiveEpisodeNumber}'
+        : '';
+    if (fallback.isNotEmpty) return fallback;
+    if (ep.cleanTitle.trim().isNotEmpty) return ep.cleanTitle.trim();
+    return ep.title.trim();
+  }
+
+  /// Compact episode duration label (`48 min`), or `null` when unknown / zero.
+  static String? episodeDurationLabel(VodItem ep) {
+    if (ep.durationSec > 0) {
+      final mins = (ep.durationSec / 60).round();
+      if (mins > 0) return '$mins min';
+    }
+    final rt = ep.runtime?.trim() ?? '';
+    if (rt.isEmpty || rt == '0' || rt.toLowerCase() == '0 min') return null;
+    return rt;
+  }
 
   static String? titleLogoUrl(String? imdbId) {
     final id = (imdbId ?? '').trim();

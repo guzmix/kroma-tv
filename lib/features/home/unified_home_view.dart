@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/db/app_database.dart';
@@ -675,7 +676,7 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
         ),
         if (liveChannels.isNotEmpty)
           SizedBox(
-            height: isMobile ? 126 : 136,
+            height: isMobile ? 132 : 144,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
@@ -688,13 +689,14 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
                   channelState.nowPlayingEpg,
                 );
                 return _HomeLiveChannelCard(
+                  key: Key('home_live_channel_card_${ch.id ?? index}'),
                   channel: ch,
                   program: prog,
                   nowLocal: nowLocal,
                   isPlaying: channelState.playingChannelId == ch.id,
                   isMobile: isMobile,
-                  surface: palette.surface,
-                  hairline: palette.hairline,
+                  canvas: palette.canvas,
+                  hairlineStrong: palette.hairlineStrong,
                   ink: palette.ink,
                   inkSecondary: palette.inkSecondary,
                   accent: palette.accent,
@@ -2786,99 +2788,389 @@ class _HomeLiveChannelCard extends StatelessWidget {
   final DateTime nowLocal;
   final bool isPlaying;
   final bool isMobile;
-  final Color surface;
-  final Color hairline;
+  final Color canvas;
+  final Color hairlineStrong;
   final Color ink;
   final Color inkSecondary;
   final Color accent;
   final VoidCallback onTap;
 
   const _HomeLiveChannelCard({
+    super.key,
     required this.channel,
     required this.program,
     required this.nowLocal,
     required this.isPlaying,
     required this.isMobile,
-    required this.surface,
-    required this.hairline,
+    required this.canvas,
+    required this.hairlineStrong,
     required this.ink,
     required this.inkSecondary,
     required this.accent,
     required this.onTap,
   });
 
+  static const List<(Color, Color)> _fallbackPalettes = [
+    (AppColors.liveCardNeutralA, AppColors.liveCardNeutralB),
+    (AppColors.liveCardNewsA, AppColors.liveCardNewsB),
+    (AppColors.liveCardCinemaA, AppColors.liveCardCinemaB),
+    (AppColors.liveCardSportsBlueA, AppColors.liveCardSportsBlueB),
+    (AppColors.liveCardFootballA, AppColors.liveCardFootballB),
+    (AppColors.liveCardKidsA, AppColors.liveCardKidsB),
+  ];
+
+  static (Color, Color) _resolveThemeGradient(Channel channel) {
+    final text = ChannelNameNormalizer.foldForSearch(
+      '${channel.groupName} ${channel.name}',
+    );
+    if (text.contains('laliga') ||
+        text.contains('la liga') ||
+        text.contains('futbol') ||
+        text.contains('campeones') ||
+        text.contains('champions') ||
+        text.contains('premier') ||
+        text.contains('bundesliga') ||
+        text.contains('serie a') ||
+        text.contains('soccer') ||
+        text.contains('gol ')) {
+      return (AppColors.liveCardFootballA, AppColors.liveCardFootballB);
+    }
+    if (text.contains('dazn') ||
+        text.contains('motogp') ||
+        text.contains('formula') ||
+        text.contains(' f1') ||
+        text.contains('motor') ||
+        text.contains('vamos') ||
+        text.contains('padel')) {
+      return (AppColors.liveCardSportsAmberA, AppColors.liveCardSportsAmberB);
+    }
+    if (text.contains('nfl') ||
+        text.contains('nba') ||
+        text.contains('mlb') ||
+        text.contains('nhl') ||
+        text.contains('espn') ||
+        text.contains('ufc') ||
+        text.contains('mma') ||
+        text.contains('tenis') ||
+        text.contains('tennis') ||
+        text.contains('eurosport') ||
+        text.contains('teledeporte') ||
+        text.contains('tdp') ||
+        text.contains('basket') ||
+        text.contains('baloncesto') ||
+        text.contains('deport') ||
+        text.contains('sport')) {
+      return (AppColors.liveCardSportsBlueA, AppColors.liveCardSportsBlueB);
+    }
+    if (text.contains('cine') ||
+        text.contains('movie') ||
+        text.contains('pelicula') ||
+        text.contains('estrenos') ||
+        text.contains('series') ||
+        text.contains('hbo') ||
+        text.contains('axn') ||
+        text.contains('warner') ||
+        text.contains('tnt') ||
+        text.contains('amc') ||
+        text.contains('hollywood') ||
+        text.contains('tcm') ||
+        text.contains('syfy') ||
+        text.contains('drama') ||
+        text.contains('comedia') ||
+        text.contains('accion')) {
+      return (AppColors.liveCardCinemaA, AppColors.liveCardCinemaB);
+    }
+    if (text.contains('noticia') ||
+        text.contains('news') ||
+        text.contains('24h') ||
+        text.contains('cnn') ||
+        text.contains('bbc') ||
+        text.contains('euronews') ||
+        text.contains('info') ||
+        text.contains('actualidad')) {
+      return (AppColors.liveCardNewsA, AppColors.liveCardNewsB);
+    }
+    if (text.contains('infantil') ||
+        text.contains('kids') ||
+        text.contains('disney') ||
+        text.contains('nick') ||
+        text.contains('cartoon') ||
+        text.contains('clan') ||
+        text.contains('boing') ||
+        text.contains('docu') ||
+        text.contains('discovery') ||
+        text.contains('natgeo') ||
+        text.contains('historia') ||
+        text.contains('odisea') ||
+        text.contains('cocina')) {
+      return (AppColors.liveCardKidsA, AppColors.liveCardKidsB);
+    }
+    final seed = channel.normalizedName.isNotEmpty
+        ? channel.normalizedName
+        : channel.name;
+    var hash = 0;
+    for (final unit in seed.codeUnits) {
+      hash = (hash * 31 + unit) & 0x7fffffff;
+    }
+    return _fallbackPalettes[hash % _fallbackPalettes.length];
+  }
+
+  static String _formatRemainingLabel(EpgProgram program, DateTime nowLocal) {
+    final remMs = program.endUtcMs - nowLocal.toUtc().millisecondsSinceEpoch;
+    final remMin = (remMs / 60000).ceil().clamp(1, 360);
+    if (remMin >= 60) {
+      final h = remMin ~/ 60;
+      final m = remMin % 60;
+      return m == 0 ? 'Queda ${h}h' : 'Quedan ${h}h ${m}m';
+    }
+    return 'Quedan $remMin min';
+  }
+
+  static String _watermarkInitials(String cleanName) {
+    final tokens = cleanName
+        .split(RegExp(r'\s+'))
+        .where((t) => t.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) return 'TV';
+    if (tokens.length == 1) {
+      final t = tokens.first;
+      return (t.length <= 3 ? t : t.substring(0, 3)).toUpperCase();
+    }
+    final sb = StringBuffer();
+    for (final t in tokens.take(3)) {
+      sb.write(t[0]);
+    }
+    return sb.toString().toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cardW = isMobile ? 168.0 : 196.0;
+    final cardW = isMobile ? 176.0 : 212.0;
     final hasLive = program != null && program!.isLiveAt(nowLocal);
     final progress = hasLive ? program!.progressAt(nowLocal) : 0.0;
+    final displayName = ChannelNameNormalizer.stripQualityForDisplay(
+      channel.name,
+    );
+    final qualityBadge = ChannelNameNormalizer.extractBadgeFromName(
+      channel.name,
+    );
+    final (gradA, gradB) = _resolveThemeGradient(channel);
+    final logoUrl = channel.logoUrl?.trim();
+    final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
+    final padH = isMobile ? 10.0 : 12.0;
+    final padV = isMobile ? 10.0 : 11.0;
 
-    Widget buildCard(bool focused) => Container(
+    Widget buildWatermarkFallback() => Align(
+          alignment: Alignment.centerRight,
+          child: Text(
+            _watermarkInitials(displayName),
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.fade,
+            style: TextStyle(
+              fontFamily: AppFonts.display,
+              fontSize: isMobile ? 32 : 36,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 1.0,
+              color: ink,
+            ),
+          ),
+        );
+
+    Widget buildCard(bool focused) {
+      final borderRadius = BorderRadius.circular(AppRadii.lg);
+      return RepaintBoundary(
+        child: Container(
           width: cardW,
-          padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(AppRadii.lg),
+            borderRadius: borderRadius,
+            gradient: LinearGradient(
+              begin: Alignment.topRight,
+              end: Alignment.bottomLeft,
+              colors: [gradA, gradB],
+            ),
+          ),
+          foregroundDecoration: BoxDecoration(
+            borderRadius: borderRadius,
             border: Border.all(
               color: focused
                   ? AppColors.focusRing
-                  : (isPlaying ? accent.withValues(alpha: 0.7) : hairline),
+                  : (isPlaying
+                      ? accent.withValues(alpha: 0.7)
+                      : hairlineStrong),
               width: focused ? 2.0 : 1.0,
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          clipBehavior: Clip.antiAlias,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              Row(
-                children: [
-                  ChannelLogoTile(
-                    logoUrl: channel.logoUrl,
-                    channelName: channel.name,
-                    width: 48,
-                    height: 32,
-                    borderRadius: 6,
-                    highlighted: isPlaying,
+              // Subtle bottom scrim to keep text crisp over thematic tint.
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      canvas.withValues(alpha: 0.42),
+                      canvas.withValues(alpha: 0.86),
+                    ],
+                    stops: const [0.0, 0.52, 1.0],
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      channel.name,
+                ),
+              ),
+              // Subtle right-side watermark logo (no mini-logo at top-left).
+              Positioned(
+                right: 6,
+                top: isMobile ? 24 : 26,
+                width: isMobile ? 74 : 88,
+                height: isMobile ? 54 : 62,
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: 0.16,
+                    child: hasLogo
+                        ? CachedNetworkImage(
+                            imageUrl: logoUrl,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.centerRight,
+                            memCacheWidth: 160,
+                            memCacheHeight: 120,
+                            maxWidthDiskCache: 160,
+                            filterQuality: FilterQuality.low,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            placeholder: (_, _) => const SizedBox.shrink(),
+                            errorWidget: (_, _, _) => buildWatermarkFallback(),
+                          )
+                        : buildWatermarkFallback(),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: padH,
+                  vertical: padV,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: canvas.withValues(alpha: 0.68),
+                            borderRadius: BorderRadius.circular(AppRadii.sm),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                margin: const EdgeInsets.only(right: 5),
+                                decoration: const BoxDecoration(
+                                  color: AppColors.onAirRed,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              Text(
+                                'DIRECTO',
+                                style: TextStyle(
+                                  fontFamily: AppFonts.sans,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.4,
+                                  color: ink,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        if (qualityBadge != null)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: canvas.withValues(alpha: 0.68),
+                              borderRadius: BorderRadius.circular(AppRadii.sm),
+                            ),
+                            child: Text(
+                              qualityBadge,
+                              style: TextStyle(
+                                fontFamily: AppFonts.sans,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.3,
+                                color: ink,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      displayName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: AppFonts.sans,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontSize: isMobile ? 14 : 15,
+                        fontWeight: FontWeight.w700,
                         color: isPlaying ? accent : ink,
                       ),
                     ),
-                  ),
-                ],
-              ),
-              const Spacer(),
-              Text(
-                program?.title ?? 'En emisión',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  color: inkSecondary,
-                ),
-              ),
-              const SizedBox(height: 6),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                child: LinearProgressIndicator(
-                  value: hasLive ? progress : 0.0,
-                  minHeight: 3,
-                  backgroundColor: Colors.white.withValues(alpha: 0.12),
-                  valueColor: AlwaysStoppedAnimation(accent),
+                    const SizedBox(height: 2),
+                    Text(
+                      program?.title ?? 'En emisión',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        color: inkSecondary,
+                      ),
+                    ),
+                    if (hasLive) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        _formatRemainingLabel(program!, nowLocal),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: accent,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 7),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadii.pill),
+                      child: LinearProgressIndicator(
+                        value: hasLive ? progress : 0.0,
+                        minHeight: 3,
+                        backgroundColor: Colors.white.withValues(alpha: 0.16),
+                        valueColor: AlwaysStoppedAnimation(accent),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
           ),
-        );
+        ),
+      );
+    }
 
     if (isMobile) {
       return GestureDetector(

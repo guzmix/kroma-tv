@@ -28,6 +28,7 @@ class LiveMovieOnTv {
   final VodItem? matchedVodMovie;
   final String? posterUrl;
   final String? backdropUrl;
+  final double? imdbRating;
   final bool isLive;
 
   const LiveMovieOnTv({
@@ -38,8 +39,21 @@ class LiveMovieOnTv {
     this.matchedVodMovie,
     this.posterUrl,
     this.backdropUrl,
+    this.imdbRating,
     required this.isLive,
   });
+
+  /// Effective quality rating (0..10) prioritizing explicit Cinemeta/IMDb
+  /// rating, then matched Xtream VOD IMDb rating, then composite VOD rating.
+  /// Returns `null` when unknown or non-positive.
+  double? get effectiveRating {
+    if (imdbRating != null && imdbRating! > 0) return imdbRating;
+    final vodImdb = matchedVodMovie?.imdbRating;
+    if (vodImdb != null && vodImdb > 0) return vodImdb;
+    final vodRating = matchedVodMovie?.rating;
+    if (vodRating != null && vodRating > 0) return vodRating;
+    return null;
+  }
 
   bool get hasPoster => posterUrl != null && posterUrl!.trim().isNotEmpty;
   bool get hasBackdrop => backdropUrl != null && backdropUrl!.trim().isNotEmpty;
@@ -72,6 +86,7 @@ class LiveMovieOnTv {
     VodItem? matchedVodMovie,
     String? posterUrl,
     String? backdropUrl,
+    double? imdbRating,
   }) {
     return LiveMovieOnTv(
       channel: channel,
@@ -81,6 +96,7 @@ class LiveMovieOnTv {
       matchedVodMovie: matchedVodMovie ?? this.matchedVodMovie,
       posterUrl: posterUrl ?? this.posterUrl,
       backdropUrl: backdropUrl ?? this.backdropUrl,
+      imdbRating: imdbRating ?? this.imdbRating,
       isLive: isLive,
     );
   }
@@ -211,10 +227,32 @@ List<HomeHeroItem> selectHomeHeroSlides({
       return a.startTimeUtc.compareTo(b.startTimeUtc);
     });
 
+  double? effectiveVodRating(VodItem v) {
+    if (v.imdbRating != null && v.imdbRating! > 0) return v.imdbRating;
+    if (v.rating != null && v.rating! > 0) return v.rating;
+    return null;
+  }
+
+  double? effectiveSeriesRating(SeriesSummary s) {
+    if (s.imdbRating != null && s.imdbRating! > 0) return s.imdbRating;
+    if (s.rating != null && s.rating! > 0) return s.rating;
+    return null;
+  }
+
   final liveMoviesWithArt = liveMovies
       .where((m) => m.isLive && m.hasArtwork)
+      .toList();
+
+  final ratedHeroLiveMovies = liveMoviesWithArt
+      .where(
+        (m) =>
+            m.effectiveRating != null &&
+            m.effectiveRating! >= LiveMoviesEpgService.minHeroRating,
+      )
       .toList()
     ..sort((a, b) {
+      final ratingCmp = b.effectiveRating!.compareTo(a.effectiveRating!);
+      if (ratingCmp != 0) return ratingCmp;
       final bdCmp = (b.hasBackdrop ? 1 : 0) - (a.hasBackdrop ? 1 : 0);
       if (bdCmp != 0) return bdCmp;
       final vodCmp = (b.matchedVodMovie != null ? 1 : 0) -
@@ -223,6 +261,32 @@ List<HomeHeroItem> selectHomeHeroSlides({
       return b.program.endUtcMs.compareTo(a.program.endUtcMs);
     });
 
+  final unratedMatchedHeroLiveMovies = liveMoviesWithArt
+      .where((m) => m.effectiveRating == null && m.matchedVodMovie != null)
+      .toList()
+    ..sort((a, b) {
+      final bdCmp = (b.hasBackdrop ? 1 : 0) - (a.hasBackdrop ? 1 : 0);
+      if (bdCmp != 0) return bdCmp;
+      return b.program.endUtcMs.compareTo(a.program.endUtcMs);
+    });
+
+  final unratedArtworkOnlyHeroLiveMovies = liveMoviesWithArt
+      .where((m) => m.effectiveRating == null && m.matchedVodMovie == null)
+      .toList()
+    ..sort((a, b) {
+      final bdCmp = (b.hasBackdrop ? 1 : 0) - (a.hasBackdrop ? 1 : 0);
+      if (bdCmp != 0) return bdCmp;
+      return b.program.endUtcMs.compareTo(a.program.endUtcMs);
+    });
+
+  // Never put confirmed < minHeroRating movies into the Hero. When no rated
+  // >= 6.5 live movie exists, allow unrated ones with Xtream match + artwork
+  // as primary Cinema-on-TV slide; unrated artwork-only movies only enter if
+  // the Hero would otherwise remain empty.
+  final heroLiveMovies = ratedHeroLiveMovies.isNotEmpty
+      ? ratedHeroLiveMovies
+      : unratedMatchedHeroLiveMovies;
+
   final moviesWithArt = topMovies
       .where(
         (m) =>
@@ -230,8 +294,23 @@ List<HomeHeroItem> selectHomeHeroSlides({
             (m.posterUrl?.trim().isNotEmpty ?? false),
       )
       .toList();
-  final orderedMovies =
-      moviesWithArt.isNotEmpty ? moviesWithArt : topMovies;
+  final baseMovies = moviesWithArt.isNotEmpty ? moviesWithArt : topMovies;
+  final highRatedMovies = <VodItem>[];
+  final unratedMovies = <VodItem>[];
+  final lowRatedMovies = <VodItem>[];
+  for (final m in baseMovies) {
+    final r = effectiveVodRating(m);
+    if (r == null) {
+      unratedMovies.add(m);
+    } else if (r >= LiveMoviesEpgService.minHeroRating) {
+      highRatedMovies.add(m);
+    } else {
+      lowRatedMovies.add(m);
+    }
+  }
+  final orderedMovies = highRatedMovies.isNotEmpty || unratedMovies.isNotEmpty
+      ? <VodItem>[...highRatedMovies, ...unratedMovies]
+      : const <VodItem>[];
 
   final seriesWithArt = topSeries
       .where(
@@ -240,15 +319,30 @@ List<HomeHeroItem> selectHomeHeroSlides({
             (s.posterUrl?.trim().isNotEmpty ?? false),
       )
       .toList();
-  final orderedSeries =
-      seriesWithArt.isNotEmpty ? seriesWithArt : topSeries;
+  final baseSeries = seriesWithArt.isNotEmpty ? seriesWithArt : topSeries;
+  final highRatedSeries = <SeriesSummary>[];
+  final unratedSeries = <SeriesSummary>[];
+  final lowRatedSeries = <SeriesSummary>[];
+  for (final s in baseSeries) {
+    final r = effectiveSeriesRating(s);
+    if (r == null) {
+      unratedSeries.add(s);
+    } else if (r >= LiveMoviesEpgService.minHeroRating) {
+      highRatedSeries.add(s);
+    } else {
+      lowRatedSeries.add(s);
+    }
+  }
+  final orderedSeries = highRatedSeries.isNotEmpty || unratedSeries.isNotEmpty
+      ? <SeriesSummary>[...highRatedSeries, ...unratedSeries]
+      : const <SeriesSummary>[];
 
   // Pass 1: one top item from each distinct category in strict Live-First order
   if (liveSportsWithChannel.isNotEmpty) {
     addSport(liveSportsWithChannel.first);
   }
-  if (liveMoviesWithArt.isNotEmpty) {
-    addLiveMovie(liveMoviesWithArt.first);
+  if (heroLiveMovies.isNotEmpty) {
+    addLiveMovie(heroLiveMovies.first);
   }
   if (continueWatching.isNotEmpty) {
     addContinue(continueWatching.first);
@@ -287,8 +381,8 @@ List<HomeHeroItem> selectHomeHeroSlides({
     }
     if (slides.length >= maxSlides) break;
 
-    while (lmIdx < liveMoviesWithArt.length) {
-      if (addLiveMovie(liveMoviesWithArt[lmIdx++])) break;
+    while (lmIdx < heroLiveMovies.length) {
+      if (addLiveMovie(heroLiveMovies[lmIdx++])) break;
     }
     if (slides.length >= maxSlides) break;
 
@@ -308,11 +402,22 @@ List<HomeHeroItem> selectHomeHeroSlides({
     if (slides.length == before) break;
   }
 
-  // Graceful fallback when no artwork or VOD items exist yet
+  // Graceful fallback when no high-rated/matched items exist yet (still
+  // excluding any live TV movie confirmed below minHeroRating).
   if (slides.isEmpty) {
-    final anyLiveMovie = liveMovies.where((m) => m.isLive).firstOrNull;
-    if (anyLiveMovie != null) {
-      slides.add(LiveTvMovieHeroItem(anyLiveMovie));
+    if (unratedArtworkOnlyHeroLiveMovies.isNotEmpty) {
+      slides.add(LiveTvMovieHeroItem(unratedArtworkOnlyHeroLiveMovies.first));
+    } else if (lowRatedMovies.isNotEmpty) {
+      slides.add(FeaturedVodHeroItem(lowRatedMovies.first));
+    } else if (lowRatedSeries.isNotEmpty) {
+      slides.add(FeaturedSeriesHeroItem(lowRatedSeries.first));
+    } else {
+      final anyUnratedLiveMovie = liveMovies
+          .where((m) => m.isLive && m.effectiveRating == null)
+          .firstOrNull;
+      if (anyUnratedLiveMovie != null) {
+        slides.add(LiveTvMovieHeroItem(anyUnratedLiveMovie));
+      }
     }
   }
 
@@ -514,7 +619,12 @@ List<Channel> deduplicateHomeChannels({
 class _ArtworkCacheEntry {
   final String? posterUrl;
   final String? backdropUrl;
-  const _ArtworkCacheEntry({this.posterUrl, this.backdropUrl});
+  final double? imdbRating;
+  const _ArtworkCacheEntry({
+    this.posterUrl,
+    this.backdropUrl,
+    this.imdbRating,
+  });
 }
 
 /// Extracts movies currently airing (or starting soon) on live TV from EPG,
@@ -523,6 +633,8 @@ class _ArtworkCacheEntry {
 /// in-memory LRU cache.
 class LiveMoviesEpgService {
   static const int _maxCacheEntries = 200;
+  static const double minRailRating = 6.0;
+  static const double minHeroRating = 6.5;
 
   static final RegExp _seriesEpisodePattern = RegExp(
     r'\b(?:T\d{1,2}\s*[-·:/]?\s*E\d{1,3}|S\d{1,2}\s*[-·:/]?\s*E\d{1,3}|Temp(?:orada)?\.?\s*\d+|Cap(?:[ií]tulo)?\.?\s*\d+|Episodio\s*\d+|Ep\.?\s*\d+)\b',
@@ -910,9 +1022,73 @@ class LiveMoviesEpgService {
     return score;
   }
 
-  /// Lazily resolves missing posters/backdrops for up to [maxEnrichCount] live
-  /// movies using an in-memory LRU cache so repeated home visits avoid
-  /// redundant network calls.
+  /// Curates live TV movies for Home's rail:
+  /// - Always discards items with a known rating below [minRating].
+  /// - Ranks rated items (`>= minRating`) first by: live -> rating desc ->
+  ///   artwork -> favorite channel -> remaining time desc.
+  /// - Fills any remaining slots up to [limit] only with unrated candidates
+  ///   that have real artwork or a local Xtream match (unless
+  ///   [requireArtworkForUnrated] is false during pre-enrichment initial seed).
+  static List<LiveMovieOnTv> curateLiveMovies(
+    List<LiveMovieOnTv> items, {
+    required int limit,
+    double minRating = minRailRating,
+    bool requireArtworkForUnrated = true,
+  }) {
+    if (items.isEmpty || limit <= 0) return const [];
+
+    final rated = <LiveMovieOnTv>[];
+    final unratedFallback = <LiveMovieOnTv>[];
+
+    for (final item in items) {
+      final rating = item.effectiveRating;
+      if (rating != null) {
+        if (rating < minRating) continue;
+        rated.add(item);
+      } else if (!requireArtworkForUnrated ||
+          item.hasArtwork ||
+          item.matchedVodMovie != null) {
+        unratedFallback.add(item);
+      }
+    }
+
+    int compareTail(LiveMovieOnTv a, LiveMovieOnTv b) {
+      final artCmp = (b.hasArtwork ? 1 : 0) - (a.hasArtwork ? 1 : 0);
+      if (artCmp != 0) return artCmp;
+      final favCmp =
+          (b.channel.isFavorite ? 1 : 0) - (a.channel.isFavorite ? 1 : 0);
+      if (favCmp != 0) return favCmp;
+      if (a.isLive) {
+        return b.program.endUtcMs.compareTo(a.program.endUtcMs);
+      }
+      return a.program.startUtcMs.compareTo(b.program.startUtcMs);
+    }
+
+    rated.sort((a, b) {
+      final liveCmp = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
+      if (liveCmp != 0) return liveCmp;
+      final ratingCmp = b.effectiveRating!.compareTo(a.effectiveRating!);
+      if (ratingCmp != 0) return ratingCmp;
+      return compareTail(a, b);
+    });
+
+    unratedFallback.sort((a, b) {
+      final liveCmp = (b.isLive ? 1 : 0) - (a.isLive ? 1 : 0);
+      if (liveCmp != 0) return liveCmp;
+      return compareTail(a, b);
+    });
+
+    if (rated.length >= limit) {
+      return List<LiveMovieOnTv>.unmodifiable(rated.take(limit));
+    }
+    return List<LiveMovieOnTv>.unmodifiable([
+      ...rated,
+      ...unratedFallback.take(limit - rated.length),
+    ]);
+  }
+
+  /// Lazily resolves missing posters/backdrops (and IMDb ratings at zero extra
+  /// cost) for up to [maxEnrichCount] live movies using an in-memory LRU cache.
   Future<List<LiveMovieOnTv>> enrichMissingArtwork(
     List<LiveMovieOnTv> items, {
     int maxEnrichCount = 12,
@@ -931,10 +1107,13 @@ class LiveMoviesEpgService {
       if (_artworkCache.containsKey(key)) {
         final cached = _artworkCache.remove(key)!;
         _artworkCache[key] = cached;
-        if (cached.posterUrl != null || cached.backdropUrl != null) {
+        if (cached.posterUrl != null ||
+            cached.backdropUrl != null ||
+            cached.imdbRating != null) {
           result[i] = item.copyWith(
-            posterUrl: cached.posterUrl,
-            backdropUrl: cached.backdropUrl,
+            posterUrl: cached.posterUrl ?? item.posterUrl,
+            backdropUrl: cached.backdropUrl ?? item.backdropUrl,
+            imdbRating: cached.imdbRating ?? item.imdbRating,
           );
         }
         continue;
@@ -952,6 +1131,11 @@ class LiveMoviesEpgService {
           title: item.cleanTitle,
           year: item.year,
         );
+        final rating = (meta?.imdbRating != null && meta!.imdbRating! > 0)
+            ? meta.imdbRating
+            : ((meta?.compositeRating != null && meta!.compositeRating! > 0)
+                ? meta.compositeRating
+                : null);
         final entry = _ArtworkCacheEntry(
           posterUrl: meta?.posterUrl?.trim().isNotEmpty == true
               ? meta!.posterUrl!.trim()
@@ -959,12 +1143,16 @@ class LiveMoviesEpgService {
           backdropUrl: meta?.backdropUrl?.trim().isNotEmpty == true
               ? meta!.backdropUrl!.trim()
               : null,
+          imdbRating: rating,
         );
         _putCache(key, entry);
-        if (entry.posterUrl != null || entry.backdropUrl != null) {
+        if (entry.posterUrl != null ||
+            entry.backdropUrl != null ||
+            entry.imdbRating != null) {
           result[i] = item.copyWith(
-            posterUrl: entry.posterUrl,
-            backdropUrl: entry.backdropUrl,
+            posterUrl: entry.posterUrl ?? item.posterUrl,
+            backdropUrl: entry.backdropUrl ?? item.backdropUrl,
+            imdbRating: entry.imdbRating ?? item.imdbRating,
           );
         }
       } catch (e, st) {

@@ -225,6 +225,9 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
       final isTv = PlatformCapabilities.isAndroidTv;
       final groupPriorityMap = buildIptvGroupPriorityMap(kromaState.groups);
       final limit = isTv ? 8 : 12;
+      // Extract a wider candidate pool so higher-rated movies are not truncated
+      // before SQLite VOD matching and Cinemeta enrichment.
+      final candidateLimit = limit * 2;
 
       final computed = channels.isEmpty
           ? (
@@ -240,13 +243,28 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
                 groupPriorityMap: groupPriorityMap,
                 targetKeys: targetKeys,
                 nowUtc: nowUtc,
-                limit: limit,
+                limit: candidateLimit,
               ),
             );
       if (token != _loadToken) return;
 
-      final extracted = computed.movies;
+      final extractedPool = computed.movies;
       final preferredByKey = computed.preferredByKey;
+      final needsVodProbe = extractedPool.any((m) => m.matchedVodMovie == null);
+      final needsArt = extractedPool.any((m) => !m.hasArtwork);
+
+      final strictInitial = LiveMoviesEpgService.curateLiveMovies(
+        extractedPool,
+        limit: limit,
+      );
+      final initialMovies =
+          (strictInitial.isNotEmpty || (!needsVodProbe && !needsArt))
+              ? strictInitial
+              : LiveMoviesEpgService.curateLiveMovies(
+                  extractedPool,
+                  limit: limit,
+                  requireArtworkForUnrated: false,
+                );
 
       _hasLoadedOnce = true;
       _loadedPlaylistId = activePlId;
@@ -254,18 +272,17 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
       // for SQLite VOD lookups or Cinemeta artwork fetches.
       state = state.copyWith(
         isLoading: false,
-        movies: extracted,
+        movies: initialMovies,
         preferredChannelsByKey: preferredByKey,
         lastUpdatedUtc: DateTime.now().toUtc(),
       );
 
-      final needsVodProbe = extracted.any((m) => m.matchedVodMovie == null);
-      final needsArt = extracted.any((m) => !m.hasArtwork);
       if (needsVodProbe || needsArt) {
         unawaited(
           _enrichInBackground(
             token: token,
-            initial: extracted,
+            initial: extractedPool,
+            limit: limit,
             activePlaylistId: activePlId,
             repo: repo,
             service: service,
@@ -283,14 +300,35 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
     }
   }
 
+  static bool _moviesListChanged(
+    List<LiveMovieOnTv> prev,
+    List<LiveMovieOnTv> next,
+  ) {
+    if (prev.length != next.length) return true;
+    for (var i = 0; i < prev.length; i++) {
+      final a = prev[i];
+      final b = next[i];
+      if (a.cleanTitle != b.cleanTitle ||
+          a.channel.id != b.channel.id ||
+          a.posterUrl != b.posterUrl ||
+          a.backdropUrl != b.backdropUrl ||
+          a.imdbRating != b.imdbRating ||
+          a.matchedVodMovie?.id != b.matchedVodMovie?.id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   Future<void> _enrichInBackground({
     required int token,
     required List<LiveMovieOnTv> initial,
+    required int limit,
     required int? activePlaylistId,
     required IptvRepository repo,
     required LiveMoviesEpgService service,
   }) async {
-    final current = List<LiveMovieOnTv>.of(initial);
+    var current = List<LiveMovieOnTv>.of(initial);
     final isTv = PlatformCapabilities.isAndroidTv;
 
     // 1. Single indexed batch SQLite lookup hitting idx_vod_type_norm instead
@@ -344,8 +382,20 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
           }
         }
         if (vodChanged && token == _loadToken) {
-          state =
-              state.copyWith(movies: List<LiveMovieOnTv>.unmodifiable(current));
+          final strict = LiveMoviesEpgService.curateLiveMovies(
+            current,
+            limit: limit,
+          );
+          final next = (strict.isNotEmpty || !current.any((m) => !m.hasArtwork))
+              ? strict
+              : LiveMoviesEpgService.curateLiveMovies(
+                  current,
+                  limit: limit,
+                  requireArtworkForUnrated: false,
+                );
+          if (_moviesListChanged(state.movies, next)) {
+            state = state.copyWith(movies: next);
+          }
         }
       } catch (e, st) {
         AppLog.swallowed(
@@ -358,8 +408,8 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
 
     if (token != _loadToken) return;
 
-    // 2. Lazily enrich remaining movies without artwork via Cinemeta.
-    // On Android TV, cap at 4 lookups spaced by 100 ms to avoid network/UI spikes.
+    // 2. Lazily enrich remaining movies without artwork (and ratings) via
+    // Cinemeta. On Android TV, cap at 6 lookups spaced by 100 ms.
     if (current.any((m) => !m.hasArtwork)) {
       try {
         if (isTv) {
@@ -368,22 +418,12 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
         }
         final withArt = await service.enrichMissingArtwork(
           current,
-          maxEnrichCount: isTv ? 4 : 12,
+          maxEnrichCount: isTv ? 6 : 12,
           delayBetweenLookups:
               isTv ? const Duration(milliseconds: 100) : Duration.zero,
         );
         if (token != _loadToken) return;
-        var artChanged = false;
-        for (var i = 0; i < withArt.length && i < current.length; i++) {
-          if (withArt[i].posterUrl != current[i].posterUrl ||
-              withArt[i].backdropUrl != current[i].backdropUrl) {
-            artChanged = true;
-            break;
-          }
-        }
-        if (artChanged) {
-          state = state.copyWith(movies: withArt);
-        }
+        current = List<LiveMovieOnTv>.of(withArt);
       } catch (e, st) {
         AppLog.swallowed(
           'lib/features/home/home_live_movies_provider.dart: art enrich failed',
@@ -391,6 +431,15 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
           st,
         );
       }
+    }
+
+    if (token != _loadToken) return;
+    final curatedFinal = LiveMoviesEpgService.curateLiveMovies(
+      current,
+      limit: limit,
+    );
+    if (_moviesListChanged(state.movies, curatedFinal)) {
+      state = state.copyWith(movies: curatedFinal);
     }
   }
 }

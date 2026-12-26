@@ -350,4 +350,178 @@ void main() {
     expect(resolver.hasResolved('Actor A'), isTrue);
     expect(resolver.hasResolved('Actor C'), isTrue);
   });
+
+  group('Work character resolution (TVMaze embed=cast + Wikidata SPARQL)', () {
+    test('prefetchSeriesCast stores TVMaze character names alongside photos',
+        () async {
+      final resolver = PersonPhotoResolver(
+        httpClient: MockClient((req) async {
+          expect(req.url.host, 'api.tvmaze.com');
+          expect(req.url.path, '/singlesearch/shows');
+          return http.Response(
+            jsonEncode({
+              '_embedded': {
+                'cast': [
+                  {
+                    'person': {
+                      'name': 'Bryan Cranston',
+                      'image': {'medium': 'https://static.tvmaze.com/bryan.jpg'},
+                    },
+                    'character': {'name': 'Walter White'},
+                  },
+                  {
+                    'person': {
+                      'name': 'Aaron Paul',
+                    },
+                    'character': {'name': 'Jesse Pinkman'},
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+
+      await resolver.prefetchSeriesCast('Breaking Bad');
+      expect(
+        resolver.cachedCharacter('Breaking Bad', 'Bryan Cranston'),
+        'Walter White',
+      );
+      expect(
+        resolver.cachedCharacter('Breaking Bad', 'Aaron Paul'),
+        'Jesse Pinkman',
+      );
+
+      final chars = await resolver.resolveWorkCharacters(
+        mediaKey: 'tt0903747',
+        imdbId: 'tt0903747',
+        seriesTitle: 'Breaking Bad',
+      );
+      expect(chars['bryan cranston'], 'Walter White');
+      expect(chars['aaron paul'], 'Jesse Pinkman');
+      expect(resolver.cachedCharacter('tt0903747', 'Aaron Paul'), 'Jesse Pinkman');
+      expect(resolver.requestCount, 1);
+    });
+
+    test(
+      'resolveWorkCharacters queries Wikidata SPARQL by imdbId, filters Q-IDs, caches and deduplicates in-flight',
+      () async {
+        var sparqlCalls = 0;
+        final release = Completer<void>();
+        final started = Completer<void>();
+        final resolver = PersonPhotoResolver(
+          httpClient: MockClient((req) async {
+            sparqlCalls++;
+            expect(req.url.host, 'query.wikidata.org');
+            expect(req.url.path, '/sparql');
+            expect(req.headers['Accept'], 'application/sparql-results+json');
+            expect(req.headers['User-Agent'], contains('KromaTV'));
+            expect(
+              req.url.queryParameters['query'],
+              contains('wdt:P345 "tt1160419"'),
+            );
+            if (!started.isCompleted) started.complete();
+            await release.future;
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'results': {
+                    'bindings': [
+                      {
+                        'actorLabel': {'value': 'Timothée Chalamet'},
+                        'charLabel': {'value': 'Paul Atreides'},
+                      },
+                      {
+                        'actorLabel': {'value': 'Zendaya'},
+                        'charLabel': {'value': 'Chani'},
+                      },
+                      {
+                        'actorLabel': {'value': 'Oscar Isaac'},
+                        'charLabel': {'value': 'Q12345'},
+                      },
+                      {
+                        'actorLabel': {'value': 'Q99999'},
+                        'charLabel': {'value': 'Lady Jessica'},
+                      },
+                      {
+                        'actorLabel': {'value': 'Rebecca Ferguson'},
+                        'charLabel': {'value': '   '},
+                      },
+                    ],
+                  },
+                }),
+              ),
+              200,
+              headers: const {
+                'content-type': 'application/sparql-results+json; charset=utf-8',
+              },
+            );
+          }),
+        );
+
+        final f1 = resolver.resolveWorkCharacters(
+          mediaKey: 'tt1160419',
+          imdbId: 'tt1160419',
+        );
+        final f2 = resolver.resolveWorkCharacters(
+          mediaKey: 'tt1160419',
+          imdbId: 'tt1160419',
+        );
+        await started.future;
+        release.complete();
+
+        final results = await Future.wait([f1, f2]);
+        expect(sparqlCalls, 1);
+        expect(results[0]['timothée chalamet'], 'Paul Atreides');
+        expect(results[0]['zendaya'], 'Chani');
+        expect(results[0].containsKey('oscar isaac'), isFalse);
+        expect(results[0].containsKey('rebecca ferguson'), isFalse);
+        expect(resolver.cachedCharacter('tt1160419', 'Zendaya'), 'Chani');
+
+        final cached = await resolver.resolveWorkCharacters(
+          mediaKey: 'tt1160419',
+          imdbId: 'tt1160419',
+        );
+        expect(cached['zendaya'], 'Chani');
+        expect(sparqlCalls, 1);
+      },
+    );
+
+    test('Wikidata transient failure is not cached permanently', () async {
+      var calls = 0;
+      final resolver = PersonPhotoResolver(
+        httpClient: MockClient((req) async {
+          calls++;
+          if (calls == 1) return http.Response('rate limited', 429);
+          return http.Response(
+            jsonEncode({
+              'results': {
+                'bindings': [
+                  {
+                    'actorLabel': {'value': 'Zendaya'},
+                    'charLabel': {'value': 'Chani'},
+                  },
+                ],
+              },
+            }),
+            200,
+          );
+        }),
+      );
+
+      final first = await resolver.resolveWorkCharacters(
+        mediaKey: 'tt1160419',
+        imdbId: 'tt1160419',
+      );
+      expect(first, isEmpty);
+
+      final second = await resolver.resolveWorkCharacters(
+        mediaKey: 'tt1160419',
+        imdbId: 'tt1160419',
+      );
+      expect(second['zendaya'], 'Chani');
+      expect(calls, 2);
+    });
+  });
 }

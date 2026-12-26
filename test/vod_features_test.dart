@@ -920,7 +920,7 @@ void main() {
 
         // 1. Right-click on episode 1 -> mark as watched
         await tester.tap(
-          find.text('Breaking Bad S01E01'),
+          find.text('T01 · E01'),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettle();
@@ -947,7 +947,7 @@ void main() {
 
         // 2. Focus episode 1 and hold Select/Enter (~500ms) -> unmark as watched
         //    Releasing Select must NOT trigger playback!
-        final ep1El = tester.element(find.text('Breaking Bad S01E01'));
+        final ep1El = tester.element(find.text('T01 · E01'));
         Focus.of(ep1El).requestFocus();
         await tester.pumpAndSettle();
 
@@ -1059,7 +1059,7 @@ void main() {
         await tester.tap(find.text('Temporada 2'));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.text('Breaking Bad S02E01'),
+          find.text('T02 · E01'),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettle();
