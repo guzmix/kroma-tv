@@ -439,6 +439,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
       FocusNode(debugLabel: 'SeriesPrimaryPlayCta');
   final FocusNode _retryFocusNode =
       FocusNode(debugLabel: 'SeriesEpisodesRetry');
+  final ScrollController _scroll = ScrollController();
   final ScrollController _episodeScroll = ScrollController();
 
   @override
@@ -452,8 +453,18 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
   void dispose() {
     _primaryPlayFocusNode.dispose();
     _retryFocusNode.dispose();
+    _scroll.dispose();
     _episodeScroll.dispose();
     super.dispose();
+  }
+
+  void _revealHero() {
+    if (!_scroll.hasClients || _scroll.offset <= 0) return;
+    _scroll.animateTo(
+      0,
+      duration: AppMotion.duration(context, const Duration(milliseconds: 140)),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   String _formatEpisodesError(Object error) {
@@ -721,278 +732,308 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
 
     return VodDetailFullscreenScaffold(
       canvas: palette.canvas,
-      child: Column(
-        children: [
-          SizedBox(
-            height: heroH,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                VodDetailArtwork(
-                  imageUrl: art,
-                  fallbackTitle: _series.seriesName,
-                  palette: palette,
-                  fallbackIcon: Icons.live_tv_rounded,
-                ),
-                VodDetailHeroScrim(palette: palette),
-                Positioned(
-                  top: 16,
-                  left: 16,
-                  child: VodDetailBackButton(
-                    palette: palette,
-                    onBack: _close,
-                  ),
-                ),
-                Positioned(
-                  left: 28,
-                  right: 28,
-                  bottom: 12,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      VodDetailTitleMark(
-                        title: _series.seriesName,
-                        logoUrl: logoUrl,
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.escape): _close,
+        },
+        child: CustomScrollView(
+          key: const ValueKey('series_detail_scroll'),
+          controller: _scroll,
+          slivers: [
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: heroH,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    VodDetailArtwork(
+                      imageUrl: art,
+                      fallbackTitle: _series.seriesName,
+                      palette: palette,
+                      fallbackIcon: Icons.live_tv_rounded,
+                    ),
+                    VodDetailHeroScrim(palette: palette),
+                    Positioned(
+                      top: 16,
+                      left: 16,
+                      child: VodDetailBackButton(
                         palette: palette,
-                        logoHeight: compact ? 36 : 64,
-                        titleSize: compact ? 22 : 32,
+                        onBack: _close,
                       ),
-                      const SizedBox(height: 8),
-                      VodDetailMetaRow(
-                        items: VodDetailLogic.seriesMetaItems(
-                          _series,
-                          seasonCount: seasons.length,
-                          episodeCount: _episodes.length,
-                        ),
-                        palette: palette,
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
+                    ),
+                    Positioned(
+                      left: 28,
+                      right: 28,
+                      bottom: 12,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (primaryEpisode != null)
-                            VodDetailActionButton(
-                              label: primaryPlayLabel,
-                              icon: Icons.play_arrow_rounded,
-                              palette: palette,
-                              primary: true,
-                              autofocus: true,
-                              focusNode: _primaryPlayFocusNode,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                ctrl.playVod(
-                                  primaryEpisode,
-                                  seriesEpisodes: _episodes,
-                                );
-                              },
-                            ),
-                          if (primaryEpisode != null &&
-                              primaryEpisode.hasResume)
-                            VodDetailActionButton(
-                              label: 'Empezar de cero',
-                              icon: Icons.replay_rounded,
-                              palette: palette,
-                              onTap: () {
-                                Navigator.of(context).pop();
-                                ctrl.playVod(
-                                  primaryEpisode,
-                                  seriesEpisodes: _episodes,
-                                  startFromBeginning: true,
-                                );
-                              },
-                            ),
-                          VodDetailActionButton(
-                            label:
-                                _series.isFavorite ? 'En favoritos' : 'Favorito',
-                            icon: _series.isFavorite
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
+                          VodDetailTitleMark(
+                            title: _series.seriesName,
+                            logoUrl: logoUrl,
                             palette: palette,
-                            active: _series.isFavorite,
-                            activeColor: palette.onAirRed,
-                            onTap: () async {
-                              await ctrl.toggleSeriesFavorite(_series);
-                              if (mounted) {
-                                setState(
-                                  () => _series = _series.copyWith(
-                                    isFavorite: !_series.isFavorite,
-                                  ),
-                                );
-                              }
-                            },
+                            logoHeight: compact ? 36 : 64,
+                            titleSize: compact ? 22 : 32,
                           ),
-                          if (seasonEpisodes.isNotEmpty)
-                            VodDetailActionButton(
-                              label: seasonFullyWatched
-                                  ? 'Temporada vista'
-                                  : 'Marcar temporada',
-                              icon: seasonFullyWatched
-                                  ? Icons.check_circle_rounded
-                                  : Icons.done_all_rounded,
-                              palette: palette,
-                              active: seasonFullyWatched,
-                              activeColor: palette.playingGreen,
-                              onTap: () => _applyWatchedState(
-                                seasonEpisodes,
-                                watched: !seasonFullyWatched,
-                              ),
+                          const SizedBox(height: 8),
+                          VodDetailMetaRow(
+                            items: VodDetailLogic.seriesMetaItems(
+                              _series,
+                              seasonCount: seasons.length,
+                              episodeCount: _episodes.length,
                             ),
-                          VodDetailActionButton(
-                            label: _antiSpoiler
-                                ? 'Anti-spoiler'
-                                : 'Anti-spoiler off',
-                            icon: _antiSpoiler
-                                ? Icons.visibility_off_rounded
-                                : Icons.visibility_rounded,
                             palette: palette,
-                            active: _antiSpoiler,
-                            onTap: () async {
-                              final next = !_antiSpoiler;
-                              setState(() => _antiSpoiler = next);
-                              await saveVodAntiSpoilerPref(next);
-                            },
+                          ),
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (primaryEpisode != null)
+                                VodDetailActionButton(
+                                  label: primaryPlayLabel,
+                                  icon: Icons.play_arrow_rounded,
+                                  palette: palette,
+                                  primary: true,
+                                  autofocus: true,
+                                  ensureVisibleOnFocus: false,
+                                  onFocused: _revealHero,
+                                  focusNode: _primaryPlayFocusNode,
+                                  onTap: () {
+                                    Navigator.of(context).pop();
+                                    ctrl.playVod(
+                                      primaryEpisode,
+                                      seriesEpisodes: _episodes,
+                                    );
+                                  },
+                                ),
+                              if (primaryEpisode != null &&
+                                  primaryEpisode.hasResume)
+                                VodDetailActionButton(
+                                  label: 'Empezar de cero',
+                                  icon: Icons.replay_rounded,
+                                  palette: palette,
+                                  ensureVisibleOnFocus: false,
+                                  onFocused: _revealHero,
+                                  onTap: () {
+                                    Navigator.of(context).pop();
+                                    ctrl.playVod(
+                                      primaryEpisode,
+                                      seriesEpisodes: _episodes,
+                                      startFromBeginning: true,
+                                    );
+                                  },
+                                ),
+                              VodDetailActionButton(
+                                label: _series.isFavorite
+                                    ? 'En favoritos'
+                                    : 'Favorito',
+                                icon: _series.isFavorite
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                palette: palette,
+                                active: _series.isFavorite,
+                                ensureVisibleOnFocus: false,
+                                onFocused: _revealHero,
+                                activeColor: palette.onAirRed,
+                                onTap: () async {
+                                  await ctrl.toggleSeriesFavorite(_series);
+                                  if (mounted) {
+                                    setState(
+                                      () => _series = _series.copyWith(
+                                        isFavorite: !_series.isFavorite,
+                                      ),
+                                    );
+                                  }
+                                },
+                              ),
+                              if (seasonEpisodes.isNotEmpty)
+                                VodDetailActionButton(
+                                  label: seasonFullyWatched
+                                      ? 'Temporada vista'
+                                      : 'Marcar temporada',
+                                  icon: seasonFullyWatched
+                                      ? Icons.check_circle_rounded
+                                      : Icons.done_all_rounded,
+                                  palette: palette,
+                                  active: seasonFullyWatched,
+                                  ensureVisibleOnFocus: false,
+                                  onFocused: _revealHero,
+                                  activeColor: palette.playingGreen,
+                                  onTap: () => _applyWatchedState(
+                                    seasonEpisodes,
+                                    watched: !seasonFullyWatched,
+                                  ),
+                                ),
+                              VodDetailActionButton(
+                                label: _antiSpoiler
+                                    ? 'Anti-spoiler'
+                                    : 'Anti-spoiler off',
+                                icon: _antiSpoiler
+                                    ? Icons.visibility_off_rounded
+                                    : Icons.visibility_rounded,
+                                palette: palette,
+                                active: _antiSpoiler,
+                                ensureVisibleOnFocus: false,
+                                onFocused: _revealHero,
+                                onTap: () async {
+                                  final next = !_antiSpoiler;
+                                  setState(() => _antiSpoiler = next);
+                                  await saveVodAntiSpoilerPref(next);
+                                },
+                              ),
+                            ],
                           ),
                         ],
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
-          ),
-          if (seasons.isNotEmpty)
-            VodSeasonTabs(
-              seasons: seasons,
-              selectedSeason: _selectedSeason,
-              episodes: _episodes,
-              palette: palette,
-              onSelectSeason: (s) {
-                if (_selectedSeason == s) return;
-                setState(() => _selectedSeason = s);
-                _scrollToPrimaryEpisode(
-                  VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
-                    VodDetailLogic.episodesForSeason(
-                      _episodes,
+            if (seasons.isNotEmpty)
+              SliverToBoxAdapter(
+                child: VodSeasonTabs(
+                  seasons: seasons,
+                  selectedSeason: _selectedSeason,
+                  episodes: _episodes,
+                  palette: palette,
+                  onSelectSeason: (s) {
+                    if (_selectedSeason == s) return;
+                    setState(() => _selectedSeason = s);
+                    _scrollToPrimaryEpisode(
+                      VodSeriesProgressHelper.resolveSeriesPrimaryPlayEpisode(
+                        VodDetailLogic.episodesForSeason(
+                          _episodes,
+                          s,
+                          alreadySorted: true,
+                        ),
+                        alreadySorted: true,
+                      ),
                       s,
-                      alreadySorted: true,
-                    ),
-                    alreadySorted: true,
-                  ),
-                  s,
-                );
-              },
-              onSeasonMenu: _showSeasonWatchedMenu,
-            ),
-          SizedBox(
-            height: compact ? 144 : 156,
-            child: _loadingEpisodes
-                ? const Center(
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.ink,
-                    ),
-                  )
-                : _episodesError != null
-                    ? _buildEpisodesError()
-                    : FocusTraversalGroup(
-                        child: ListView.separated(
-                          key: const ValueKey('series_episodes_list'),
-                          controller: _episodeScroll,
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
-                          itemCount: seasonEpisodes.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 10),
-                          itemBuilder: (context, idx) {
-                            final ep = seasonEpisodes[idx];
-                            return VodEpisodeCard(
-                              episode: ep,
-                              palette: palette,
-                              antiSpoiler: _antiSpoiler,
-                              onPlay: () {
-                                Navigator.of(context).pop();
-                                ctrl.playVod(
-                                  ep,
-                                  seriesEpisodes: _episodes,
+                    );
+                  },
+                  onSeasonMenu: _showSeasonWatchedMenu,
+                ),
+              ),
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: compact ? 144 : 156,
+                child: _loadingEpisodes
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.ink,
+                        ),
+                      )
+                    : _episodesError != null
+                        ? _buildEpisodesError()
+                        : FocusTraversalGroup(
+                            child: ListView.separated(
+                              key: const ValueKey('series_episodes_list'),
+                              controller: _episodeScroll,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
+                              itemCount: seasonEpisodes.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 10),
+                              itemBuilder: (context, idx) {
+                                final ep = seasonEpisodes[idx];
+                                return VodEpisodeCard(
+                                  episode: ep,
+                                  palette: palette,
+                                  antiSpoiler: _antiSpoiler,
+                                  onPlay: () {
+                                    Navigator.of(context).pop();
+                                    ctrl.playVod(
+                                      ep,
+                                      seriesEpisodes: _episodes,
+                                    );
+                                  },
+                                  onToggleWatched: () => _applyWatchedState(
+                                    [ep],
+                                    watched: !ep.isWatched,
+                                  ),
+                                  onWatchedMenu: () =>
+                                      _showEpisodeWatchedMenu(ep),
                                 );
                               },
-                              onToggleWatched: () => _applyWatchedState(
-                                [ep],
-                                watched: !ep.isWatched,
-                              ),
-                              onWatchedMenu: () => _showEpisodeWatchedMenu(ep),
-                            );
-                          },
-                        ),
-                      ),
-          ),
-          Expanded(
-            child: ListView(
-              padding: EdgeInsets.zero,
-              children: [
-                if (!compact && (_series.plot?.trim().isNotEmpty ?? false))
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(28, 8, 28, 4),
+                            ),
+                          ),
+              ),
+            ),
+            if (_series.plot?.trim().isNotEmpty ?? false)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 12, 28, 4),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 720),
                     child: VodExpandableSynopsis(
                       text: _series.plot!,
                       palette: palette,
-                      collapsedLines: 2,
+                      collapsedLines: compact ? 2 : 3,
                     ),
                   ),
-                VodCastRail(
-                  directors: _series.directorList,
-                  cast: _series.castList,
-                  palette: palette,
-                  mediaKey: (_series.imdbId?.trim().isNotEmpty ?? false)
-                      ? _series.imdbId!.trim()
-                      : 'series:${_series.normalizedTitle}',
-                  imdbId: _series.imdbId,
-                  seriesTitle: _series.seriesName,
-                  onSelectPerson: (name) {
-                    Navigator.of(context).pop();
-                    ctrl.openSeriesExplorer(person: name);
-                  },
                 ),
-                VodSimilarRail(
-                  title: 'Series similares',
-                  itemCount: _similar.length,
-                  palette: palette,
-                  itemBuilder: (_, idx) {
-                    final item = _similar[idx];
-                    return VodSimilarPoster(
-                      title: item.seriesName,
-                      posterUrl: item.posterUrl,
-                      palette: palette,
-                      onTap: () {
-                        if (widget.onOpenSimilar != null) {
-                          widget.onOpenSimilar!(item);
-                          return;
-                        }
-                        Navigator.of(context).pushReplacement(
-                          PageRouteBuilder<void>(
-                            opaque: true,
-                            pageBuilder: (_, _, _) =>
-                                SeriesDetailDialog(series: item),
-                          ),
-                        );
-                      },
-                    );
-                  },
-                ),
-                VodTechnicalFooter(
-                  items: VodDetailLogic.technicalFooter(
-                    title: _series.seriesName,
-                    streamUrl: primaryEpisode?.streamUrl ?? '',
-                    platform: _series.platform,
-                    imdbId: _series.imdbId,
-                  ),
-                  palette: palette,
-                ),
-              ],
+              ),
+            SliverToBoxAdapter(
+              child: VodCastRail(
+                directors: _series.directorList,
+                cast: _series.castList,
+                palette: palette,
+                mediaKey: (_series.imdbId?.trim().isNotEmpty ?? false)
+                    ? _series.imdbId!.trim()
+                    : 'series:${_series.normalizedTitle}',
+                imdbId: _series.imdbId,
+                seriesTitle: _series.seriesName,
+                onSelectPerson: (name) {
+                  Navigator.of(context).pop();
+                  ctrl.openSeriesExplorer(person: name);
+                },
+              ),
             ),
-          ),
-        ],
+            SliverToBoxAdapter(
+              child: VodSimilarRail(
+                title: 'Series similares',
+                itemCount: _similar.length,
+                palette: palette,
+                itemBuilder: (_, idx) {
+                  final item = _similar[idx];
+                  return VodSimilarPoster(
+                    title: item.seriesName,
+                    posterUrl: item.posterUrl,
+                    palette: palette,
+                    onTap: () {
+                      if (widget.onOpenSimilar != null) {
+                        widget.onOpenSimilar!(item);
+                        return;
+                      }
+                      Navigator.of(context).pushReplacement(
+                        PageRouteBuilder<void>(
+                          opaque: true,
+                          pageBuilder: (_, _, _) =>
+                              SeriesDetailDialog(series: item),
+                        ),
+                      );
+                    },
+                  );
+                },
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: VodTechnicalFooter(
+                items: VodDetailLogic.technicalFooter(
+                  title: _series.seriesName,
+                  streamUrl: primaryEpisode?.streamUrl ?? '',
+                  platform: _series.platform,
+                  imdbId: _series.imdbId,
+                ),
+                palette: palette,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
