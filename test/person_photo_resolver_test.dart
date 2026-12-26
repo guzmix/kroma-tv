@@ -31,8 +31,69 @@ void main() {
     );
 
     final url = await resolver.resolve('Bryan Cranston');
-    expect(url, 'https://static.tvmaze.com/bryan-medium.jpg');
+    expect(url, 'https://static.tvmaze.com/bryan-original.jpg');
     expect(resolver.cachedUrl('Bryan Cranston'), url);
+  });
+
+  test('TVMaze falls back to medium when original is missing and Wikipedia upgrades small thumbs to 480px', () async {
+    final resolver = PersonPhotoResolver(
+      httpClient: MockClient((req) async {
+        if (req.url.host == 'api.tvmaze.com') {
+          if (req.url.queryParameters['q'] == 'Medium Only') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'score': 1.0,
+                  'person': {
+                    'name': 'Medium Only',
+                    'image': {
+                      'medium': 'https://static.tvmaze.com/actor-medium.jpg',
+                    },
+                  },
+                },
+              ]),
+              200,
+            );
+          }
+          return http.Response('[]', 200);
+        }
+        if (req.url.host == 'en.wikipedia.org') {
+          return http.Response(
+            jsonEncode({
+              'thumbnail': {
+                'source':
+                    'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/220px-Actor.jpg',
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('missing', 404);
+      }),
+    );
+
+    expect(
+      await resolver.resolve('Medium Only'),
+      'https://static.tvmaze.com/actor-medium.jpg',
+    );
+    expect(
+      await resolver.resolve('Wiki Actor'),
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/480px-Actor.jpg',
+    );
+
+    // Direct helper checks: keeps >=480px and non-thumb URLs untouched
+    expect(
+      PersonPhotoResolver.upgradeWikimediaThumbUrl(
+        'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/640px-Actor.jpg',
+      ),
+      'https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Actor.jpg/640px-Actor.jpg',
+    );
+    expect(
+      PersonPhotoResolver.upgradeWikimediaThumbUrl(
+        'https://upload.wikimedia.org/wikipedia/commons/a/ab/Actor.jpg',
+      ),
+      'https://upload.wikimedia.org/wikipedia/commons/a/ab/Actor.jpg',
+    );
   });
 
   test('falls back to English then Spanish Wikipedia thumbnails', () async {

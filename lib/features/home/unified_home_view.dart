@@ -1923,15 +1923,14 @@ class _HeroBackdropLayer extends StatelessWidget {
     final screenW = MediaQuery.sizeOf(context).width;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
     final memW = PlatformCapabilities.isAndroidTv
-        ? (screenW * dpr).round().clamp(360, 640)
-        : (screenW * dpr).round().clamp(480, 1280);
+        ? (screenW * dpr).round().clamp(720, 1280)
+        : (screenW * dpr).round().clamp(960, 1920);
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.cover,
       alignment: const Alignment(0, -0.2),
       memCacheWidth: memW,
-      maxWidthDiskCache: memW,
-      filterQuality: FilterQuality.low,
+      filterQuality: FilterQuality.medium,
       fadeInDuration: AppMotion.duration(
         context,
         const Duration(milliseconds: 180),
@@ -2571,8 +2570,8 @@ class _HomeLiveMovieCard extends StatelessWidget {
     final cardW = isMobile ? 236.0 : 264.0;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
     final memW = PlatformCapabilities.isAndroidTv
-        ? (cardW * dpr).round().clamp(180, 260)
-        : (cardW * dpr).round().clamp(220, 520);
+        ? (cardW * dpr).round().clamp(360, 520)
+        : (cardW * dpr).round().clamp(400, 640);
     final artUrl = movie.preferredLandscapeArt;
     final status = movie.statusLabel(nowLocal);
     final progress = movie.progressAt(nowLocal);
@@ -2601,9 +2600,11 @@ class _HomeLiveMovieCard extends StatelessWidget {
                   CachedNetworkImage(
                     imageUrl: artUrl,
                     fit: BoxFit.cover,
+                    alignment: movie.hasBackdrop
+                        ? Alignment.center
+                        : const Alignment(0, -0.2),
                     memCacheWidth: memW,
-                    maxWidthDiskCache: memW,
-                    filterQuality: FilterQuality.low,
+                    filterQuality: FilterQuality.medium,
                     fadeInDuration: Duration.zero,
                     placeholder: (_, _) => ColoredBox(color: surfaceRaised),
                     errorWidget: (_, _, _) => _LiveMovieEditorialFallback(

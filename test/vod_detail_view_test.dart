@@ -1032,6 +1032,41 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'VodPersonAvatar configures HD memCacheWidth without square height/disk clamp and uses FilterQuality.medium',
+    (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      final resolver = _FakePhotoResolver({
+        'Bryan Cranston': 'https://static.tvmaze.com/bryan-original.jpg',
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: VodPersonAvatar(
+              name: 'Bryan Cranston',
+              palette: VodDetailPalette.tv,
+              resolver: resolver,
+              radius: 34,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final img = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      expect(img.imageUrl, 'https://static.tvmaze.com/bryan-original.jpg');
+      expect(img.memCacheWidth, inInclusiveRange(220, 360));
+      expect(img.memCacheHeight, isNull);
+      expect(img.maxWidthDiskCache, isNull);
+      expect(img.maxHeightDiskCache, isNull);
+      expect(img.filterQuality, FilterQuality.medium);
+    },
+  );
 }
 
 class _FakePhotoResolver extends PersonPhotoResolver {

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2371,4 +2372,156 @@ void main() {
       },
     );
   });
+
+  group('Bloque 4 — Calidad HD en Cine en TV, Hero y Metahub', () {
+    test('MediaMetadataService.upgradeMetahubImageUrl sube /small/ a /medium/ y /large/ sin alterar otras URLs', () {
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/poster/small/tt0816692/img',
+        ),
+        'https://images.metahub.space/poster/medium/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/background/small/tt0816692/img',
+          isBackground: true,
+        ),
+        'https://images.metahub.space/background/large/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/poster/medium/tt0816692/img',
+        ),
+        'https://images.metahub.space/poster/medium/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://cdn.example.com/poster/small/1.jpg',
+        ),
+        'https://cdn.example.com/poster/small/1.jpg',
+      );
+      expect(MediaMetadataService.upgradeMetahubImageUrl(null), isNull);
+    });
+
+    testWidgets(
+      'Hero y Cine en TV usan FilterQuality.medium, memCacheWidth HD sin maxWidthDiskCache restrictivo y alignment seguro para póster vertical',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime.now().toUtc();
+        final liveMoviePosterOnly = LiveMovieOnTv(
+          channel: _cinemaChannelFhd,
+          program: EpgProgram(
+            epgChannelId: _cinemaChannelFhd.tvgId!,
+            normalizedChannelKey: _cinemaChannelFhd.normalizedName,
+            title: 'Interstellar',
+            category: 'Movie',
+            startUtcMs:
+                now.subtract(const Duration(minutes: 25)).millisecondsSinceEpoch,
+            endUtcMs:
+                now.add(const Duration(minutes: 95)).millisecondsSinceEpoch,
+          ),
+          cleanTitle: 'Interstellar',
+          posterUrl: 'https://images.metahub.space/poster/medium/tt0816692/img',
+          imdbRating: 8.7,
+          isLive: true,
+        );
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            activeSection: AppSection.home,
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(lastUpdatedUtc: now),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    movies: [liveMoviePosterOnly],
+                    lastUpdatedUtc: now,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: false,
+                    autoLoad: false,
+                    onPlayChannel: _noopChannel,
+                    onSearchChannel: _noopString,
+                    onSelectMovie: _noopMovie,
+                    onSelectSeries: _noopSeries,
+                    onResumeVod: _noopMovie,
+                    onSeeAllSports: _noopVoid,
+                    onSeeAllTv: _noopVoid,
+                    onSeeAllMovies: _noopVoid,
+                    onSeeAllSeries: _noopVoid,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Hero backdrop image
+        final heroImgs = tester
+            .widgetList<CachedNetworkImage>(
+              find.descendant(
+                of: find.byKey(const Key('unified_home_hero')),
+                matching: find.byType(CachedNetworkImage),
+              ),
+            )
+            .toList();
+        expect(heroImgs, isNotEmpty);
+        final heroBackdrop = heroImgs.first;
+        expect(heroBackdrop.memCacheWidth, inInclusiveRange(960, 1920));
+        expect(heroBackdrop.maxWidthDiskCache, isNull);
+        expect(heroBackdrop.filterQuality, FilterQuality.medium);
+
+        // Scroll to Cine en TV card and verify its CachedNetworkImage
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -320),
+        );
+        await tester.pump();
+
+        final liveMovieImg = tester
+            .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+            .where((w) => w.imageUrl == liveMoviePosterOnly.posterUrl)
+            .last;
+        expect(liveMovieImg.memCacheWidth, inInclusiveRange(400, 640));
+        expect(liveMovieImg.maxWidthDiskCache, isNull);
+        expect(liveMovieImg.filterQuality, FilterQuality.medium);
+        expect(liveMovieImg.alignment, const Alignment(0, -0.2));
+      },
+    );
+  });
 }
+
+void _noopChannel(Channel _) {}
+void _noopString(String _) {}
+void _noopMovie(VodItem _) {}
+void _noopSeries(SeriesSummary _) {}
+void _noopVoid() {}

@@ -34,6 +34,8 @@ class PersonPhotoResolver {
   static final RegExp _multiSpaceRegex = RegExp(r'\s+');
   static final RegExp _imdbIdRegex = RegExp(r'^tt\d+$');
   static final RegExp _wikidataQidRegex = RegExp(r'^Q\d+$');
+  static final RegExp _wikimediaThumbWidthRegex =
+      RegExp(r'(/thumb/.+/)(\d+)(px-[^/]+)$', caseSensitive: false);
   static const int _maxPrefetchedShows = 120;
   static const int _maxWorkCharacterEntries = 150;
 
@@ -402,7 +404,7 @@ class PersonPhotoResolver {
       final thumb = decoded['thumbnail'];
       final source = thumb is Map ? thumb['source']?.toString().trim() : null;
       if (isHttpsUrl(source)) {
-        return _LookupResult.hit(source!);
+        return _LookupResult.hit(upgradeWikimediaThumbUrl(source!));
       }
       return const _LookupResult.miss();
     } catch (e, st) {
@@ -411,12 +413,35 @@ class PersonPhotoResolver {
     }
   }
 
+  /// Upgrades undersized Wikimedia thumbnail URLs (`/thumb/.../<N>px-...`) to
+  /// [minWidth]px so cast avatars stay sharp without downloading multi-MB raw
+  /// originals. Leaves non-thumb URLs and thumbnails already `>= minWidth`
+  /// untouched.
+  static String upgradeWikimediaThumbUrl(String url, {int minWidth = 480}) {
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https') return url;
+    final host = uri.host.toLowerCase();
+    if (!host.endsWith('wikimedia.org') && !host.endsWith('wikipedia.org')) {
+      return url;
+    }
+    final match = _wikimediaThumbWidthRegex.firstMatch(uri.path);
+    if (match == null) return url;
+    final currentWidth = int.tryParse(match.group(2) ?? '');
+    if (currentWidth == null || currentWidth >= minWidth) return url;
+    final upgradedPath = uri.path.replaceRange(
+      match.start,
+      match.end,
+      '${match.group(1)}$minWidth${match.group(3)}',
+    );
+    return uri.replace(path: upgradedPath).toString();
+  }
+
   String? _imageFromTvMaze(Object? image) {
     if (image is! Map) return null;
-    final medium = image['medium']?.toString().trim();
-    if (isHttpsUrl(medium)) return medium;
     final original = image['original']?.toString().trim();
     if (isHttpsUrl(original)) return original;
+    final medium = image['medium']?.toString().trim();
+    if (isHttpsUrl(medium)) return medium;
     return null;
   }
 

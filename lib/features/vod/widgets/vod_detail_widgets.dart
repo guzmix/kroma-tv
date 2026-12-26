@@ -1275,7 +1275,10 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
     if (_imageFailed || url.isEmpty || !_isAllowedPhotoUrl(url)) {
       inner = fallback;
     } else {
-      final cacheDim = (widget.radius * 4).round().clamp(80, 200);
+      final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+      final cacheWidth = PlatformCapabilities.isAndroidTv
+          ? (diameter * dpr).round().clamp(180, 280)
+          : (diameter * dpr).round().clamp(220, 360);
       if (url.startsWith('file://')) {
         final file = File(url.substring(7));
         if (!file.existsSync()) {
@@ -1287,8 +1290,8 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
             alignment: const Alignment(0, -0.35),
             width: diameter,
             height: diameter,
-            cacheWidth: cacheDim,
-            cacheHeight: cacheDim,
+            cacheWidth: cacheWidth,
+            filterQuality: FilterQuality.medium,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1305,11 +1308,8 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
           alignment: const Alignment(0, -0.35),
           width: diameter,
           height: diameter,
-          memCacheWidth: cacheDim,
-          memCacheHeight: cacheDim,
-          maxWidthDiskCache: cacheDim,
-          maxHeightDiskCache: cacheDim,
-          filterQuality: FilterQuality.low,
+          memCacheWidth: cacheWidth,
+          filterQuality: FilterQuality.medium,
           fadeInDuration: PlatformCapabilities.isAndroid
               ? Duration.zero
               : const Duration(milliseconds: 100),

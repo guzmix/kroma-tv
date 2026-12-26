@@ -236,6 +236,41 @@ class MediaMetadataService {
     }
   }
 
+  /// Upgrades low-resolution `images.metahub.space` `/small/` poster and
+  /// background URLs returned by Cinemeta to higher-resolution variants
+  /// (`/poster/medium/` and `/background/large/`).
+  static String? upgradeMetahubImageUrl(
+    String? rawUrl, {
+    bool isBackground = false,
+  }) {
+    if (rawUrl == null) return null;
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return rawUrl;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || uri.host.toLowerCase() != 'images.metahub.space') {
+      return rawUrl;
+    }
+    final path = uri.path;
+    if (path.startsWith('/background/small/')) {
+      return uri
+          .replace(
+            path: path.replaceFirst('/background/small/', '/background/large/'),
+          )
+          .toString();
+    }
+    if (path.startsWith('/poster/small/')) {
+      return uri
+          .replace(
+            path: path.replaceFirst(
+              '/poster/small/',
+              isBackground ? '/poster/large/' : '/poster/medium/',
+            ),
+          )
+          .toString();
+    }
+    return rawUrl;
+  }
+
   /// Searches Cinemeta for movies only, used by external Stremio addons.
   Future<List<CinemetaMovie>> searchCinemetaMovies(
     String query, {
@@ -310,7 +345,7 @@ class MediaMetadataService {
           year: _parseYearPrefix(
             raw['releaseInfo']?.toString() ?? raw['year']?.toString(),
           ),
-          posterUrl: raw['poster']?.toString(),
+          posterUrl: upgradeMetahubImageUrl(raw['poster']?.toString()),
           description: raw['description']?.toString(),
           imdbRating: rating != null && rating > 0 && rating <= 10
               ? double.parse(rating.toStringAsFixed(1))
@@ -392,8 +427,11 @@ class MediaMetadataService {
     if (metaResp.statusCode != 200) {
       return EnrichedMediaMetadata(
         imdbId: imdbId,
-        posterUrl: best['poster']?.toString(),
-        backdropUrl: best['background']?.toString(),
+        posterUrl: upgradeMetahubImageUrl(best['poster']?.toString()),
+        backdropUrl: upgradeMetahubImageUrl(
+          best['background']?.toString(),
+          isBackground: true,
+        ),
         year: _parseYearPrefix(best['releaseInfo']?.toString()),
       );
     }
@@ -415,9 +453,13 @@ class MediaMetadataService {
       imdbRating: (rating != null && rating > 0 && rating <= 10)
           ? double.parse(rating.toStringAsFixed(1))
           : null,
-      posterUrl: meta['poster']?.toString() ?? best['poster']?.toString(),
-      backdropUrl:
-          meta['background']?.toString() ?? best['background']?.toString(),
+      posterUrl: upgradeMetahubImageUrl(
+        meta['poster']?.toString() ?? best['poster']?.toString(),
+      ),
+      backdropUrl: upgradeMetahubImageUrl(
+        meta['background']?.toString() ?? best['background']?.toString(),
+        isBackground: true,
+      ),
       year: _parseYearPrefix(
         meta['releaseInfo']?.toString() ?? meta['year']?.toString(),
       ),
