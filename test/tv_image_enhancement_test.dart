@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kroma_tv/core/utils/platform_capabilities.dart';
+import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/stream_metrics.dart';
 import 'package:kroma_tv/data/models/video_quality_profile.dart';
 import 'package:kroma_tv/features/player_screen/widgets/stream_quality_diagnostics.dart';
@@ -90,19 +91,33 @@ void main() {
     });
 
     test(
-      'Auto TV enables light enhancement only for low bitrate/SD/interlaced',
+      'Auto TV always keeps hardware direct path without shaders even for 24/25fps low bitrate, SD or interlaced streams',
       () {
-        final (autoLow, reasonLow) = engine.resolveAdaptiveProfile(
-          VideoQualityProfile.fromPreset(VideoQualityPreset.auto),
-          lowBitrate1080p,
-          isDesktopOverride: false,
-          tierOverride: HardwareGpuTier.tvLite,
+        const sdStream = StreamMetrics(
+          width: 720,
+          height: 576,
+          fps: 25,
+          containerFps: 25,
+          videoBitrateKbps: 1200,
+          pixelFormat: 'yuv420p',
         );
-        expect(autoLow.casSharpness, greaterThan(0));
-        expect(autoLow.debandEnabled, isTrue);
-        expect(autoLow.deblockLevel, DeblockLevel.lite);
-        expect(reasonLow, contains('bitrate bajo'));
-
+        const cinema24LowBitrate = StreamMetrics(
+          width: 1920,
+          height: 1080,
+          fps: 24,
+          containerFps: 24,
+          videoBitrateKbps: 1800,
+          pixelFormat: 'yuv420p',
+        );
+        const interlaced25 = StreamMetrics(
+          width: 1920,
+          height: 1080,
+          fps: 25,
+          containerFps: 25,
+          isInterlaced: true,
+          videoBitrateKbps: 2000,
+          pixelFormat: 'yuv420p',
+        );
         const healthy = StreamMetrics(
           width: 1920,
           height: 1080,
@@ -110,15 +125,39 @@ void main() {
           containerFps: 25,
           videoBitrateKbps: 6000,
         );
-        final (autoHealthy, _) = engine.resolveAdaptiveProfile(
-          VideoQualityProfile.fromPreset(VideoQualityPreset.auto),
+
+        for (final sample in [
+          lowBitrate1080p,
+          sdStream,
+          cinema24LowBitrate,
+          interlaced25,
           healthy,
-          isDesktopOverride: false,
-          tierOverride: HardwareGpuTier.tvLite,
-        );
-        expect(autoHealthy.casSharpness, 0);
-        expect(autoHealthy.debandEnabled, isFalse);
-        expect(autoHealthy.deinterlaceMode, DeinterlaceMode.off);
+        ]) {
+          for (final tier in [
+            HardwareGpuTier.tvLite,
+            HardwareGpuTier.tvBalanced,
+          ]) {
+            final (resolved, reason) = engine.resolveAdaptiveProfile(
+              VideoQualityProfile.fromPreset(VideoQualityPreset.auto),
+              sample,
+              isDesktopOverride: false,
+              tierOverride: tier,
+            );
+            final plan = engine.buildTvPipelinePlan(
+              resolved,
+              sample,
+              directSurfaceMode: false,
+            );
+            expect(resolved.preset, VideoQualityPreset.original);
+            expect(resolved.casSharpness, 0);
+            expect(resolved.deblockLevel, DeblockLevel.off);
+            expect(resolved.debandEnabled, isFalse);
+            expect(resolved.deinterlaceMode, DeinterlaceMode.off);
+            expect(plan.enhancementActive, isFalse);
+            expect(plan.shaderFiles, isEmpty);
+            expect(reason, contains('hardware directo sin shaders'));
+          }
+        }
       },
     );
 
@@ -142,12 +181,18 @@ void main() {
           isDesktopOverride: false,
           tierOverride: tier,
         );
+        final plan = engine.buildTvPipelinePlan(
+          resolved,
+          sports,
+          directSurfaceMode: false,
+        );
 
         expect(resolved.casSharpness, 0);
         expect(resolved.deblockLevel, DeblockLevel.off);
         expect(resolved.debandEnabled, isFalse);
         expect(resolved.deinterlaceMode, DeinterlaceMode.off);
-        expect(reason, contains('>30fps'));
+        expect(plan.enhancementActive, isFalse);
+        expect(reason, contains('hardware directo sin shaders'));
       }
     });
 
@@ -471,5 +516,115 @@ void main() {
         VideoQualityPreset.original.name,
       );
     });
+
+    test(
+      'configurePlayerBaseline on Android sets hwdec-codecs/audio-buffer/readahead/cache-pause and omits vd-lavc-skiploopfilter',
+      () async {
+        final engine = VideoQualityEngine();
+        final fake = _FakePlatformPlayer();
+        final player = Player(platformPlayer: fake);
+        addTearDown(player.dispose);
+
+        final props = <String, String>{};
+        await engine.configurePlayerBaseline(
+          player,
+          isDesktopOverride: false,
+          propertySetterOverride: (k, v) async => props[k] = v,
+        );
+
+        expect(props['hwdec-codecs'], 'all');
+        expect(props['audio-buffer'], '0.4');
+        expect(props['demuxer-readahead-secs'], '6');
+        expect(props['cache-pause-initial'], 'yes');
+        expect(props['cache-pause-wait'], '1.5');
+        expect(props.containsKey('vd-lavc-skiploopfilter'), isFalse);
+
+        // Existing lean Android TV fast-path properties preserved.
+        expect(props['profile'], 'fast');
+        expect(props['scale'], 'bilinear');
+        expect(props['cscale'], 'bilinear');
+        expect(props['dscale'], 'bilinear');
+        expect(props['dither'], 'no');
+        expect(props['deband'], 'no');
+        expect(props['deinterlace'], 'no');
+        expect(props['interpolation'], 'no');
+        expect(props['video-sync'], 'audio');
+        expect(props['tone-mapping'], 'clip');
+        expect(props['hdr-compute-peak'], 'no');
+        expect(props['glsl-shaders'], '');
+        expect(props['framedrop'], 'vo');
+        expect(props['demuxer-max-bytes'], '20MiB');
+        expect(props['demuxer-max-back-bytes'], '6MiB');
+      },
+    );
+
+    test(
+      'Android fullscreen safe mode skips periodic FFI metrics polling once streamMetrics has video',
+      () async {
+        final fake = _FakePlatformPlayer();
+        final player = Player(platformPlayer: fake);
+        final container = ProviderContainer(
+          overrides: [
+            kromaControllerProvider.overrideWith(() => _TestController(player)),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        ctrl.debugIsDesktopOverride = false;
+        var pollCalls = 0;
+        ctrl.debugPollMetricsOverride = () async {
+          pollCalls++;
+          return const StreamMetrics(
+            width: 1920,
+            height: 1080,
+            fps: 25,
+            containerFps: 25,
+            videoCodec: 'h264',
+            videoBitrateKbps: 2400,
+            hwdecCurrent: 'mediacodec-copy',
+          );
+        };
+
+        const sampleChannel = Channel(
+          id: 77,
+          playlistId: 1,
+          channelNumber: 1,
+          name: 'La 1 HD',
+          normalizedName: 'la1hd',
+          streamUrl: 'https://iptv.example.com/live/77.ts',
+          groupName: 'TDT',
+        );
+
+        // Simulate active fullscreen playback before initial probe completes.
+        ctrl.state = ctrl.state.copyWith(
+          playingChannel: sampleChannel,
+          isPlaying: true,
+          isGuideOpen: false,
+          streamMetrics: const StreamMetrics(),
+        );
+
+        // Initial stabilized probe populates streamMetrics once.
+        await ctrl.pollMetricsForTesting(fromInitialProbe: true);
+        expect(pollCalls, 1);
+        expect(ctrl.state.streamMetrics.hasVideo, isTrue);
+        expect(ctrl.state.streamMetrics.width, 1920);
+
+        // Subsequent periodic ticks during clean fullscreen playback do 0 FFI calls and 0 state mutations.
+        var stateMutations = 0;
+        final sub = container.listen<StreamMetrics>(
+          kromaControllerProvider.select((s) => s.streamMetrics),
+          (_, _) => stateMutations++,
+        );
+        addTearDown(sub.close);
+
+        await ctrl.pollMetricsForTesting();
+        await ctrl.pollMetricsForTesting();
+        await ctrl.pollMetricsForTesting();
+
+        expect(pollCalls, 1);
+        expect(stateMutations, 0);
+      },
+    );
   });
 }
