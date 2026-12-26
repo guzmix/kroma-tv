@@ -35,6 +35,111 @@ class VodTaxonomy {
     ('classic', '< 80s', 1900, 1979),
   ];
 
+  // Quality & recency thresholds for the "Últimas novedades" shelf.
+  static const double latestMovieMinRating = 6.5;
+  static const double latestSeriesMinRating = 7.0;
+  static const double latestSeriesFallbackMinRating = 6.5;
+  static const int latestPrimaryLookbackYears = 2;
+  static const int latestFallbackLookbackYears = 4;
+  static const int latestMinDesiredCount = 6;
+
+  /// Returns the first positive finite rating across composite, IMDb, and TMDB.
+  static double? effectiveQualityRating(
+    double? rating, [
+    double? imdbRating,
+    double? tmdbRating,
+  ]) {
+    if (rating != null && rating.isFinite && rating > 0) return rating;
+    if (imdbRating != null && imdbRating.isFinite && imdbRating > 0) {
+      return imdbRating;
+    }
+    if (tmdbRating != null && tmdbRating.isFinite && tmdbRating > 0) {
+      return tmdbRating;
+    }
+    return null;
+  }
+
+  /// Selects the most recent quality releases from [pool], excluding unrated
+  /// titles and invalid future years (`> referenceYear + 1`).
+  ///
+  /// Strategy:
+  /// 1. Primary window (`referenceYear - primaryLookbackYears`) at [minRating].
+  /// 2. If fewer than [minDesiredCount], expands window to
+  ///    `referenceYear - fallbackLookbackYears` keeping [minRating].
+  /// 3. If [fallbackMinRating] is provided (Series: 7.0 -> 6.5) and still fewer
+  ///    than [minDesiredCount], relaxes rating down to [fallbackMinRating]
+  ///    (never below [latestSeriesFallbackMinRating]).
+  static List<T> selectLatestQuality<T>(
+    List<T> pool, {
+    required int referenceYear,
+    required String Function(T item) keyOf,
+    required int? Function(T item) yearOf,
+    required double? Function(T item) ratingOf,
+    required double Function(T item) rankScoreOf,
+    double minRating = latestMovieMinRating,
+    double? fallbackMinRating,
+    int primaryLookbackYears = latestPrimaryLookbackYears,
+    int fallbackLookbackYears = latestFallbackLookbackYears,
+    int minDesiredCount = latestMinDesiredCount,
+    int count = 25,
+  }) {
+    if (pool.isEmpty || count <= 0) return const [];
+    final maxValidYear = referenceYear + 1;
+
+    final valid = <({T item, int year, double rating, double rank, String key})>[];
+    for (final item in pool) {
+      final year = yearOf(item);
+      if (year == null || year <= 0 || year > maxValidYear) continue;
+      final rating = ratingOf(item);
+      if (rating == null || !rating.isFinite || rating <= 0) continue;
+      valid.add((
+        item: item,
+        year: year,
+        rating: rating,
+        rank: rankScoreOf(item),
+        key: keyOf(item).trim().toLowerCase(),
+      ));
+    }
+    if (valid.isEmpty) return const [];
+
+    valid.sort((a, b) {
+      final yCmp = b.year.compareTo(a.year);
+      if (yCmp != 0) return yCmp;
+      final rCmp = b.rank.compareTo(a.rank);
+      if (rCmp != 0) return rCmp;
+      return b.rating.compareTo(a.rating);
+    });
+
+    List<T> pick({required int minYear, required double ratingFloor}) {
+      final seen = <String>{};
+      final out = <T>[];
+      for (final entry in valid) {
+        if (entry.year < minYear || entry.rating < ratingFloor) continue;
+        if (entry.key.isNotEmpty && !seen.add(entry.key)) continue;
+        out.add(entry.item);
+        if (out.length >= count) break;
+      }
+      return out;
+    }
+
+    final primaryMinYear = referenceYear - primaryLookbackYears;
+    final primary = pick(minYear: primaryMinYear, ratingFloor: minRating);
+    if (primary.length >= minDesiredCount) return primary;
+
+    final fallbackMinYear = referenceYear - fallbackLookbackYears;
+    final expanded = pick(minYear: fallbackMinYear, ratingFloor: minRating);
+    if (expanded.length >= minDesiredCount || fallbackMinRating == null) {
+      return expanded;
+    }
+
+    final safeFloor = fallbackMinRating < latestSeriesFallbackMinRating
+        ? latestSeriesFallbackMinRating
+        : fallbackMinRating;
+    if (safeFloor >= minRating) return expanded;
+
+    return pick(minYear: fallbackMinYear, ratingFloor: safeFloor);
+  }
+
   /// Repairs common double-encoded UTF-8 mojibake seen in Xtream category names (`AcciÃ³n` -> `Acción`).
   static String repairMojibake(String raw) {
     if (!raw.contains('Ã') && !raw.contains('Â')) return raw;

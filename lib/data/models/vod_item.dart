@@ -487,6 +487,8 @@ class VodHomeData {
   final List<VodItem> heroMovies;
   final List<SeriesSummary> heroSeries;
   final List<VodItem> continueWatching;
+  final List<VodItem> latestQualityMovies;
+  final List<SeriesSummary> latestQualitySeries;
   final List<VodItem> topMovies;
   final List<SeriesSummary> topSeries;
   final Map<String, int> platformCounts;
@@ -501,6 +503,8 @@ class VodHomeData {
     this.heroMovies = const [],
     this.heroSeries = const [],
     this.continueWatching = const [],
+    this.latestQualityMovies = const [],
+    this.latestQualitySeries = const [],
     this.topMovies = const [],
     this.topSeries = const [],
     this.platformCounts = const {},
@@ -516,6 +520,8 @@ class VodHomeData {
       heroMovies.isEmpty &&
       heroSeries.isEmpty &&
       continueWatching.isEmpty &&
+      latestQualityMovies.isEmpty &&
+      latestQualitySeries.isEmpty &&
       topMovies.isEmpty &&
       topSeries.isEmpty &&
       platformCounts.isEmpty &&
@@ -534,6 +540,8 @@ class VodHomeData {
       heroMovies: heroMovies,
       heroSeries: heroSeries,
       continueWatching: continueWatching,
+      latestQualityMovies: latestQualityMovies,
+      latestQualitySeries: latestQualitySeries,
       topMovies: topMovies,
       topSeries: topSeries,
       platformCounts: platformCounts,
@@ -569,6 +577,8 @@ class VodHomeData {
       heroMovies: swap(heroMovies),
       heroSeries: heroSeries,
       continueWatching: swap(continueWatching),
+      latestQualityMovies: swap(latestQualityMovies),
+      latestQualitySeries: latestQualitySeries,
       topMovies: swap(topMovies),
       topSeries: topSeries,
       platformCounts: platformCounts,
@@ -593,6 +603,8 @@ class VodHomeData {
       heroMovies: heroMovies,
       heroSeries: heroSeries,
       continueWatching: nextCont,
+      latestQualityMovies: latestQualityMovies,
+      latestQualitySeries: latestQualitySeries,
       topMovies: topMovies,
       topSeries: topSeries,
       platformCounts: platformCounts,
@@ -624,6 +636,8 @@ class VodHomeData {
       heroMovies: heroMovies,
       heroSeries: heroSeries,
       continueWatching: nextCont,
+      latestQualityMovies: latestQualityMovies,
+      latestQualitySeries: latestQualitySeries,
       topMovies: topMovies,
       topSeries: topSeries,
       platformCounts: platformCounts,
@@ -658,6 +672,8 @@ class VodHomeData {
       heroMovies: heroMovies,
       heroSeries: swap(heroSeries),
       continueWatching: continueWatching,
+      latestQualityMovies: latestQualityMovies,
+      latestQualitySeries: swap(latestQualitySeries),
       topMovies: topMovies,
       topSeries: swap(topSeries),
       platformCounts: platformCounts,

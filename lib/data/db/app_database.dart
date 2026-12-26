@@ -2357,6 +2357,11 @@ class AppDatabase {
         ? 'COUNT(DISTINCT COALESCE(series_name, clean_title))'
         : 'COUNT(DISTINCT normalized_title)';
 
+    final today = DateTime.now();
+    final curYear = today.year;
+    final latestMinYear = curYear - VodTaxonomy.latestFallbackLookbackYears;
+    final latestMaxYear = curYear + 1;
+
     final Future<List<VodItem>> continueFuture = type == MediaContentType.series
         ? _loadSeriesContinueWatching(db, playlistId: playlistId)
         : db
@@ -2369,6 +2374,86 @@ class AppDatabase {
                 limit: 12,
               )
               .then((rows) => rows.map(VodItem.fromMap).toList());
+
+    final Future<dynamic> latestCandidatesFuture = type == MediaContentType.movie
+        ? db.rawQuery('''
+            SELECT *
+            FROM vod_items
+            WHERE content_type = 'movie'
+              AND year IS NOT NULL
+              AND year >= ?
+              AND year <= ?
+              AND COALESCE(
+                CASE WHEN rating > 0 THEN rating END,
+                CASE WHEN imdb_rating > 0 THEN imdb_rating END,
+                CASE WHEN tmdb_rating > 0 THEN tmdb_rating END
+              ) >= ?$plClause
+            ORDER BY
+              year DESC,
+              rank_score DESC,
+              COALESCE(
+                CASE WHEN rating > 0 THEN rating END,
+                CASE WHEN imdb_rating > 0 THEN imdb_rating END,
+                CASE WHEN tmdb_rating > 0 THEN tmdb_rating END
+              ) DESC
+            LIMIT 120
+            ''', [
+              latestMinYear,
+              latestMaxYear,
+              VodTaxonomy.latestMovieMinRating,
+              ?playlistId,
+            ]).then((rows) => rows.map(VodItem.fromMap).toList())
+        : db.rawQuery('''
+            SELECT
+              MIN(playlist_id) AS pl_id,
+              COALESCE(series_name, clean_title) AS s_name,
+              MIN(normalized_title) AS norm_title,
+              MIN(group_name) AS grp,
+              MIN(platform) AS plat,
+              MIN(canonical_genre) AS c_genre,
+              MAX(poster_url) AS poster,
+              MAX(backdrop_url) AS backdrop,
+              MAX(year) AS max_year,
+              MAX(CASE WHEN rating > 0 THEN rating END) AS max_rating,
+              MAX(rating_source) AS r_src,
+              MAX(CASE WHEN imdb_rating > 0 THEN imdb_rating END) AS max_imdb,
+              MAX(letterboxd_rating) AS max_lb,
+              MAX(CASE WHEN tmdb_rating > 0 THEN tmdb_rating END) AS max_tmdb,
+              MAX(vote_count) AS max_votes,
+              MAX(rank_score) AS max_rank,
+              MAX(plot) AS plot_txt,
+              MAX(genres) AS genres_txt,
+              MAX(cast_names) AS cast_txt,
+              MAX(director) AS dir_txt,
+              MAX(imdb_id) AS imdb,
+              MAX(xtream_series_id) AS xt_sid,
+              MAX(CASE WHEN stream_url LIKE 'xtream-series://%' THEN SUBSTR(stream_url, 17) END) AS xt_sid_url,
+              COUNT(DISTINCT COALESCE(season_number, 1)) AS seasons_cnt,
+              SUM(CASE WHEN stream_url LIKE 'xtream-series://%' THEN 0 ELSE 1 END) AS real_ep_cnt,
+              MAX(is_favorite) AS fav,
+              MAX(last_watched_ms) AS last_w,
+              MAX(metadata_fetched) AS meta_ok
+            FROM vod_items
+            WHERE content_type = 'series'$plClause
+            GROUP BY CASE
+              WHEN normalized_title IS NOT NULL AND normalized_title != '' THEN normalized_title
+              ELSE COALESCE(series_name, clean_title)
+            END
+            HAVING max_year IS NOT NULL
+              AND max_year >= ?
+              AND max_year <= ?
+              AND COALESCE(max_rating, max_imdb, max_tmdb) >= ?
+            ORDER BY
+              max_year DESC,
+              max_rank DESC,
+              COALESCE(max_rating, max_imdb, max_tmdb) DESC
+            LIMIT 120
+            ''', [
+              ?playlistId,
+              latestMinYear,
+              latestMaxYear,
+              VodTaxonomy.latestSeriesFallbackMinRating,
+            ]).then((rows) => rows.map(_seriesFromAggRow).toList());
 
     final baseResults = await Future.wait<dynamic>([
       continueFuture,
@@ -2414,6 +2499,7 @@ class AppDatabase {
               sortMode: VodSortMode.acclaimed,
               limit: 150,
             ),
+      latestCandidatesFuture,
     ]);
 
     final continueWatching = baseResults[0] as List<VodItem>;
@@ -2456,10 +2542,25 @@ class AppDatabase {
       if (id != null && cnt > 0) decadeCounts[id] = cnt;
     }
 
-    final today = DateTime.now();
-
     if (type == MediaContentType.movie) {
       final acclaimedPool = baseResults[5] as List<VodItem>;
+      final latestCandidates = baseResults[6] as List<VodItem>;
+      final latestQualityMovies = VodTaxonomy.selectLatestQuality<VodItem>(
+        latestCandidates,
+        referenceYear: curYear,
+        keyOf: (m) => m.normalizedTitle.isNotEmpty
+            ? m.normalizedTitle
+            : m.cleanTitle,
+        yearOf: (m) => m.year,
+        ratingOf: (m) => VodTaxonomy.effectiveQualityRating(
+          m.rating,
+          m.imdbRating,
+          m.tmdbRating,
+        ),
+        rankScoreOf: (m) => m.rankScore,
+        minRating: VodTaxonomy.latestMovieMinRating,
+        count: 25,
+      );
       final top25 = VodTaxonomy.selectDailyTop<VodItem>(
         acclaimedPool,
         count: 25,
@@ -2528,6 +2629,7 @@ class AppDatabase {
       return VodHomeData(
         heroMovies: hero,
         continueWatching: continueWatching,
+        latestQualityMovies: latestQualityMovies,
         topMovies: top25,
         platformCounts: platformCounts,
         genreCards: polishedGenreCards,
@@ -2538,6 +2640,25 @@ class AppDatabase {
       );
     } else {
       final acclaimedPool = baseResults[5] as List<SeriesSummary>;
+      final latestCandidates = baseResults[6] as List<SeriesSummary>;
+      final latestQualitySeries =
+          VodTaxonomy.selectLatestQuality<SeriesSummary>(
+            latestCandidates,
+            referenceYear: curYear,
+            keyOf: (s) => s.normalizedTitle.isNotEmpty
+                ? s.normalizedTitle
+                : s.seriesName,
+            yearOf: (s) => s.year,
+            ratingOf: (s) => VodTaxonomy.effectiveQualityRating(
+              s.rating,
+              s.imdbRating,
+              s.tmdbRating,
+            ),
+            rankScoreOf: (s) => s.rankScore,
+            minRating: VodTaxonomy.latestSeriesMinRating,
+            fallbackMinRating: VodTaxonomy.latestSeriesFallbackMinRating,
+            count: 25,
+          );
       final top25 = VodTaxonomy.selectDailyTop<SeriesSummary>(
         acclaimedPool,
         count: 25,
@@ -2606,6 +2727,7 @@ class AppDatabase {
       return VodHomeData(
         heroSeries: hero,
         continueWatching: continueWatching,
+        latestQualitySeries: latestQualitySeries,
         topSeries: top25,
         platformCounts: platformCounts,
         genreCards: polishedGenreCards,

@@ -3556,6 +3556,8 @@ class KromaController extends Notifier<KromaAppState> {
         heroMovies: state.seriesHomeData.heroMovies,
         heroSeries: state.seriesHomeData.heroSeries,
         continueWatching: nextCont,
+        latestQualityMovies: state.seriesHomeData.latestQualityMovies,
+        latestQualitySeries: state.seriesHomeData.latestQualitySeries,
         topMovies: state.seriesHomeData.topMovies,
         topSeries: state.seriesHomeData.topSeries,
         platformCounts: state.seriesHomeData.platformCounts,
