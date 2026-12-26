@@ -8,6 +8,7 @@ import 'package:media_kit/media_kit.dart';
 
 import 'package:kroma_tv/core/constants/app_constants.dart';
 import 'package:kroma_tv/core/theme/app_theme.dart';
+import 'package:kroma_tv/core/utils/channel_name_normalizer.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
@@ -21,6 +22,7 @@ import 'package:kroma_tv/data/services/warp_vpn_service.dart';
 import 'package:kroma_tv/features/home/home_live_movies_provider.dart';
 import 'package:kroma_tv/features/home/unified_home_view.dart';
 import 'package:kroma_tv/features/mobile/mobile_home_tab.dart';
+import 'package:kroma_tv/features/mobile/mobile_theme.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
@@ -1652,6 +1654,338 @@ void main() {
           expect((card.decoration as BoxDecoration?)?.border, isNull);
         }
         expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('ChannelNameNormalizer.stripQualityForDisplay & _HomeLiveChannelCard (Opción D)', () {
+    test(
+      'stripQualityForDisplay limpia prefijos/etiquetas de calidad y país con fallback seguro',
+      () {
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('(FHD) M+ LALIGA'),
+          'M+ LALIGA',
+        );
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('[4K] DAZN 1'),
+          'DAZN 1',
+        );
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('ES | NFL NETWORK FHD'),
+          'NFL NETWORK',
+        );
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('ES: M+ Estrenos (HD) HEVC'),
+          'M+ Estrenos',
+        );
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('La 1 1080p [Geo-blocked]'),
+          'La 1',
+        );
+        // Solo tags -> fallback seguro a cleanDisplayName(raw)
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('(FHD) [4K] 1080p'),
+          '(FHD) [4K] 1080p',
+        );
+        expect(
+          ChannelNameNormalizer.stripQualityForDisplay('   '),
+          '',
+        );
+      },
+    );
+
+    testWidgets(
+      'en móvil renderiza píldora DIRECTO sin ChannelLogoTile, badge de calidad, nombre limpio, tiempo restante y fallback sin logo/EPG sin overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final now = DateTime.now().toUtc();
+        const laligaChannel = Channel(
+          id: 501,
+          playlistId: 1,
+          channelNumber: 1,
+          name: '(FHD) M+ LALIGA',
+          normalizedName: 'mlaliga',
+          streamUrl: 'https://iptv.example.com/live/501.ts',
+          groupName: 'Deportes',
+          tvgId: 'es.mlaliga',
+        );
+        const dazn4kChannel = Channel(
+          id: 502,
+          playlistId: 1,
+          channelNumber: 2,
+          name: '[4K] DAZN 1',
+          normalizedName: 'dazn1',
+          streamUrl: 'https://iptv.example.com/live/502.ts',
+          groupName: 'Deportes',
+          tvgId: 'es.dazn1',
+        );
+
+        final liveProgram = EpgProgram(
+          epgChannelId: 'es.mlaliga',
+          normalizedChannelKey: 'mlaliga',
+          title: 'LaLiga Hypermotion · T25/26',
+          category: 'Sports',
+          startUtcMs:
+              now.subtract(const Duration(minutes: 25)).millisecondsSinceEpoch,
+          endUtcMs:
+              now.add(const Duration(minutes: 34)).millisecondsSinceEpoch,
+        );
+
+        Channel? tappedChannel;
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            recentChannels: const [laligaChannel, dazn4kChannel],
+            nowPlayingEpg: {'es.mlaliga': liveProgram},
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(SportsScheduleState()),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(const HomeLiveMoviesState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(390, 844),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: true,
+                    autoLoad: false,
+                    onPlayChannel: (ch) => tappedChannel = ch,
+                    onSearchChannel: (_) {},
+                    onSelectMovie: (_) {},
+                    onSelectSeries: (_) {},
+                    onResumeVod: (_) {},
+                    onSeeAllSports: () {},
+                    onSeeAllTv: () {},
+                    onSeeAllMovies: () {},
+                    onSeeAllSeries: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final card1 = find.byKey(const Key('home_live_channel_card_501'));
+        final card2 = find.byKey(const Key('home_live_channel_card_502'));
+        expect(card1, findsOneWidget);
+        expect(card2, findsOneWidget);
+
+        // Píldora DIRECTO presente y SIN ChannelLogoTile dentro de las tarjetas.
+        expect(
+          find.descendant(of: card1, matching: find.text('DIRECTO')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card1, matching: find.byType(ChannelLogoTile)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: card2, matching: find.byType(ChannelLogoTile)),
+          findsNothing,
+        );
+
+        // Badge de calidad y nombre limpio sin (FHD) ni [4K].
+        expect(
+          find.descendant(of: card1, matching: find.text('FHD')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card1, matching: find.text('M+ LALIGA')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card1, matching: find.text('(FHD) M+ LALIGA')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: card2, matching: find.text('4K')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card2, matching: find.text('DAZN 1')),
+          findsOneWidget,
+        );
+
+        // Tiempo restante con EPG vivo y "En emisión" sin duplicar cuando falta EPG.
+        expect(
+          find.descendant(of: card1, matching: find.textContaining('Quedan')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card2, matching: find.text('En emisión')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card2, matching: find.textContaining('Quedan')),
+          findsNothing,
+        );
+
+        // Tap operativo.
+        await tester.tap(card1);
+        await tester.pump();
+        expect(tappedChannel?.id, 501);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'en Desktop/Android TV (1024px y 1280px) mantiene foco D-pad con borde focusRing y activación con Enter sin overflow',
+      (tester) async {
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final now = DateTime.now().toUtc();
+        const nflChannel = Channel(
+          id: 601,
+          playlistId: 1,
+          channelNumber: 1,
+          name: 'ES | NFL NETWORK FHD',
+          normalizedName: 'nflnetwork',
+          streamUrl: 'https://iptv.example.com/live/601.ts',
+          groupName: 'Deportes US',
+          tvgId: 'us.nfl',
+        );
+        final nflProgram = EpgProgram(
+          epgChannelId: 'us.nfl',
+          normalizedChannelKey: 'nflnetwork',
+          title: 'Buffalo Bills at Denver Broncos',
+          category: 'Sports',
+          startUtcMs:
+              now.subtract(const Duration(minutes: 40)).millisecondsSinceEpoch,
+          endUtcMs:
+              now.add(const Duration(minutes: 48)).millisecondsSinceEpoch,
+        );
+
+        for (final viewport in const [Size(1024, 640), Size(1280, 720)]) {
+          tester.view.physicalSize = viewport;
+          tester.view.devicePixelRatio = 1.0;
+
+          Channel? activated;
+          final ctrl = _TestKromaController(
+            KromaAppState(
+              activeSection: AppSection.home,
+              isLoadingData: false,
+              playlists: const [_samplePlaylist],
+              recentChannels: const [nflChannel],
+              nowPlayingEpg: {'us.nfl': nflProgram},
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                kromaControllerProvider.overrideWith(() => ctrl),
+                sportsScheduleProvider.overrideWith(
+                  () => _StaticSportsNotifier(SportsScheduleState()),
+                ),
+                homeLiveMoviesProvider.overrideWith(
+                  () => _StaticLiveMoviesNotifier(const HomeLiveMoviesState()),
+                ),
+              ],
+              child: MaterialApp(
+                theme: AppTheme.dark(),
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: viewport,
+                    disableAnimations: true,
+                  ),
+                  child: Scaffold(
+                    body: UnifiedHomeView(
+                      isMobile: false,
+                      autoLoad: false,
+                      onPlayChannel: (ch) => activated = ch,
+                      onSearchChannel: (_) {},
+                      onSelectMovie: (_) {},
+                      onSelectSeries: (_) {},
+                      onResumeVod: (_) {},
+                      onSeeAllSports: () {},
+                      onSeeAllTv: () {},
+                      onSeeAllMovies: () {},
+                      onSeeAllSeries: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final cardFinder = find.byKey(const Key('home_live_channel_card_601'));
+          expect(cardFinder, findsOneWidget);
+          expect(
+            find.descendant(of: cardFinder, matching: find.text('NFL NETWORK')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: cardFinder, matching: find.text('FHD')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: cardFinder, matching: find.text('DIRECTO')),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(
+              of: cardFinder,
+              matching: find.byType(ChannelLogoTile),
+            ),
+            findsNothing,
+          );
+
+          // Foco D-pad en la tarjeta (TvFocusable) y Enter para activar.
+          final cardFocusNode = Focus.of(
+            tester.element(
+              find.descendant(
+                of: cardFinder,
+                matching: find.text('NFL NETWORK'),
+              ),
+            ),
+          );
+          cardFocusNode.requestFocus();
+          await tester.pumpAndSettle();
+
+          // Borde de foco pintado con AppColors.focusRing en foregroundDecoration.
+          final cardContainer = tester
+              .widgetList<Container>(
+                find.descendant(
+                  of: cardFinder,
+                  matching: find.byType(Container),
+                ),
+              )
+              .firstWhere((c) => c.clipBehavior == Clip.antiAlias);
+          final border =
+              (cardContainer.foregroundDecoration! as BoxDecoration).border!
+                  as Border;
+          expect(border.top.color, AppColors.focusRing);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump();
+          expect(activated?.id, 601);
+          expect(tester.takeException(), isNull);
+        }
       },
     );
   });

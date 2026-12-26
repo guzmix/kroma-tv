@@ -69,6 +69,22 @@ class AppColors {
   static const Color shelfHuluA = Color(0xFF101F1A);
   static const Color shelfHuluB = Color(0xFF0E1714);
 
+  // Thematic gradient pairs for Live TV channel cards (Option D)
+  static const Color liveCardFootballA = Color(0xFF133828);
+  static const Color liveCardFootballB = Color(0xFF0C1814);
+  static const Color liveCardSportsBlueA = Color(0xFF172C52);
+  static const Color liveCardSportsBlueB = Color(0xFF0E1526);
+  static const Color liveCardSportsAmberA = Color(0xFF332515);
+  static const Color liveCardSportsAmberB = Color(0xFF17120D);
+  static const Color liveCardCinemaA = Color(0xFF30172B);
+  static const Color liveCardCinemaB = Color(0xFF160E17);
+  static const Color liveCardNewsA = Color(0xFF1C2736);
+  static const Color liveCardNewsB = Color(0xFF10151D);
+  static const Color liveCardKidsA = Color(0xFF153038);
+  static const Color liveCardKidsB = Color(0xFF0E181D);
+  static const Color liveCardNeutralA = Color(0xFF21242F);
+  static const Color liveCardNeutralB = Color(0xFF13151B);
+
   // Backwards-compatible aliases (keeps tests and any untouched references compiling)
   static const Color bgVoid = canvas;
   static const Color bgSurface = surface;
