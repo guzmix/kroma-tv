@@ -265,10 +265,6 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
     }
   }
 
-  void _toggleEpgMode(Channel channel) {
-    _goToPane(_showEpgMode ? _paneChannels : _paneEpg);
-  }
-
   @override
   Widget build(BuildContext context) {
     // Clamp pager back from EPG to Channels if playback stops externally.
@@ -906,10 +902,15 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
           ),
         ),
 
-        // Channel info strip + EPG / Channels pill toggle
+        // Channel info strip + 3-step swipe-synced pane bubble switch
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          color: MobileColors.canvas,
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          decoration: const BoxDecoration(
+            color: MobileColors.canvas,
+            border: Border(
+              bottom: BorderSide(color: MobileColors.hairline, width: 0.8),
+            ),
+          ),
           child: Row(
             children: [
               ChannelLogoTile(
@@ -950,18 +951,13 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                 ),
               ),
               const SizedBox(width: 10),
-              _EpgListToggleSwitch(
-                showEpg: _showEpgMode,
-                onToggle: () => _toggleEpgMode(playing),
+              _LivePaneBubbleSwitch(
+                activeIndex: _activePaneIndex,
+                pageController: _paneController,
+                onSelect: _goToPane,
               ),
             ],
           ),
-        ),
-
-        // Subtle 3-pane navigation strip signaling swipeable Grupos ↔ Canales ↔ Guía EPG flow
-        _LivePaneIndicatorBar(
-          activeIndex: _activePaneIndex,
-          onSelect: _goToPane,
         ),
       ],
     );
@@ -1450,140 +1446,99 @@ class _VirtualGroupRow extends StatelessWidget {
   }
 }
 
-/// Custom pill switch matching Screenshots 4 & 5 to toggle between
-/// the Channel List and the Channel EPG guide below the portrait player.
-class _EpgListToggleSwitch extends StatelessWidget {
-  final bool showEpg;
-  final VoidCallback onToggle;
-
-  const _EpgListToggleSwitch({
-    required this.showEpg,
-    required this.onToggle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onToggle,
-      behavior: HitTestBehavior.opaque,
-      child: Tooltip(
-        message: showEpg ? 'Ver canales de la lista' : 'Ver guía EPG',
-        child: AnimatedContainer(
-          duration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 180),
-          ),
-          width: 60,
-          height: 32,
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: MobileColors.surfaceRaised,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: showEpg
-                  ? MobileColors.ink.withValues(alpha: 0.45)
-                  : MobileColors.hairlineStrong,
-            ),
-          ),
-          child: AnimatedAlign(
-            duration: AppMotion.duration(
-              context,
-              const Duration(milliseconds: 180),
-            ),
-            curve: Curves.easeOutCubic,
-            alignment: showEpg ? Alignment.centerRight : Alignment.centerLeft,
-            child: Container(
-              width: 26,
-              height: 26,
-              decoration: BoxDecoration(
-                color: showEpg ? MobileColors.ink : MobileColors.inkMuted,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                showEpg
-                    ? Icons.calendar_view_day_rounded
-                    : Icons.format_list_bulleted_rounded,
-                size: 16,
-                color: showEpg ? MobileColors.canvas : MobileColors.ink,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LivePaneIndicatorBar extends StatelessWidget {
+/// Compact 3-step pill selector synced live with the horizontal [PageView]
+/// to jump or swipe between Grupos (0), Canales (1), and Guía EPG (2).
+class _LivePaneBubbleSwitch extends StatelessWidget {
   final int activeIndex;
+  final PageController pageController;
   final ValueChanged<int> onSelect;
 
-  const _LivePaneIndicatorBar({
+  const _LivePaneBubbleSwitch({
     required this.activeIndex,
+    required this.pageController,
     required this.onSelect,
   });
 
-  static const _labels = ['Grupos', 'Canales', 'Guía EPG'];
+  static const _stops = [
+    (icon: Icons.grid_view_rounded, label: 'Grupos'),
+    (icon: Icons.format_list_bulleted_rounded, label: 'Canales'),
+    (icon: Icons.calendar_view_day_rounded, label: 'Guía EPG'),
+  ];
 
   @override
   Widget build(BuildContext context) {
-    final animDuration = AppMotion.duration(
-      context,
-      const Duration(milliseconds: 200),
-    );
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-      decoration: const BoxDecoration(
-        color: MobileColors.canvas,
-        border: Border(
-          bottom: BorderSide(color: MobileColors.hairline, width: 0.8),
-        ),
+      key: const Key('mobile_live_pane_bubble_switch'),
+      width: 96,
+      height: 32,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: MobileColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(AppRadii.pill),
+        border: Border.all(color: MobileColors.hairlineStrong),
       ),
-      child: Row(
-        children: [
-          for (var i = 0; i < _labels.length; i++)
-            Expanded(
-              child: InkWell(
-                key: Key('mobile_live_pane_tab_$i'),
-                onTap: () => onSelect(i),
-                borderRadius: BorderRadius.circular(AppRadii.sm),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _labels[i],
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 12,
-                          fontWeight: activeIndex == i
-                              ? FontWeight.w600
-                              : FontWeight.w500,
-                          color: activeIndex == i
-                              ? MobileColors.accent
-                              : MobileColors.inkSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 5),
-                      AnimatedContainer(
-                        duration: animDuration,
-                        curve: Curves.easeOutCubic,
-                        height: 2,
-                        width: activeIndex == i ? 28 : 0,
-                        decoration: BoxDecoration(
-                          color: MobileColors.accent,
-                          borderRadius: BorderRadius.circular(AppRadii.pill),
-                        ),
-                      ),
-                    ],
+      child: AnimatedBuilder(
+        animation: pageController,
+        builder: (context, _) {
+          final rawPage = (pageController.hasClients &&
+                  pageController.position.hasContentDimensions)
+              ? (pageController.page ?? activeIndex.toDouble())
+              : activeIndex.toDouble();
+          final page = rawPage.clamp(0.0, 2.0);
+          final alignX = (page - 1.0).clamp(-1.0, 1.0);
+
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Align(
+                  alignment: Alignment(alignX, 0.0),
+                  child: Container(
+                    key: const Key('mobile_live_pane_bubble_thumb'),
+                    width: 26,
+                    height: 26,
+                    decoration: const BoxDecoration(
+                      color: MobileColors.ink,
+                      shape: BoxShape.circle,
+                    ),
                   ),
                 ),
               ),
-            ),
-        ],
+              Row(
+                children: [
+                  for (var i = 0; i < _stops.length; i++)
+                    Expanded(
+                      child: Semantics(
+                        button: true,
+                        label: _stops[i].label,
+                        selected: activeIndex == i,
+                        child: Tooltip(
+                          message: _stops[i].label,
+                          child: GestureDetector(
+                            key: Key('mobile_live_pane_tab_$i'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => onSelect(i),
+                            child: Center(
+                              child: Icon(
+                                _stops[i].icon,
+                                size: 15,
+                                color: Color.lerp(
+                                  MobileColors.inkSecondary,
+                                  MobileColors.canvas,
+                                  (1.0 - (page - i).abs()).clamp(0.0, 1.0),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
