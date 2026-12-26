@@ -131,11 +131,146 @@ class SportsEventsService {
       ),
     );
   }
+  static String _decodeUtf8Body(http.Response resp) {
+    try {
+      return utf8.decode(resp.bodyBytes, allowMalformed: false);
+    } on FormatException {
+      return latin1.decode(resp.bodyBytes);
+    }
+  }
+
+  static final RegExp _mojibakePatternRegex = RegExp(
+    r'(?:[ÃÂ][\u0080-\u00BF]|â[\u0080-\u00BF]{2})',
+  );
+  static final RegExp _htmlEntityRegex = RegExp(
+    r'&(?:#[xX]([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));',
+  );
+  static const Map<String, String> _htmlNamedEntities = {
+    'amp': '&',
+    'apos': "'",
+    'quot': '"',
+    'nbsp': ' ',
+    'lt': '<',
+    'gt': '>',
+    'ndash': '–',
+    'mdash': '—',
+    'middot': '·',
+    'iquest': '¿',
+    'iexcl': '¡',
+    'aacute': 'á',
+    'Aacute': 'Á',
+    'agrave': 'à',
+    'Agrave': 'À',
+    'acirc': 'â',
+    'Acirc': 'Â',
+    'atilde': 'ã',
+    'Atilde': 'Ã',
+    'auml': 'ä',
+    'Auml': 'Ä',
+    'eacute': 'é',
+    'Eacute': 'É',
+    'egrave': 'è',
+    'Egrave': 'È',
+    'ecirc': 'ê',
+    'Ecirc': 'Ê',
+    'euml': 'ë',
+    'Euml': 'Ë',
+    'iacute': 'í',
+    'Iacute': 'Í',
+    'igrave': 'ì',
+    'Igrave': 'Ì',
+    'icirc': 'î',
+    'Icirc': 'Î',
+    'iuml': 'ï',
+    'Iuml': 'Ï',
+    'oacute': 'ó',
+    'Oacute': 'Ó',
+    'ograve': 'ò',
+    'Ograve': 'Ò',
+    'ocirc': 'ô',
+    'Ocirc': 'Ô',
+    'otilde': 'õ',
+    'Otilde': 'Õ',
+    'ouml': 'ö',
+    'Ouml': 'Ö',
+    'uacute': 'ú',
+    'Uacute': 'Ú',
+    'ugrave': 'ù',
+    'Ugrave': 'Ù',
+    'ucirc': 'û',
+    'Ucirc': 'Û',
+    'uuml': 'ü',
+    'Uuml': 'Ü',
+    'ntilde': 'ñ',
+    'Ntilde': 'Ñ',
+    'ccedil': 'ç',
+    'Ccedil': 'Ç',
+  };
+
+  /// Safely repairs UTF-8-decoded-as-Latin-1 mojibake, decodes common HTML
+  /// entities (named and numeric), and collapses stray whitespace without ever
+  /// altering already-valid UTF-8 text.
+  static String sanitizeDisplayText(String raw) {
+    if (raw.isEmpty) return '';
+    var text = raw;
+
+    if (_mojibakePatternRegex.hasMatch(text)) {
+      var allLatin1 = true;
+      for (var i = 0; i < text.length; i++) {
+        if (text.codeUnitAt(i) > 0xFF) {
+          allLatin1 = false;
+          break;
+        }
+      }
+      if (allLatin1) {
+        try {
+          final repaired = utf8.decode(
+            latin1.encode(text),
+            allowMalformed: false,
+          );
+          if (repaired.isNotEmpty) {
+            text = repaired;
+          }
+        } on FormatException {
+          // Keep original text when bytes are not valid UTF-8.
+        }
+      }
+    }
+
+    if (text.contains('&')) {
+      text = text.replaceAllMapped(_htmlEntityRegex, (match) {
+        final hexStr = match.group(1);
+        final decStr = match.group(2);
+        if (hexStr != null || decStr != null) {
+          final codePoint = hexStr != null
+              ? int.tryParse(hexStr, radix: 16)
+              : int.tryParse(decStr!);
+          if (codePoint != null &&
+              codePoint >= 0x09 &&
+              codePoint <= 0x10FFFF &&
+              !(codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+            return codePoint == 0xA0 ? ' ' : String.fromCharCode(codePoint);
+          }
+          return match.group(0)!;
+        }
+        final name = match.group(3)!;
+        final mapped = _htmlNamedEntities[name] ??
+            _htmlNamedEntities[name.toLowerCase()];
+        return mapped ?? match.group(0)!;
+      });
+    }
+
+    return text
+        .replaceAll('\u00A0', ' ')
+        .replaceAll(_whitespaceRegex, ' ')
+        .trim();
+  }
+
   static final RegExp _acbTeamRefRegex = RegExp(r':teams:(\d+)$');
   static final RegExp _whitespaceRegex = RegExp(r'\s+');
   static final RegExp _hex6Regex = RegExp(r'^[0-9A-F]{6}$');
   static final RegExp _channelQualitySuffixRegex = RegExp(
-    r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)\b',
+    r'(?<![A-Za-zÀ-ÿ0-9])(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|50fps|60fps|raw|vip|backup)(?![A-Za-zÀ-ÿ0-9])',
     caseSensitive: false,
   );
   static final RegExp _emptyBracketsRegex =
@@ -224,7 +359,7 @@ class SportsEventsService {
 
   static const Duration defaultCacheTtl = Duration(minutes: 6);
   static const Duration defaultDiskCacheMaxAge = Duration(minutes: 30);
-  static const String diskCacheKey = 'kroma_sports_api_batch_v1';
+  static const String diskCacheKey = 'kroma_sports_api_batch_v2';
   static const Duration defaultTimeout = Duration(seconds: 6);
   static const int httpConcurrency = 5;
   static String get sportsUserAgent =>
@@ -562,7 +697,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -623,18 +758,26 @@ class SportsEventsService {
       final roadClub = roadMap?['club'] as Map<String, dynamic>?;
       if (localClub == null || roadClub == null) continue;
 
-      final homeName = ((localClub['abbreviatedName'] as String?) ??
-              (localClub['name'] as String?) ??
-              '')
-          .trim();
-      final awayName = ((roadClub['abbreviatedName'] as String?) ??
-              (roadClub['name'] as String?) ??
-              '')
-          .trim();
+      final homeName = sanitizeDisplayText(
+        (localClub['abbreviatedName'] as String?) ??
+            (localClub['name'] as String?) ??
+            '',
+      );
+      final awayName = sanitizeDisplayText(
+        (roadClub['abbreviatedName'] as String?) ??
+            (roadClub['name'] as String?) ??
+            '',
+      );
       if (homeName.isEmpty || awayName.isEmpty) continue;
 
-      final homeFullName = (localClub['name'] as String?)?.trim() ?? homeName;
-      final awayFullName = (roadClub['name'] as String?)?.trim() ?? awayName;
+      final rawHomeFull = (localClub['name'] as String?) ?? '';
+      final rawAwayFull = (roadClub['name'] as String?) ?? '';
+      final sanitizedHomeFull = sanitizeDisplayText(rawHomeFull);
+      final sanitizedAwayFull = sanitizeDisplayText(rawAwayFull);
+      final homeFullName =
+          sanitizedHomeFull.isNotEmpty ? sanitizedHomeFull : homeName;
+      final awayFullName =
+          sanitizedAwayFull.isNotEmpty ? sanitizedAwayFull : awayName;
 
       final homeBrand = SportsBrandingCatalog.lookupTeam(
         canonicalTeamName(homeFullName),
@@ -727,7 +870,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final body = resp.body;
+      final body = _decodeUtf8Body(resp);
       final parsed = body.length > _isolateJsonThresholdBytes
           ? await Isolate.run(() => parseAcbCalendarRsc(body, nowUtc: nowUtc))
           : parseAcbCalendarRsc(body, nowUtc: nowUtc);
@@ -833,14 +976,16 @@ class SportsEventsService {
         final awayMap = resolveTeam(rawMatch['awayTeam']);
         if (homeMap == null || awayMap == null) continue;
 
-        final homeName = ((homeMap['fullName'] as String?) ??
-                (homeMap['shortName'] as String?) ??
-                '')
-            .trim();
-        final awayName = ((awayMap['fullName'] as String?) ??
-                (awayMap['shortName'] as String?) ??
-                '')
-            .trim();
+        final homeName = sanitizeDisplayText(
+          (homeMap['fullName'] as String?) ??
+              (homeMap['shortName'] as String?) ??
+              '',
+        );
+        final awayName = sanitizeDisplayText(
+          (awayMap['fullName'] as String?) ??
+              (awayMap['shortName'] as String?) ??
+              '',
+        );
         if (homeName.isEmpty || awayName.isEmpty) continue;
 
         final homeBrand = SportsBrandingCatalog.lookupTeam(
@@ -965,7 +1110,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! List) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -1018,12 +1163,13 @@ class SportsEventsService {
         continue;
       }
 
-      final name = ((raw['name'] as String?) ??
-              (raw['additional_name'] as String?) ??
-              'MotoGP')
-          .trim();
+      final name = sanitizeDisplayText(
+        (raw['name'] as String?) ??
+            (raw['additional_name'] as String?) ??
+            'MotoGP',
+      );
       final circuitMap = raw['circuit'] as Map<String, dynamic>?;
-      final venue = _formatVenueTitle((circuitMap?['name'] as String?)?.trim());
+      final venue = _formatVenueTitle(circuitMap?['name'] as String?);
 
       out.add(
         SportEvent(
@@ -1032,7 +1178,7 @@ class SportsEventsService {
           source: SportEventSource.espn,
           competition: 'MotoGP',
           competitionLogoUrl: compLogo,
-          title: _formatVenueTitle(name) ?? name,
+          title: _formatVenueTitle(name) ?? (name.isNotEmpty ? name : 'MotoGP'),
           statusDetail: status == SportEventStatus.live
               ? 'En directo'
               : (status == SportEventStatus.finished ? 'Final' : null),
@@ -1054,15 +1200,17 @@ class SportsEventsService {
 
   static String? _formatVenueTitle(String? raw) {
     if (raw == null || raw.isEmpty) return null;
-    if (raw == raw.toUpperCase() && raw.length > 3) {
-      return raw
+    final clean = sanitizeDisplayText(raw);
+    if (clean.isEmpty) return null;
+    if (clean == clean.toUpperCase() && clean.length > 3) {
+      return clean
           .toLowerCase()
           .split(_whitespaceRegex)
           .where((w) => w.isNotEmpty)
           .map((w) => '${w[0].toUpperCase()}${w.substring(1)}')
           .join(' ');
     }
-    return raw;
+    return clean;
   }
 
   /// Resolves missing team crests dynamically (sport-filtered) via TheSportsDB
@@ -1139,7 +1287,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (branding: null, cacheable: false);
       }
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! Map<String, dynamic>) {
         return (branding: null, cacheable: false);
       }
@@ -1206,7 +1354,7 @@ class SportsEventsService {
       if (resp.statusCode != 200) {
         return (events: const <SportEvent>[], ok: false);
       }
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! Map<String, dynamic>) {
         return (events: const <SportEvent>[], ok: false);
       }
@@ -1286,7 +1434,7 @@ class SportsEventsService {
     try {
       final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! Map<String, dynamic>) return const [];
       return parseEspnScoreboardJson(
         decoded,
@@ -1365,7 +1513,7 @@ class SportsEventsService {
     try {
       final resp = await _gatedGet(client, uri, headers: sportsHeaders);
       if (resp.statusCode != 200) return const [];
-      final decoded = await _decodeJsonOffMainThread(resp.body);
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
       if (decoded is! Map<String, dynamic>) return const [];
       return parseEspnScoreboardJson(
         decoded,
@@ -1522,7 +1670,8 @@ class SportsEventsService {
     final rawEvents = payload['events'];
     if (rawEvents is! List) return const [];
 
-    final leagueLogoUrl = _extractLeagueDarkLogo(payload, competitionLabel);
+    final cleanCompetition = sanitizeDisplayText(competitionLabel);
+    final leagueLogoUrl = _extractLeagueDarkLogo(payload, cleanCompetition);
     final out = <SportEvent>[];
     const maxFuture = Duration(days: 7);
     const maxFinishedAge = Duration(hours: 6);
@@ -1576,13 +1725,13 @@ class SportsEventsService {
 
       final venueMap = (selectedComp?['venue'] as Map<String, dynamic>?) ??
           (raw['circuit'] as Map<String, dynamic>?);
-      final rawVenue = (venueMap?['fullName'] as String?)?.trim();
-      final venue = (rawVenue != null && rawVenue.isNotEmpty) ? rawVenue : null;
+      final rawVenue = sanitizeDisplayText((venueMap?['fullName'] as String?) ?? '');
+      final venue = rawVenue.isNotEmpty ? rawVenue : null;
 
       final rawEspnBroadcasts = _extractEspnBroadcastNames(selectedComp);
       final officialBroadcasts = resolveOfficialBroadcasts(
         rawEspnBroadcasts: rawEspnBroadcasts,
-        competitionLabel: competitionLabel,
+        competitionLabel: cleanCompetition,
         sport: sport,
         slug: slug,
       );
@@ -1591,33 +1740,37 @@ class SportsEventsService {
           slug.startsWith('tennis/') ||
           slug.startsWith('mma/');
       if (isTournamentEvent) {
-        final rawName =
-            ((raw['shortName'] as String?) ?? (raw['name'] as String?) ?? '')
-                .trim();
-        final fullName = ((raw['name'] as String?) ?? rawName).trim();
-        final sessionType = sport == SportKind.motorsport
+        final rawName = sanitizeDisplayText(
+          (raw['shortName'] as String?) ?? (raw['name'] as String?) ?? '',
+        );
+        final fullName = sanitizeDisplayText(
+          (raw['name'] as String?) ?? rawName,
+        );
+        final rawSessionType = sport == SportKind.motorsport
             ? ((selectedComp?['type'] as Map<String, dynamic>?)?['text']
-                    as String?)
-                ?.trim()
+                as String?)
+            : null;
+        final sessionType = rawSessionType != null
+            ? sanitizeDisplayText(rawSessionType)
             : null;
         final baseName = sport == SportKind.motorsport ? rawName : fullName;
         final title = (sessionType != null &&
                 sessionType.isNotEmpty &&
                 !baseName.toLowerCase().contains(sessionType.toLowerCase()))
             ? '$baseName · $sessionType'
-            : (baseName.isNotEmpty ? baseName : competitionLabel);
+            : (baseName.isNotEmpty ? baseName : cleanCompetition);
         final queryHint = switch (slug) {
           'racing/f1' => 'F1',
           'mma/ufc' => 'UFC',
           'tennis/atp' || 'tennis/wta' => 'Tenis',
-          _ => competitionLabel,
+          _ => cleanCompetition,
         };
         out.add(
           SportEvent(
             id: id,
             sport: sport,
             source: SportEventSource.espn,
-            competition: competitionLabel,
+            competition: cleanCompetition,
             competitionLogoUrl: leagueLogoUrl,
             title: title,
             statusDetail: statusDetail,
@@ -1653,25 +1806,29 @@ class SportsEventsService {
       final homeTeamMap = home?['team'] as Map<String, dynamic>?;
       final awayTeamMap = away?['team'] as Map<String, dynamic>?;
 
-      final homeName = ((homeTeamMap?['shortDisplayName'] as String?) ??
-              (homeTeamMap?['displayName'] as String?) ??
-              '')
-          .trim();
-      final awayName = ((awayTeamMap?['shortDisplayName'] as String?) ??
-              (awayTeamMap?['displayName'] as String?) ??
-              '')
-          .trim();
-      final homeFullName =
-          ((homeTeamMap?['displayName'] as String?) ?? homeName).trim();
-      final awayFullName =
-          ((awayTeamMap?['displayName'] as String?) ?? awayName).trim();
+      final homeName = sanitizeDisplayText(
+        (homeTeamMap?['shortDisplayName'] as String?) ??
+            (homeTeamMap?['displayName'] as String?) ??
+            '',
+      );
+      final awayName = sanitizeDisplayText(
+        (awayTeamMap?['shortDisplayName'] as String?) ??
+            (awayTeamMap?['displayName'] as String?) ??
+            '',
+      );
+      final rawHomeFull =
+          sanitizeDisplayText((homeTeamMap?['displayName'] as String?) ?? '');
+      final rawAwayFull =
+          sanitizeDisplayText((awayTeamMap?['displayName'] as String?) ?? '');
+      final homeFullName = rawHomeFull.isNotEmpty ? rawHomeFull : homeName;
+      final awayFullName = rawAwayFull.isNotEmpty ? rawAwayFull : awayName;
 
+      final fallbackTitle = sanitizeDisplayText(
+        (raw['name'] as String?) ?? (raw['shortName'] as String?) ?? '',
+      );
       final title = (homeName.isNotEmpty && awayName.isNotEmpty)
           ? '$homeName - $awayName'
-          : (((raw['name'] as String?) ??
-                  (raw['shortName'] as String?) ??
-                  competitionLabel)
-              .trim());
+          : (fallbackTitle.isNotEmpty ? fallbackTitle : cleanCompetition);
 
       final homeBrand = SportsBrandingCatalog.lookupTeam(
         canonicalTeamName(homeFullName),
@@ -1723,7 +1880,7 @@ class SportsEventsService {
           id: id,
           sport: sport,
           source: SportEventSource.espn,
-          competition: competitionLabel,
+          competition: cleanCompetition,
           competitionLogoUrl: leagueLogoUrl,
           title: title,
           homeTeam: homeFullName.isNotEmpty ? homeFullName : null,
@@ -1742,7 +1899,7 @@ class SportsEventsService {
           endTimeUtc: startUtc.add(duration),
           status: status,
           officialBroadcasts: officialBroadcasts,
-          searchQuery: homeName.isNotEmpty ? homeName : competitionLabel,
+          searchQuery: homeName.isNotEmpty ? homeName : cleanCompetition,
         ),
       );
     }

@@ -14,13 +14,13 @@ final RegExp _multiSpaceRe = RegExp(r'\s{2,}');
 final RegExp _geoTagRe =
     RegExp(r'\s*\[(Geo-blocked|Not 24/7)\]', caseSensitive: false);
 final RegExp _qualityTagRe = RegExp(
-  r'\b(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|576p|576i|480p|50fps|60fps|25fps|raw|vip|backup)\b',
+  r'(?<![A-Za-zÀ-ÿ0-9])(4k|uhd|fhd|full\s*hd|hd|sd|hevc|h\.?265|h\.?264|1080p|1080i|720p|576p|576i|480p|50fps|60fps|25fps|raw|vip|backup)(?![A-Za-zÀ-ÿ0-9])',
   caseSensitive: false,
 );
 final RegExp _groupSepRe = RegExp(r'\s*[·|•>/]\s*');
 final RegExp _numPrefixRe = RegExp(r'^\d{1,3}\s*[\.\-–—:·\|]*\s*');
-final RegExp _nonLettersRe = RegExp(r'[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]');
-final RegExp _lowerLetterRe = RegExp(r'[a-záéíóúüñ]');
+final RegExp _nonLettersRe = RegExp(r'[^A-Za-zÁÉÍÓÚÜÑÀÈÌÒÙÇáéíóúüñàèìòùç]');
+final RegExp _lowerLetterRe = RegExp(r'[a-záéíóúüñàèìòùç]');
 final RegExp _whitespaceRe = RegExp(r'\s+');
 
 /// Resolves a club hex string (e.g. `"A50044"`) into a muted broadcast tint,
