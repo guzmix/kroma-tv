@@ -575,6 +575,89 @@ void main() {
     expect(find.text('Continuar T01 · E02'), findsOneWidget);
   });
 
+  testWidgets(
+    'SeriesDetailDialog shares a single vertical CustomScrollView so episodes scroll off cleanly above Cast and Similar without overlapping',
+    (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      final similarSeries = const SeriesSummary(
+        playlistId: 1,
+        seriesName: 'Better Call Saul',
+        normalizedTitle: 'better call saul',
+        groupName: 'Drama',
+        genres: 'Drama',
+        rating: 8.9,
+        seasonCount: 6,
+        episodeCount: 63,
+        metadataFetched: true,
+      );
+      final repo = _DetailRepo(
+        episodes: [
+          _episode(id: 1, episode: 1),
+          _episode(id: 2, episode: 2),
+        ],
+        seriesList: [_series, similarSeries],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(_DetailController.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark(),
+            home: const Scaffold(body: SeriesDetailDialog(series: _series)),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollFinder = find.byKey(const ValueKey('series_detail_scroll'));
+      expect(scrollFinder, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SeriesDetailDialog),
+          matching: find.byType(CustomScrollView),
+        ),
+        findsOneWidget,
+      );
+
+      final episodesFinder = find.byKey(const ValueKey('series_episodes_list'));
+      expect(episodesFinder, findsOneWidget);
+      final initialEpisodesTop = tester.getTopLeft(episodesFinder).dy;
+
+      // Scroll down to Cast and Similar series
+      await tester.scrollUntilVisible(
+        find.text('Series similares'),
+        220,
+        scrollable: find
+            .descendant(
+              of: scrollFinder,
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('vod_cast_rail')), findsOneWidget);
+      expect(find.text('Series similares'), findsOneWidget);
+
+      final castRect = tester.getRect(find.byKey(const ValueKey('vod_cast_rail')));
+      final similarRect =
+          tester.getRect(find.byKey(const ValueKey('vod_similar_rail')));
+      expect(castRect.bottom, lessThanOrEqualTo(similarRect.top + 1.0));
+
+      // Episodes rail either scrolled completely off-screen or sits strictly above Cast
+      final remainingEpisodes = episodesFinder.evaluate();
+      if (remainingEpisodes.isNotEmpty) {
+        final episodesRect = tester.getRect(episodesFinder);
+        expect(episodesRect.top, lessThan(initialEpisodesTop));
+        expect(episodesRect.bottom, lessThanOrEqualTo(castRect.top + 1.0));
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Escape and Back dismiss the TV movie detail view', (tester) async {
     await _setSurface(tester, const Size(1280, 720));
     final movie = _movie();
@@ -947,6 +1030,41 @@ void main() {
           });
       expect(roundedCardBoxes, isEmpty);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'VodPersonAvatar configures HD memCacheWidth without square height/disk clamp and uses FilterQuality.medium',
+    (tester) async {
+      await _setSurface(tester, const Size(1280, 720));
+      final resolver = _FakePhotoResolver({
+        'Bryan Cranston': 'https://static.tvmaze.com/bryan-original.jpg',
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark(),
+          home: Scaffold(
+            body: VodPersonAvatar(
+              name: 'Bryan Cranston',
+              palette: VodDetailPalette.tv,
+              resolver: resolver,
+              radius: 34,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final img = tester.widget<CachedNetworkImage>(
+        find.byType(CachedNetworkImage),
+      );
+      expect(img.imageUrl, 'https://static.tvmaze.com/bryan-original.jpg');
+      expect(img.memCacheWidth, inInclusiveRange(220, 360));
+      expect(img.memCacheHeight, isNull);
+      expect(img.maxWidthDiskCache, isNull);
+      expect(img.maxHeightDiskCache, isNull);
+      expect(img.filterQuality, FilterQuality.medium);
     },
   );
 }

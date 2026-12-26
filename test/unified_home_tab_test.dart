@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -24,6 +25,7 @@ import 'package:kroma_tv/features/home/unified_home_view.dart';
 import 'package:kroma_tv/features/mobile/mobile_home_tab.dart';
 import 'package:kroma_tv/features/mobile/mobile_theme.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
+import 'package:kroma_tv/features/player_screen/player_screen.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
@@ -74,6 +76,8 @@ class _TestKromaController extends KromaController {
     super.build();
     return initial;
   }
+
+  void setTestState(KromaAppState next) => state = next;
 
   @override
   Future<void> ensureMoviesLoaded({
@@ -2203,4 +2207,321 @@ void main() {
       },
     );
   });
+
+  group('Bloque 1 — Arranque en Inicio y foco inicial en pestaña Inicio', () {
+    test('KromaAppState inicia por defecto en AppSection.home', () {
+      final state = KromaAppState();
+      expect(state.activeSection, AppSection.home);
+    });
+
+    testWidgets(
+      'PlayerScreen sitúa el foco inicial en Inicio (HomeTab), navega con →/← en la barra superior y baja/sube con ↓/↑ al Hero',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            recentChannels: const [_sportsChannel],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: PlayerScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(ctrl.state.activeSection, AppSection.home);
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // → mueve a la siguiente pestaña de la barra superior (TV / LiveTab).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'LiveTab');
+
+        // ← vuelve a la pestaña Inicio (HomeTab).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // ↓ baja al primer elemento interactivo del contenido de Inicio (Hero).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final focusInHome = FocusManager.instance.primaryFocus;
+        expect(focusInHome, isNotNull);
+        expect(focusInHome?.debugLabel, isNot('HomeTab'));
+        expect(
+          find.ancestor(
+            of: find.byWidget(focusInHome!.context!.widget),
+            matching: find.byType(UnifiedHomeView),
+          ),
+          findsWidgets,
+        );
+
+        // ↑ desde la parte superior de UnifiedHomeView devuelve el foco a HomeTab.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'PlayerScreen aplica foco en HomeTab cuando hasPlaylists pasa de false a true en AppSection.home',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: true,
+            playlists: const [],
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: PlayerScreen(),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, isNot('HomeTab'));
+
+        ctrl.setTestState(
+          ctrl.state.copyWith(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
+
+  group('Bloque 4 — Calidad HD en Cine en TV, Hero y Metahub', () {
+    test('MediaMetadataService.upgradeMetahubImageUrl sube /small/ a /medium/ y /large/ sin alterar otras URLs', () {
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/poster/small/tt0816692/img',
+        ),
+        'https://images.metahub.space/poster/medium/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/background/small/tt0816692/img',
+          isBackground: true,
+        ),
+        'https://images.metahub.space/background/large/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://images.metahub.space/poster/medium/tt0816692/img',
+        ),
+        'https://images.metahub.space/poster/medium/tt0816692/img',
+      );
+      expect(
+        MediaMetadataService.upgradeMetahubImageUrl(
+          'https://cdn.example.com/poster/small/1.jpg',
+        ),
+        'https://cdn.example.com/poster/small/1.jpg',
+      );
+      expect(MediaMetadataService.upgradeMetahubImageUrl(null), isNull);
+    });
+
+    testWidgets(
+      'Hero y Cine en TV usan FilterQuality.medium, memCacheWidth HD sin maxWidthDiskCache restrictivo y alignment seguro para póster vertical',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final now = DateTime.now().toUtc();
+        final liveMoviePosterOnly = LiveMovieOnTv(
+          channel: _cinemaChannelFhd,
+          program: EpgProgram(
+            epgChannelId: _cinemaChannelFhd.tvgId!,
+            normalizedChannelKey: _cinemaChannelFhd.normalizedName,
+            title: 'Interstellar',
+            category: 'Movie',
+            startUtcMs:
+                now.subtract(const Duration(minutes: 25)).millisecondsSinceEpoch,
+            endUtcMs:
+                now.add(const Duration(minutes: 95)).millisecondsSinceEpoch,
+          ),
+          cleanTitle: 'Interstellar',
+          posterUrl: 'https://images.metahub.space/poster/medium/tt0816692/img',
+          imdbRating: 8.7,
+          isLive: true,
+        );
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            activeSection: AppSection.home,
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: const VodHomeData(topMovies: [_xtreamInterstellar]),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(lastUpdatedUtc: now),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(
+                    movies: [liveMoviePosterOnly],
+                    lastUpdatedUtc: now,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const MediaQuery(
+                data: MediaQueryData(
+                  size: Size(1280, 720),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: false,
+                    autoLoad: false,
+                    onPlayChannel: _noopChannel,
+                    onSearchChannel: _noopString,
+                    onSelectMovie: _noopMovie,
+                    onSelectSeries: _noopSeries,
+                    onResumeVod: _noopMovie,
+                    onSeeAllSports: _noopVoid,
+                    onSeeAllTv: _noopVoid,
+                    onSeeAllMovies: _noopVoid,
+                    onSeeAllSeries: _noopVoid,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Hero backdrop image
+        final heroImgs = tester
+            .widgetList<CachedNetworkImage>(
+              find.descendant(
+                of: find.byKey(const Key('unified_home_hero')),
+                matching: find.byType(CachedNetworkImage),
+              ),
+            )
+            .toList();
+        expect(heroImgs, isNotEmpty);
+        final heroBackdrop = heroImgs.first;
+        expect(heroBackdrop.memCacheWidth, inInclusiveRange(960, 1920));
+        expect(heroBackdrop.maxWidthDiskCache, isNull);
+        expect(heroBackdrop.filterQuality, FilterQuality.medium);
+
+        // Scroll to Cine en TV card and verify its CachedNetworkImage
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -320),
+        );
+        await tester.pump();
+
+        final liveMovieImg = tester
+            .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+            .where((w) => w.imageUrl == liveMoviePosterOnly.posterUrl)
+            .last;
+        expect(liveMovieImg.memCacheWidth, inInclusiveRange(400, 640));
+        expect(liveMovieImg.maxWidthDiskCache, isNull);
+        expect(liveMovieImg.filterQuality, FilterQuality.medium);
+        expect(liveMovieImg.alignment, const Alignment(0, -0.2));
+      },
+    );
+  });
 }
+
+void _noopChannel(Channel _) {}
+void _noopString(String _) {}
+void _noopMovie(VodItem _) {}
+void _noopSeries(SeriesSummary _) {}
+void _noopVoid() {}

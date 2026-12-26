@@ -138,7 +138,7 @@ class KromaAppState {
   final bool isLoadingData;
 
   KromaAppState({
-    this.activeSection = AppSection.live,
+    this.activeSection = AppSection.home,
     this.playlists = const [],
     this.activePlaylistId,
     this.isHydratingVod = false,
@@ -1099,10 +1099,19 @@ class KromaController extends Notifier<KromaAppState> {
           _userOverrodeAudioEpoch != epoch &&
           realAudio.isNotEmpty) {
         _audioDefaultsAppliedEpoch = epoch;
-        final targetAudio = selection.audio;
+        final allowLatinoManual = pref != null && pref.preset == null;
+        var targetAudio = selection.audio;
+        if (targetAudio == null &&
+            !allowLatinoManual &&
+            (VodTrackMatcher.isLatinoAudioTrack(player.state.track.audio) ||
+                realAudio.any(VodTrackMatcher.isLatinoAudioTrack))) {
+          targetAudio =
+              VodTrackMatcher.pickNonLatinoFallbackAudioTrack(realAudio);
+        }
         if (targetAudio != null &&
             epoch == _streamLoadEpoch &&
-            _userOverrodeAudioEpoch != epoch) {
+            _userOverrodeAudioEpoch != epoch &&
+            player.state.track.audio.id != targetAudio.id) {
           try {
             await player.setAudioTrack(targetAudio);
           } catch (e, st) {
@@ -1131,7 +1140,12 @@ class KromaController extends Notifier<KromaAppState> {
         _userOverrodeAudioEpoch != epoch &&
         realAudio.isNotEmpty) {
       _audioDefaultsAppliedEpoch = epoch;
-      final preferred = pickPreferredSpanishAudioTrack(realAudio);
+      var preferred = pickPreferredSpanishAudioTrack(realAudio);
+      if (preferred == null &&
+          (VodTrackMatcher.isLatinoAudioTrack(player.state.track.audio) ||
+              realAudio.any(VodTrackMatcher.isLatinoAudioTrack))) {
+        preferred = VodTrackMatcher.pickNonLatinoFallbackAudioTrack(realAudio);
+      }
       if (preferred != null &&
           epoch == _streamLoadEpoch &&
           _userOverrodeAudioEpoch != epoch &&
@@ -1143,6 +1157,19 @@ class KromaController extends Notifier<KromaAppState> {
         }
       }
     }
+  }
+
+  @visibleForTesting
+  Future<void> applyDefaultLanguageAndSubtitlesForTesting(
+    Tracks tracks, {
+    int epoch = 1,
+  }) async {
+    _streamLoadEpoch = epoch;
+    _audioDefaultsAppliedEpoch = 0;
+    _subDefaultsAppliedEpoch = 0;
+    _userOverrodeAudioEpoch = 0;
+    _userOverrodeSubEpoch = 0;
+    await _applyDefaultLanguageAndSubtitles(tracks);
   }
 
   Future<void> _refreshEpgMapsFromDb({
@@ -1539,8 +1566,24 @@ class KromaController extends Notifier<KromaAppState> {
       return;
     }
 
-    // TV / Desktop: only load the active VOD tab immediately; when on Live TV,
-    // keep heavy VOD queries lazy until the user switches to Movies/Series.
+    // TV / Desktop: only load the active VOD tab immediately; when on Home,
+    // hydrate lightweight Home shelves; when on Live TV, keep heavy VOD queries
+    // lazy until the user switches to Movies/Series.
+    if (state.activeSection == AppSection.home) {
+      await Future.wait([
+        ensureMoviesLoaded(
+          includeExplorerList: false,
+          silent: silent,
+          liteOnly: true,
+        ),
+        ensureSeriesLoaded(
+          includeExplorerList: false,
+          silent: silent,
+          liteOnly: true,
+        ),
+      ]);
+      return;
+    }
     if (state.activeSection == AppSection.movies) {
       await ensureMoviesLoaded(
         includeExplorerList: state.movieExplorerOpen || includeMoviesExplorer,
