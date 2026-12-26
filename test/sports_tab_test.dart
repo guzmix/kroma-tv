@@ -1540,7 +1540,9 @@ void main() {
         expect(find.text('En directo ahora'), findsOneWidget);
         expect(find.text('LaLiga'), findsOneWidget);
         expect(find.text('NBA'), findsOneWidget);
-        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
         expect(find.textContaining('• DAZN 1'), findsOneWidget);
         expect(find.textContaining('DAZN 1 (3)'), findsNothing);
         expect(find.text('Ver ahora'), findsNothing);
@@ -1589,9 +1591,17 @@ void main() {
         // Tapping the compact multi-version card directly opens the refactored
         // signal picker modal: matchup headline, competition subtitle, grouped
         // channel header once, cleaned M3U origin rows, and resolution pills.
-        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
+        await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pumpAndSettle();
-        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Real Madrid vs FC Barcelona'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
         expect(find.text('LaLiga · Elegir señal'), findsOneWidget);
         expect(find.text('DAZN 1'), findsOneWidget);
         expect(find.text('Recomendado'), findsOneWidget);
@@ -1609,6 +1619,7 @@ void main() {
         // Filtering by Baloncesto hides LaLiga match and shows NBA match
         await tester.tap(find.text('Baloncesto'));
         await tester.pump();
+        expect(find.text('Real Madrid vs FC Barcelona'), findsNothing);
         expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
         expect(find.text('Los Angeles Lakers vs Boston Celtics'), findsOneWidget);
 
@@ -1823,7 +1834,10 @@ void main() {
         await tester.pump();
 
         expect(find.text('En directo ahora'), findsOneWidget);
-        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
+        await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pump();
         expect(playedChannel?.id, 201);
         expect(find.text('LaLiga · Elegir señal'), findsNothing);
@@ -2154,6 +2168,315 @@ void main() {
         final day4EvFull =
             afterSportsTab.firstWhere((e) => e.id.contains('ev-day4'));
         expect(day4EvFull.hasChannels, isTrue);
+      },
+    );
+  });
+
+  group('SportsEventsService — UTF-8 decoding, mojibake repair & HTML entities', () {
+    test(
+      'sanitizeDisplayText repairs UTF-8-as-Latin-1 mojibake and HTML entities without altering valid UTF-8 text',
+      () {
+        String asMojibake(String validUtf8) =>
+            latin1.decode(utf8.encode(validUtf8));
+
+        // 1. Mojibake repair
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('Atlético de Madrid')),
+          'Atlético de Madrid',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('Unicaja Málaga')),
+          'Unicaja Málaga',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('FC Barça')),
+          'FC Barça',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('España')),
+          'España',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('Deportivo Alavés')),
+          'Deportivo Alavés',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(asMojibake('Fórmula 1')),
+          'Fórmula 1',
+        );
+
+        // 2. HTML entities (named, decimal, hex, &nbsp;)
+        expect(
+          SportsEventsService.sanitizeDisplayText(
+            '  Atl&eacute;tico de Madrid  &amp;  Deportivo Alav&#233;s  ',
+          ),
+          'Atlético de Madrid & Deportivo Alavés',
+        );
+        expect(
+          SportsEventsService.sanitizeDisplayText(
+            'Bar&#xe7;a&nbsp;&middot;&nbsp;M&aacute;laga &apos;B&apos; &#39;Espa&ntilde;a&#x27;',
+          ),
+          "Barça · Málaga 'B' 'España'",
+        );
+
+        // 3. Valid UTF-8 strings must NEVER be altered
+        const validSamples = [
+          'Atlético de Madrid',
+          'FC Barça',
+          'Alavés',
+          'Málaga',
+          'Fórmula 1',
+          'Cádiz',
+          'Peñarol',
+          'São Paulo',
+          'SÃO PAULO',
+          'Girona · Barça',
+        ];
+        for (final sample in validSamples) {
+          expect(SportsEventsService.sanitizeDisplayText(sample), sample);
+        }
+
+        // 4. SportEvent.fromCacheJson cleans cached mojibake / HTML entities
+        final cached = SportEvent.fromCacheJson({
+          'id': 'cached-1',
+          'sport': 'football',
+          'source': 'espn',
+          'competition': asMojibake('Fórmula 1'),
+          'title': '${asMojibake('Atlético de Madrid')} - Alav&#233;s',
+          'homeTeam': asMojibake('Atlético de Madrid'),
+          'awayTeam': 'Deportivo Alav&eacute;s',
+          'venue': asMojibake('Málaga'),
+          'startUtcMs': DateTime.utc(2026, 12, 26, 20, 0).millisecondsSinceEpoch,
+          'status': 'upcoming',
+          'searchQuery': asMojibake('Atlético'),
+        });
+        expect(cached, isNotNull);
+        expect(cached!.competition, 'Fórmula 1');
+        expect(cached.homeTeam, 'Atlético de Madrid');
+        expect(cached.awayTeam, 'Deportivo Alavés');
+        expect(cached.title, 'Atlético de Madrid - Alavés');
+        expect(cached.venue, 'Málaga');
+        expect(cached.searchQuery, 'Atlético');
+
+        // 5. Disk cache bumped to v2 and accent-safe visual helpers
+        expect(SportsEventsService.diskCacheKey, 'kroma_sports_api_batch_v2');
+        expect(formatCleanM3uGroupName('01 · FÚTBOL BARÇA'), 'Fútbol Barça');
+        expect(formatCleanChannelTitle('M+ LaLiga Barça FHD'), 'M+ LaLiga Barça');
+      },
+    );
+
+    test(
+      'decodes raw UTF-8 HTTP responses without charset=utf-8 header intact across ESPN, ACB, EuroLeague and MotoGP',
+      () async {
+        final nowUtc = DateTime.utc(2026, 12, 26, 16, 0);
+        final matchStart = nowUtc.add(const Duration(hours: 2));
+        final f1Start = nowUtc.add(const Duration(hours: 3));
+        final acbStart = nowUtc.add(const Duration(hours: 4));
+        final elStart = nowUtc.add(const Duration(hours: 5));
+        final motoStart = nowUtc.add(const Duration(hours: 6));
+
+        // Intentionally omit `charset=utf-8` so package:http's `resp.body`
+        // would corrupt multibyte UTF-8 as Latin-1 if not decoded via bodyBytes.
+        http.Response utf8NoCharsetJson(Object payload) => http.Response.bytes(
+              utf8.encode(jsonEncode(payload)),
+              200,
+              headers: const {'content-type': 'application/json'},
+            );
+
+        final acbPayload = [
+          r'$',
+          'div',
+          null,
+          {
+            'data': {
+              'teams': [
+                {
+                  'id': 1,
+                  'fullName': 'Unicaja Málaga',
+                  'shortName': 'Unicaja Málaga',
+                  'abbreviatedName': 'UNI',
+                  'primaryColorHex': '#289E50',
+                },
+                {
+                  'id': 2,
+                  'fullName': 'Barça',
+                  'shortName': 'Barça',
+                  'abbreviatedName': 'BAR',
+                  'primaryColorHex': '#A50044',
+                },
+              ],
+              'rounds': [
+                {
+                  'id': 10,
+                  'roundNumber': 15,
+                  'matches': [
+                    {
+                      'id': 9901,
+                      'homeTeam': r'$4d:props:data:teams:0',
+                      'awayTeam': r'$4d:props:data:teams:1',
+                      'homeTeamScore': 0,
+                      'awayTeamScore': 0,
+                      'startDateTime': acbStart.toIso8601String(),
+                      'matchStatus': 'NOT_STARTED',
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        ];
+        final acbRscBytes = utf8.encode('1:I["c"]\n4d:${jsonEncode(acbPayload)}\n');
+
+        final mockHttp = MockClient((req) async {
+          if (req.url.path.contains('soccer/esp.1')) {
+            return utf8NoCharsetJson({
+              'events': [
+                {
+                  'id': 'esp-utf8-1',
+                  'date': matchStart.toIso8601String(),
+                  'competitions': [
+                    {
+                      'date': matchStart.toIso8601String(),
+                      'venue': {'fullName': 'Estadio Cívitas Metropolitano'},
+                      'status': {
+                        'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                      },
+                      'competitors': [
+                        {
+                          'homeAway': 'home',
+                          'team': {
+                            'displayName': 'Atlético de Madrid',
+                            'shortDisplayName': 'Atlético de Madrid',
+                            'abbreviation': 'ATM',
+                          },
+                        },
+                        {
+                          'homeAway': 'away',
+                          'team': {
+                            'displayName': 'Deportivo Alavés',
+                            'shortDisplayName': 'Deportivo Alavés',
+                            'abbreviation': 'ALA',
+                          },
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (req.url.path.contains('racing/f1')) {
+            return utf8NoCharsetJson({
+              'events': [
+                {
+                  'id': 'f1-utf8-1',
+                  'name': 'Gran Premio de España',
+                  'shortName': 'Gran Premio de España',
+                  'date': f1Start.toIso8601String(),
+                  'competitions': [
+                    {
+                      'date': f1Start.toIso8601String(),
+                      'type': {'text': 'Clasificación'},
+                      'status': {
+                        'type': {'state': 'pre', 'shortDetail': 'Scheduled'},
+                      },
+                    },
+                  ],
+                },
+              ],
+            });
+          }
+          if (req.url.host.contains('acb.com')) {
+            return http.Response.bytes(
+              acbRscBytes,
+              200,
+              headers: const {'content-type': 'text/x-component'},
+            );
+          }
+          if (req.url.host.contains('euroleague.net')) {
+            return utf8NoCharsetJson({
+              'data': [
+                {
+                  'identifier': 'E2026_utf8',
+                  'utcDate': elStart.toIso8601String(),
+                  'played': false,
+                  'gameStatus': 'Scheduled',
+                  'venue': {'name': 'Pabellón Martín Carpena'},
+                  'local': {
+                    'score': 0,
+                    'club': {
+                      'name': 'FC Barça',
+                      'abbreviatedName': 'FC Barça',
+                      'tvCode': 'BAR',
+                    },
+                  },
+                  'road': {
+                    'score': 0,
+                    'club': {
+                      'name': 'Unicaja Málaga',
+                      'abbreviatedName': 'Unicaja Málaga',
+                      'tvCode': 'UNI',
+                    },
+                  },
+                },
+              ],
+            });
+          }
+          if (req.url.host.contains('motogp.pulselive.com')) {
+            return utf8NoCharsetJson([
+              {
+                'id': 'mgp-utf8-1',
+                'kind': 'GP',
+                'name': 'GRAN PREMIO DE ESPAÑA',
+                'date_start': motoStart.toIso8601String(),
+                'date_end': motoStart
+                    .add(const Duration(hours: 2))
+                    .toIso8601String(),
+                'circuit': {'name': 'CIRCUITO DE JEREZ - ÁNGEL NIETO'},
+              },
+            ]);
+          }
+          return utf8NoCharsetJson({'events': const []});
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => nowUtc,
+          enableDiskCache: false,
+          enableDynamicLogoLookup: false,
+        );
+
+        final snap = await service.loadEvents(
+          channels: const [],
+          sportsEpgWindowMap: const {},
+        );
+
+        expect(snap.apiAvailable, isTrue);
+
+        final laliga = snap.events.firstWhere((e) => e.competition == 'LaLiga');
+        expect(laliga.homeTeam, 'Atlético de Madrid');
+        expect(laliga.awayTeam, 'Deportivo Alavés');
+        expect(laliga.title, 'Atlético de Madrid - Deportivo Alavés');
+        expect(laliga.venue, 'Estadio Cívitas Metropolitano');
+        expect(formatSportCardHeadline(laliga), 'Atlético de Madrid vs Deportivo Alavés');
+
+        final f1 = snap.events.firstWhere((e) => e.competition == 'Fórmula 1');
+        expect(f1.title, 'Gran Premio de España · Clasificación');
+
+        final acb =
+            snap.events.firstWhere((e) => e.competition == 'Liga Endesa ACB');
+        expect(acb.homeTeam, 'Unicaja Málaga');
+        expect(acb.awayTeam, 'Barça');
+        expect(acb.title, 'Unicaja Málaga - Barça');
+
+        final el = snap.events.firstWhere((e) => e.competition == 'Euroliga');
+        expect(el.homeTeam, 'FC Barça');
+        expect(el.awayTeam, 'Unicaja Málaga');
+        expect(el.venue, 'Pabellón Martín Carpena');
+
+        final motogp = snap.events.firstWhere((e) => e.competition == 'MotoGP');
+        expect(motogp.title, 'Gran Premio De España');
+        expect(motogp.venue, 'Circuito De Jerez - Ángel Nieto');
       },
     );
   });

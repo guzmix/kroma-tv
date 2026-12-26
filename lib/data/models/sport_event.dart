@@ -1,3 +1,4 @@
+import '../services/sports_events_service.dart';
 import 'channel.dart';
 import 'epg_program.dart';
 
@@ -286,15 +287,27 @@ class SportEvent {
             .toList(growable: false)
         : const <String>[];
 
+    String? sanitizeOptional(Object? raw) {
+      if (raw is! String) return null;
+      final clean = SportsEventsService.sanitizeDisplayText(raw);
+      return clean.isEmpty ? null : clean;
+    }
+
+    final cleanCompetition =
+        SportsEventsService.sanitizeDisplayText(competition);
+    final cleanTitle = SportsEventsService.sanitizeDisplayText(title);
+    final cleanSearchQuery =
+        SportsEventsService.sanitizeDisplayText(searchQuery);
+
     return SportEvent(
       id: id,
       sport: sport,
       source: source,
-      competition: competition,
+      competition: cleanCompetition,
       competitionLogoUrl: json['competitionLogoUrl'] as String?,
-      title: title,
-      homeTeam: json['homeTeam'] as String?,
-      awayTeam: json['awayTeam'] as String?,
+      title: cleanTitle,
+      homeTeam: sanitizeOptional(json['homeTeam']),
+      awayTeam: sanitizeOptional(json['awayTeam']),
       homeAbbr: json['homeAbbr'] as String?,
       awayAbbr: json['awayAbbr'] as String?,
       homeLogoUrl: json['homeLogoUrl'] as String?,
@@ -303,8 +316,8 @@ class SportEvent {
       awayColorHex: json['awayColorHex'] as String?,
       homeScore: json['homeScore'] as String?,
       awayScore: json['awayScore'] as String?,
-      statusDetail: json['statusDetail'] as String?,
-      venue: json['venue'] as String?,
+      statusDetail: sanitizeOptional(json['statusDetail']),
+      venue: sanitizeOptional(json['venue']),
       startTimeUtc: DateTime.fromMillisecondsSinceEpoch(
         startUtcMs,
         isUtc: true,
@@ -314,7 +327,7 @@ class SportEvent {
           : null,
       status: status,
       officialBroadcasts: broadcasts,
-      searchQuery: searchQuery,
+      searchQuery: cleanSearchQuery,
     );
   }
 }
