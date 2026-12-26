@@ -884,7 +884,10 @@ class _CompactSportsCard extends StatelessWidget {
       event,
       sessionTag: parsedPass?.sessionTag,
     );
-    final headline = _buildHeadline(parsedPass?.headline);
+    final headline = formatSportCardHeadline(
+      event,
+      parsedPassHeadline: parsedPass?.headline,
+    );
     final secondaryLine = _buildSecondaryLine();
 
     return TvFocusable(
@@ -955,9 +958,6 @@ class _CompactSportsCard extends StatelessWidget {
                         fontFamily: AppFonts.sans,
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
-                        fontFeatures: event.hasScore
-                            ? const [FontFeature.tabularFigures()]
-                            : null,
                         color: ink,
                         height: 1.25,
                       ),
@@ -986,16 +986,6 @@ class _CompactSportsCard extends StatelessWidget {
         );
       },
     );
-  }
-
-  String _buildHeadline(String? parsedPassHeadline) {
-    if (event.hasMatchup) {
-      if (event.hasScore) {
-        return '${event.homeTeam} ${event.homeScore} - ${event.awayScore} ${event.awayTeam}';
-      }
-      return '${event.homeTeam} vs ${event.awayTeam}';
-    }
-    return parsedPassHeadline ?? event.title;
   }
 
   String? _buildSecondaryLine() {

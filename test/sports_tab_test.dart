@@ -1540,7 +1540,9 @@ void main() {
         expect(find.text('En directo ahora'), findsOneWidget);
         expect(find.text('LaLiga'), findsOneWidget);
         expect(find.text('NBA'), findsOneWidget);
-        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
         expect(find.textContaining('• DAZN 1'), findsOneWidget);
         expect(find.textContaining('DAZN 1 (3)'), findsNothing);
         expect(find.text('Ver ahora'), findsNothing);
@@ -1589,9 +1591,17 @@ void main() {
         // Tapping the compact multi-version card directly opens the refactored
         // signal picker modal: matchup headline, competition subtitle, grouped
         // channel header once, cleaned M3U origin rows, and resolution pills.
-        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
+        await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pumpAndSettle();
-        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('Real Madrid vs FC Barcelona'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
         expect(find.text('LaLiga · Elegir señal'), findsOneWidget);
         expect(find.text('DAZN 1'), findsOneWidget);
         expect(find.text('Recomendado'), findsOneWidget);
@@ -1609,6 +1619,7 @@ void main() {
         // Filtering by Baloncesto hides LaLiga match and shows NBA match
         await tester.tap(find.text('Baloncesto'));
         await tester.pump();
+        expect(find.text('Real Madrid vs FC Barcelona'), findsNothing);
         expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
         expect(find.text('Los Angeles Lakers vs Boston Celtics'), findsOneWidget);
 
@@ -1823,7 +1834,10 @@ void main() {
         await tester.pump();
 
         expect(find.text('En directo ahora'), findsOneWidget);
-        await tester.tap(find.text('Real Madrid 2 - 1 FC Barcelona'));
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
+        await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pump();
         expect(playedChannel?.id, 201);
         expect(find.text('LaLiga · Elegir señal'), findsNothing);

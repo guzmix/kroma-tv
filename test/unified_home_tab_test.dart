@@ -2518,6 +2518,147 @@ void main() {
       },
     );
   });
+
+  group('Deportes en Inicio — marcador único sin duplicar en el título', () {
+    testWidgets(
+      '_HomeSportRailCard y _buildSportHero muestran el marcador exactamente una vez y nunca repetido en el título',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final now = DateTime.now().toUtc();
+        // Primer partido (Champions, inicio anterior) ocupa el Hero; el segundo
+        // (LaLiga 2 - 1) queda solo en el carril _HomeSportRailCard.
+        final heroSport = SportEvent(
+          id: 'hero-sport-ucl',
+          sport: SportKind.football,
+          source: SportEventSource.hybrid,
+          competition: 'Champions League',
+          title: 'Bayern Munich - PSG',
+          homeTeam: 'Bayern Munich',
+          awayTeam: 'PSG',
+          homeScore: '3',
+          awayScore: '0',
+          statusDetail: "55'",
+          startTimeUtc: now.subtract(const Duration(minutes: 75)),
+          status: SportEventStatus.live,
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'dazn1',
+              displayName: 'DAZN 1',
+              primaryChannel: _sportsChannel,
+              variants: [_sportsChannel],
+              isDirectEpgMatch: true,
+            ),
+          ],
+          searchQuery: 'Bayern Munich',
+        );
+        final railMatch = SportEvent(
+          id: 'rail-clasico',
+          sport: SportKind.football,
+          source: SportEventSource.hybrid,
+          competition: 'LaLiga',
+          title: 'Real Madrid - FC Barcelona',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'FC Barcelona',
+          homeScore: '2',
+          awayScore: '1',
+          statusDetail: "67'",
+          startTimeUtc: now.subtract(const Duration(minutes: 40)),
+          status: SportEventStatus.live,
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'daznlaliga',
+              displayName: 'DAZN LaLiga',
+              primaryChannel: _sportsChannel,
+              variants: [_sportsChannel],
+              isDirectEpgMatch: true,
+            ),
+          ],
+          searchQuery: 'Real Madrid',
+        );
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            activeSection: AppSection.home,
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(events: [heroSport, railMatch]),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(const HomeLiveMoviesState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(1280, 900),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: false,
+                    autoLoad: false,
+                    onPlayChannel: _noopChannel,
+                    onSearchChannel: _noopString,
+                    onSelectMovie: _noopMovie,
+                    onSelectSeries: _noopSeries,
+                    onResumeVod: _noopMovie,
+                    onSeeAllSports: _noopVoid,
+                    onSeeAllTv: _noopVoid,
+                    onSeeAllMovies: _noopVoid,
+                    onSeeAllSeries: _noopVoid,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Hero: marcador 3 - 0 una sola vez y título sin marcador.
+        final heroFinder = find.byKey(const Key('unified_home_hero'));
+        expect(
+          find.descendant(
+            of: heroFinder,
+            matching: find.text('Bayern Munich vs PSG'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: heroFinder, matching: find.text('3 - 0')),
+          findsOneWidget,
+        );
+        expect(find.text('Bayern Munich 3 - 0 PSG'), findsNothing);
+
+        // Desplazamos al carril de Deportes y verificamos _HomeSportRailCard.
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -320),
+        );
+        await tester.pump();
+
+        expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
+        expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
+        expect(find.text('2 - 1'), findsOneWidget);
+      },
+    );
+  });
 }
 
 void _noopChannel(Channel _) {}

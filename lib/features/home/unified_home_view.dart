@@ -1319,9 +1319,7 @@ class _HomeHeroSlide extends StatelessWidget {
             right: palette.surface,
           );
     final compLogo = resolveCompetitionLogoUrl(event);
-    final headline = event.hasMatchup
-        ? '${event.homeTeam} vs ${event.awayTeam}'
-        : parseEventPassTitle(event.title).headline;
+    final headline = formatSportCardHeadline(event);
     final channelGroup = event.hasChannels ? event.matchedChannels.first : null;
     final channelLabel = channelGroup != null
         ? sanitizeSportChannelName(channelGroup.displayName)
@@ -2400,11 +2398,10 @@ class _HomeSportRailCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cardW = isMobile ? 248.0 : 272.0;
     final parsedPass = event.hasMatchup ? null : parseEventPassTitle(event.title);
-    final headline = event.hasMatchup
-        ? (event.hasScore
-            ? '${event.homeTeam} ${event.homeScore} - ${event.awayScore} ${event.awayTeam}'
-            : '${event.homeTeam} vs ${event.awayTeam}')
-        : (parsedPass?.headline ?? event.title);
+    final headline = formatSportCardHeadline(
+      event,
+      parsedPassHeadline: parsedPass?.headline,
+    );
     final metaLine = formatCardMetaLine(
       event,
       sessionTag: parsedPass?.sessionTag,
@@ -2456,9 +2453,6 @@ class _HomeSportRailCard extends StatelessWidget {
                             fontFamily: AppFonts.sans,
                             fontSize: 14,
                             fontWeight: FontWeight.w600,
-                            fontFeatures: event.hasScore
-                                ? const [FontFeature.tabularFigures()]
-                                : null,
                             color: ink,
                           ),
                         ),

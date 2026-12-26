@@ -319,14 +319,23 @@ bool isFavoriteChannelGroup(String groupName, {bool isFavoriteFlag = false}) {
   return norm.contains('favorit') || norm == 'fav' || norm == 'favs';
 }
 
-/// Clean event headline for modal headers (e.g. `"Bears vs Packers"` or
-/// `"Spanish GP"`).
-String formatModalEventTitle(SportEvent event) {
+/// Clean card/hero/modal event headline without duplicating the live/final
+/// score already displayed on the artwork pill (e.g. `"Real Madrid vs FC Barcelona"`
+/// or `"Spanish GP"`).
+String formatSportCardHeadline(
+  SportEvent event, {
+  String? parsedPassHeadline,
+}) {
   if (event.hasMatchup) {
     return '${event.homeTeam} vs ${event.awayTeam}';
   }
-  return parseEventPassTitle(event.title).headline;
+  return parsedPassHeadline ?? parseEventPassTitle(event.title).headline;
 }
+
+/// Clean event headline for modal headers (e.g. `"Bears vs Packers"` or
+/// `"Spanish GP"`).
+String formatModalEventTitle(SportEvent event) =>
+    formatSportCardHeadline(event);
 
 Color? _parseHexRgb(String? raw) {
   if (raw == null) return null;
