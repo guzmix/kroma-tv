@@ -8,6 +8,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/channel.dart';
 import '../../data/models/vod_item.dart';
+import '../../data/services/vod_taxonomy.dart';
 import '../../player/iptv_player_controller.dart';
 import 'mobile_theme.dart';
 import '../../core/utils/app_log.dart';
@@ -56,6 +57,10 @@ class MobileMoviesTab extends ConsumerWidget {
         .toList();
 
     final movies = slice.visibleMovies;
+    final hasActiveFilters =
+        slice.moviePlatformFilter != null || slice.movieGenreFilter != null;
+    final latestMovies = slice.movieHomeData.latestQualityMovies;
+    final showLatestShelf = !hasActiveFilters && latestMovies.isNotEmpty;
 
     return SafeArea(
       bottom: false,
@@ -84,7 +89,7 @@ class MobileMoviesTab extends ConsumerWidget {
               ),
             ),
           Expanded(
-            child: movies.isEmpty
+            child: movies.isEmpty && !showLatestShelf
                 ? (slice.isLoadingMovies
                     ? const Center(
                         child: CircularProgressIndicator(
@@ -100,46 +105,119 @@ class MobileMoviesTab extends ConsumerWidget {
                         message: slice.moviesTotalCount == 0
                             ? 'Añade una lista Xtream o M3U con películas desde Ajustes.'
                             : 'Prueba a quitar los filtros de plataforma o género.',
-                        actionLabel: (slice.moviePlatformFilter != null ||
-                                slice.movieGenreFilter != null)
-                            ? 'Limpiar filtros'
-                            : null,
-                        onAction: (slice.moviePlatformFilter != null ||
-                                slice.movieGenreFilter != null)
+                        actionLabel: hasActiveFilters ? 'Limpiar filtros' : null,
+                        onAction: hasActiveFilters
                             ? () => ctrl.updateMovieExplorerFilters(
                                   clearPlatform: true,
                                   clearGenre: true,
                                 )
                             : null,
                       ))
-                : GridView.builder(
-                    padding: EdgeInsets.fromLTRB(
-                      14,
-                      8,
-                      14,
-                      24 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      childAspectRatio: 0.54,
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 14,
-                    ),
-                    itemCount: movies.length,
-                    itemBuilder: (_, index) {
-                      final movie = movies[index];
-                      return _MobilePosterGridTile(
-                        title: movie.cleanTitle,
-                        subtitle: movie.year?.toString() ?? movie.canonicalGenre,
-                        posterUrl: movie.posterUrl,
-                        rating: movie.rating,
-                        isFavorite: movie.isFavorite,
-                        progress: movie.hasResume ? movie.watchProgress : null,
-                        onTap: () => onSelectMovie(movie),
-                      );
-                    },
-                  ),
+                : showLatestShelf
+                    ? CustomScrollView(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _MobileLatestQualityShelf(
+                              shelfKey: const Key('mobile_latest_movies_shelf'),
+                              qualityBadgeLabel: '★ 6.5+',
+                              catalogSectionTitle:
+                                  movies.isNotEmpty ? 'Todas las películas' : null,
+                              itemCount: latestMovies.length,
+                              itemBuilder: (_, index) {
+                                final movie = latestMovies[index];
+                                return _MobilePosterGridTile(
+                                  title: movie.cleanTitle,
+                                  subtitle: movie.year?.toString() ??
+                                      movie.canonicalGenre,
+                                  posterUrl: movie.posterUrl,
+                                  rating: VodTaxonomy.effectiveQualityRating(
+                                    movie.rating,
+                                    movie.imdbRating,
+                                    movie.tmdbRating,
+                                  ),
+                                  isFavorite: movie.isFavorite,
+                                  progress: movie.hasResume
+                                      ? movie.watchProgress
+                                      : null,
+                                  onTap: () => onSelectMovie(movie),
+                                );
+                              },
+                            ),
+                          ),
+                          if (movies.isNotEmpty)
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                14,
+                                0,
+                                14,
+                                24 + MediaQuery.paddingOf(context).bottom,
+                              ),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 3,
+                                  childAspectRatio: 0.54,
+                                  crossAxisSpacing: 10,
+                                  mainAxisSpacing: 14,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (_, index) {
+                                    final movie = movies[index];
+                                    return _MobilePosterGridTile(
+                                      title: movie.cleanTitle,
+                                      subtitle: movie.year?.toString() ??
+                                          movie.canonicalGenre,
+                                      posterUrl: movie.posterUrl,
+                                      rating: movie.rating,
+                                      isFavorite: movie.isFavorite,
+                                      progress: movie.hasResume
+                                          ? movie.watchProgress
+                                          : null,
+                                      onTap: () => onSelectMovie(movie),
+                                    );
+                                  },
+                                  childCount: movies.length,
+                                ),
+                              ),
+                            )
+                          else
+                            SliverToBoxAdapter(
+                              child: SizedBox(
+                                height: 24 + MediaQuery.paddingOf(context).bottom,
+                              ),
+                            ),
+                        ],
+                      )
+                    : GridView.builder(
+                        padding: EdgeInsets.fromLTRB(
+                          14,
+                          8,
+                          14,
+                          24 + MediaQuery.paddingOf(context).bottom,
+                        ),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          childAspectRatio: 0.54,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 14,
+                        ),
+                        itemCount: movies.length,
+                        itemBuilder: (_, index) {
+                          final movie = movies[index];
+                          return _MobilePosterGridTile(
+                            title: movie.cleanTitle,
+                            subtitle:
+                                movie.year?.toString() ?? movie.canonicalGenre,
+                            posterUrl: movie.posterUrl,
+                            rating: movie.rating,
+                            isFavorite: movie.isFavorite,
+                            progress:
+                                movie.hasResume ? movie.watchProgress : null,
+                            onTap: () => onSelectMovie(movie),
+                          );
+                        },
+                      ),
           ),
         ],
       ),
@@ -189,6 +267,20 @@ class MobileSeriesTab extends ConsumerWidget {
         .toList();
 
     final seriesList = slice.visibleSeries;
+    final hasActiveFilters =
+        slice.seriesPlatformFilter != null || slice.seriesGenreFilter != null;
+    final latestSeries = slice.seriesHomeData.latestQualitySeries;
+    final showLatestShelf = !hasActiveFilters && latestSeries.isNotEmpty;
+    final seriesLatestBadge = latestSeries.any((s) {
+      final r = VodTaxonomy.effectiveQualityRating(
+        s.rating,
+        s.imdbRating,
+        s.tmdbRating,
+      );
+      return r != null && r < VodTaxonomy.latestSeriesMinRating;
+    })
+        ? '★ 6.5+'
+        : '★ 7.0+';
 
     return SafeArea(
       bottom: false,
@@ -217,7 +309,7 @@ class MobileSeriesTab extends ConsumerWidget {
               ),
             ),
           Expanded(
-            child: seriesList.isEmpty
+            child: seriesList.isEmpty && !showLatestShelf
                 ? (slice.isLoadingSeries
                     ? const Center(
                         child: CircularProgressIndicator(
@@ -233,47 +325,114 @@ class MobileSeriesTab extends ConsumerWidget {
                         message: slice.seriesTotalCount == 0
                             ? 'Añade una lista Xtream o M3U con series desde Ajustes.'
                             : 'Prueba a quitar los filtros de plataforma o género.',
-                        actionLabel: (slice.seriesPlatformFilter != null ||
-                                slice.seriesGenreFilter != null)
-                            ? 'Limpiar filtros'
-                            : null,
-                        onAction: (slice.seriesPlatformFilter != null ||
-                                slice.seriesGenreFilter != null)
+                        actionLabel: hasActiveFilters ? 'Limpiar filtros' : null,
+                        onAction: hasActiveFilters
                             ? () => ctrl.updateSeriesExplorerFilters(
                                   clearPlatform: true,
                                   clearGenre: true,
                                 )
                             : null,
                       ))
-                : GridView.builder(
-                    padding: EdgeInsets.fromLTRB(
-                      14,
-                      8,
-                      14,
-                      24 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    gridDelegate:
-                        const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3,
-                      childAspectRatio: 0.54,
-                      crossAxisSpacing: 10,
-                      mainAxisSpacing: 14,
-                    ),
-                    itemCount: seriesList.length,
-                    itemBuilder: (_, index) {
-                      final series = seriesList[index];
-                      return _MobilePosterGridTile(
-                        title: series.seriesName,
-                        subtitle: series.year != null
-                            ? '${series.year}'
-                            : '${series.seasonCount} temp.',
-                        posterUrl: series.posterUrl,
-                        rating: series.rating,
-                        isFavorite: series.isFavorite,
-                        onTap: () => onSelectSeries(series),
-                      );
-                    },
-                  ),
+                : showLatestShelf
+                    ? CustomScrollView(
+                        slivers: [
+                          SliverToBoxAdapter(
+                            child: _MobileLatestQualityShelf(
+                              shelfKey: const Key('mobile_latest_series_shelf'),
+                              qualityBadgeLabel: seriesLatestBadge,
+                              catalogSectionTitle:
+                                  seriesList.isNotEmpty ? 'Todas las series' : null,
+                              itemCount: latestSeries.length,
+                              itemBuilder: (_, index) {
+                                final series = latestSeries[index];
+                                return _MobilePosterGridTile(
+                                  title: series.seriesName,
+                                  subtitle: series.year != null
+                                      ? '${series.year}'
+                                      : '${series.seasonCount} temp.',
+                                  posterUrl: series.posterUrl,
+                                  rating: VodTaxonomy.effectiveQualityRating(
+                                    series.rating,
+                                    series.imdbRating,
+                                    series.tmdbRating,
+                                  ),
+                                  isFavorite: series.isFavorite,
+                                  onTap: () => onSelectSeries(series),
+                                );
+                              },
+                            ),
+                          ),
+                          if (seriesList.isNotEmpty)
+                            SliverPadding(
+                              padding: EdgeInsets.fromLTRB(
+                                14,
+                                0,
+                                14,
+                                24 + MediaQuery.paddingOf(context).bottom,
+                              ),
+                              sliver: SliverGrid(
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 3,
+                                  childAspectRatio: 0.54,
+                                  crossAxisSpacing: 10,
+                                  mainAxisSpacing: 14,
+                                ),
+                                delegate: SliverChildBuilderDelegate(
+                                  (_, index) {
+                                    final series = seriesList[index];
+                                    return _MobilePosterGridTile(
+                                      title: series.seriesName,
+                                      subtitle: series.year != null
+                                          ? '${series.year}'
+                                          : '${series.seasonCount} temp.',
+                                      posterUrl: series.posterUrl,
+                                      rating: series.rating,
+                                      isFavorite: series.isFavorite,
+                                      onTap: () => onSelectSeries(series),
+                                    );
+                                  },
+                                  childCount: seriesList.length,
+                                ),
+                              ),
+                            )
+                          else
+                            SliverToBoxAdapter(
+                              child: SizedBox(
+                                height: 24 + MediaQuery.paddingOf(context).bottom,
+                              ),
+                            ),
+                        ],
+                      )
+                    : GridView.builder(
+                        padding: EdgeInsets.fromLTRB(
+                          14,
+                          8,
+                          14,
+                          24 + MediaQuery.paddingOf(context).bottom,
+                        ),
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3,
+                          childAspectRatio: 0.54,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 14,
+                        ),
+                        itemCount: seriesList.length,
+                        itemBuilder: (_, index) {
+                          final series = seriesList[index];
+                          return _MobilePosterGridTile(
+                            title: series.seriesName,
+                            subtitle: series.year != null
+                                ? '${series.year}'
+                                : '${series.seasonCount} temp.',
+                            posterUrl: series.posterUrl,
+                            rating: series.rating,
+                            isFavorite: series.isFavorite,
+                            onTap: () => onSelectSeries(series),
+                          );
+                        },
+                      ),
           ),
         ],
       ),
@@ -855,6 +1014,98 @@ class _FilterChipPill extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _MobileLatestQualityShelf extends StatelessWidget {
+  final Key shelfKey;
+  final String qualityBadgeLabel;
+  final String? catalogSectionTitle;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+
+  const _MobileLatestQualityShelf({
+    required this.shelfKey,
+    required this.qualityBadgeLabel,
+    this.catalogSectionTitle,
+    required this.itemCount,
+    required this.itemBuilder,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+          child: Row(
+            children: [
+              const Flexible(
+                child: Text(
+                  'Últimas novedades',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w600,
+                    color: MobileColors.ink,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: MobileColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  border: Border.all(color: MobileColors.hairline),
+                ),
+                child: Text(
+                  qualityBadgeLabel,
+                  style: const TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: MobileColors.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 204,
+          child: ListView.separated(
+            key: shelfKey,
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            itemCount: itemCount,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (context, index) => SizedBox(
+              width: 108,
+              child: itemBuilder(context, index),
+            ),
+          ),
+        ),
+        if (catalogSectionTitle != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+            child: Text(
+              catalogSectionTitle!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: MobileColors.inkSecondary,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
