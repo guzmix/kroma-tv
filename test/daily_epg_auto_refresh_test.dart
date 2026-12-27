@@ -135,6 +135,16 @@ class _TestEpgController extends KromaController {
   }
 }
 
+Future<void> _waitFor(
+  bool Function() condition, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!condition() && DateTime.now().isBefore(deadline)) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   setUpAll(() {
     sqfliteFfiInit();
@@ -411,7 +421,7 @@ void main() {
       // Non-blocking: sync has not run synchronously before deferred timer fires
       expect(repo.syncedUrlBatches, isEmpty);
 
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await _waitFor(() => repo.syncedUrlBatches.isNotEmpty);
       expect(repo.syncedUrlBatches, hasLength(1));
       expect(container.read(kromaControllerProvider).statusToast, isNull);
 

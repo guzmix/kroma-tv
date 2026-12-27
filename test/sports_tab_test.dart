@@ -14,11 +14,14 @@ import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/epg_program.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
 import 'package:kroma_tv/data/models/sport_event.dart';
+import 'package:kroma_tv/data/models/sport_news_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/sports_events_service.dart';
+import 'package:kroma_tv/data/services/sports_news_service.dart';
 import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/features/sports/sports_tab_view.dart';
+import 'package:kroma_tv/features/sports/widgets/sports_news_hero_banner.dart';
 import 'package:kroma_tv/features/sports/widgets/sports_visual_widgets.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 import 'package:media_kit/media_kit.dart';
@@ -37,6 +40,24 @@ class _StubSportsScheduleNotifier extends SportsScheduleNotifier {
 
   @override
   Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {
+    refreshCalls++;
+  }
+}
+
+class _StubSportsNewsNotifier extends SportsNewsNotifier {
+  final SportsNewsState initial;
+  int refreshCalls = 0;
+
+  _StubSportsNewsNotifier(this.initial);
+
+  @override
+  SportsNewsState build() => initial;
+
+  @override
+  Future<void> ensureLoaded() async {}
+
+  @override
+  Future<void> refresh({bool force = true}) async {
     refreshCalls++;
   }
 }
@@ -1543,7 +1564,7 @@ void main() {
         expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
         expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
         expect(find.text('2 - 1'), findsOneWidget);
-        expect(find.textContaining('• DAZN 1'), findsOneWidget);
+        expect(find.text('DAZN 1'), findsOneWidget);
         expect(find.textContaining('DAZN 1 (3)'), findsNothing);
         expect(find.text('Ver ahora'), findsNothing);
         expect(find.text('Buscar canal'), findsNothing);
@@ -1588,22 +1609,29 @@ void main() {
           'M+ Deportes y DAZN',
         );
 
-        // Tapping the compact multi-version card directly opens the refactored
-        // signal picker modal: matchup headline, competition subtitle, grouped
-        // channel header once, cleaned M3U origin rows, and resolution pills.
+        // Tapping the compact multi-version card directly opens the Broadcast
+        // Match Center dialog: matchup teams + score, signal switcher header,
+        // grouped channel header once, cleaned M3U origin rows, and quality tags.
         await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pumpAndSettle();
         expect(
           find.descendant(
             of: find.byType(Dialog),
-            matching: find.text('Real Madrid vs FC Barcelona'),
+            matching: find.text('Real Madrid'),
           ),
-          findsOneWidget,
+          findsWidgets,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.text('FC Barcelona'),
+          ),
+          findsWidgets,
         );
         expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
-        expect(find.text('2 - 1'), findsOneWidget);
-        expect(find.text('LaLiga · Elegir señal'), findsOneWidget);
-        expect(find.text('DAZN 1'), findsOneWidget);
+        expect(find.text('2 - 1'), findsNWidgets(2));
+        expect(find.text('Elegir señal'), findsOneWidget);
+        expect(find.text('DAZN 1'), findsWidgets);
         expect(find.text('Recomendado'), findsOneWidget);
         expect(find.text('Sugerido'), findsNothing);
         expect(find.text('Favoritos'), findsOneWidget);
@@ -1628,12 +1656,8 @@ void main() {
         expect(find.text('Tenis'), findsOneWidget);
         expect(find.text('Pádel'), findsOneWidget);
 
-        // Card without matched EPG clearly indicates no EPG channel and official broadcast
-        expect(find.textContaining('Sin canal en tu EPG'), findsOneWidget);
-        expect(find.text('Dónde verlo: Netflix'), findsOneWidget);
-
-        // Tapping a card without matched EPG opens info modal with official
-        // broadcast and secondary "Buscar en tu lista IPTV" action.
+        // Tapping a card without matched EPG opens Broadcast Match Center modal
+        // with official broadcast and secondary "Buscar en tu lista IPTV" action.
         await tester.tap(find.text('Los Angeles Lakers vs Boston Celtics'));
         await tester.pumpAndSettle();
         expect(find.text('Sin canal en tu EPG'), findsWidgets);
@@ -1719,15 +1743,18 @@ void main() {
         );
         await tester.pump();
 
-        // Both days appear in the Day Calendar Rail and both matches render
-        expect(find.text('Hoy'), findsWidgets);
-        expect(find.text('Mañana'), findsWidgets);
+        // Both matches render by default and the compact 7-day popover filters by day
+        expect(find.text('7 días'), findsOneWidget);
         expect(find.text('Sevilla vs Real Betis'), findsOneWidget);
         expect(find.text('Liverpool vs Arsenal'), findsOneWidget);
 
-        // Selecting "Mañana" in the Day Calendar Rail filters out today's match
-        await tester.tap(find.text('Mañana').first);
-        await tester.pump();
+        // Opening the compact day popover and selecting "Mañana" filters out today's match
+        await tester.tap(find.text('7 días'));
+        await tester.pumpAndSettle();
+        expect(find.text('Hoy'), findsWidgets);
+        expect(find.text('Mañana'), findsWidgets);
+        await tester.tap(find.text('Mañana').last);
+        await tester.pumpAndSettle();
         expect(find.text('Sevilla vs Real Betis'), findsNothing);
         expect(find.text('Liverpool vs Arsenal'), findsOneWidget);
       },
@@ -1784,9 +1811,11 @@ void main() {
         await tester.pump();
 
         expect(find.text('Fórmula 1'), findsOneWidget);
-        expect(find.textContaining('• Carrera'), findsOneWidget);
         expect(find.text('Spanish GP'), findsOneWidget);
-        expect(find.text('Circuit de Barcelona-Catalunya'), findsOneWidget);
+        expect(
+          find.text('Carrera · Circuit de Barcelona-Catalunya'),
+          findsOneWidget,
+        );
         expect(find.text('VS'), findsNothing);
       },
     );
@@ -1840,7 +1869,7 @@ void main() {
         await tester.tap(find.text('Real Madrid vs FC Barcelona'));
         await tester.pump();
         expect(playedChannel?.id, 201);
-        expect(find.text('LaLiga · Elegir señal'), findsNothing);
+        expect(find.text('Elegir señal'), findsNothing);
       },
     );
 
@@ -1919,12 +1948,16 @@ void main() {
         );
         await tester.pump();
 
+        await tester.ensureVisible(find.text('Fútbol americano'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Fútbol americano'));
         await tester.pump();
         expect(find.text('Bears vs Packers'), findsOneWidget);
         expect(find.text('Alcaraz vs Sinner'), findsNothing);
         expect(find.text('Coello / Tapia vs Galán / Chingotto'), findsNothing);
 
+        await tester.ensureVisible(find.text('Tenis').first);
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Tenis').first);
         await tester.pump();
         expect(find.text('Bears vs Packers'), findsNothing);
@@ -2477,6 +2510,526 @@ void main() {
         final motogp = snap.events.firstWhere((e) => e.competition == 'MotoGP');
         expect(motogp.title, 'Gran Premio De España');
         expect(motogp.venue, 'Circuito De Jerez - Ángel Nieto');
+      },
+    );
+  });
+
+  group('Broadcast Match Center — standings, form & modal UI', () {
+    test(
+      'parses ESPN standings trees (soccer + NFL) and caches fetchMatchContext',
+      () async {
+        var standingsCalls = 0;
+        final mockHttp = MockClient((req) async {
+          if (req.url.path.contains('football/nfl/standings')) {
+            standingsCalls++;
+            return http.Response(
+              jsonEncode({
+                'children': [
+                  {
+                    'shortName': 'AFC',
+                    'children': [
+                      {
+                        'shortName': 'AFC South',
+                        'standings': {
+                          'entries': [
+                            {
+                              'team': {
+                                'id': '11',
+                                'displayName': 'Indianapolis Colts',
+                                'shortDisplayName': 'Colts',
+                              },
+                              'stats': [
+                                {'name': 'playoffSeed', 'value': 6},
+                                {'name': 'wins', 'value': 8},
+                                {'name': 'losses', 'value': 7},
+                                {'name': 'overall', 'displayValue': '8-7'},
+                              ],
+                            },
+                          ],
+                        },
+                      },
+                      {
+                        'shortName': 'AFC North',
+                        'standings': {
+                          'entries': [
+                            {
+                              'team': {
+                                'id': '4',
+                                'displayName': 'Cincinnati Bengals',
+                                'shortDisplayName': 'Bengals',
+                              },
+                              'stats': [
+                                {'name': 'playoffSeed', 'value': 9},
+                                {'name': 'wins', 'value': 7},
+                                {'name': 'losses', 'value': 8},
+                                {'name': 'overall', 'displayValue': '7-8'},
+                              ],
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({}), 404);
+        });
+
+        final service = SportsEventsService(
+          httpClient: mockHttp,
+          clock: () => DateTime.utc(2026, 12, 26, 20, 0),
+          enableDiskCache: false,
+          enableDynamicLogoLookup: false,
+        );
+
+        final event = SportEvent(
+          id: 'football/nfl_401',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          espnSlug: 'football/nfl',
+          title: 'Indianapolis Colts - Cincinnati Bengals',
+          homeTeam: 'Indianapolis Colts',
+          awayTeam: 'Cincinnati Bengals',
+          homeTeamId: '11',
+          awayTeamId: '4',
+          homeForm: 'WWLWW',
+          awayForm: 'LWWLL',
+          venue: 'Lucas Oil Stadium',
+          startTimeUtc: DateTime.utc(2026, 12, 26, 22, 0),
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Colts',
+        );
+
+        final ctx = await service.fetchMatchContext(event);
+        expect(ctx, isNotNull);
+        expect(ctx!.home?.rank, 6);
+        expect(ctx.home?.groupName, 'AFC South');
+        expect(ctx.home?.record, '8-7');
+        expect(ctx.home?.formTokens, ['W', 'W', 'L', 'W', 'W']);
+        expect(ctx.away?.rank, 9);
+        expect(ctx.away?.groupName, 'AFC North');
+        expect(ctx.away?.record, '7-8');
+        expect(standingsCalls, 1);
+
+        // Second lookup within TTL hits in-memory standings cache.
+        await service.fetchMatchContext(event);
+        expect(standingsCalls, 1);
+      },
+    );
+
+    test('parses EuroLeague v2 standings JSON cleanly', () {
+      final parsed = SportsEventsService.parseEuroLeagueStandingsJson({
+        'teams': [
+          {
+            'position': 2,
+            'gamesWon': 14,
+            'gamesLost': 4,
+            'last5Form': ['W', 'W', 'L', 'W', 'W'],
+            'club': {
+              'name': 'Real Madrid Baloncesto',
+              'abbreviatedName': 'Real Madrid',
+            },
+          },
+        ],
+      });
+      final rm = parsed.byCanonicalName['real madrid'];
+      expect(rm, isNotNull);
+      expect(rm!.rank, 2);
+      expect(rm.record, '14-4');
+      expect(rm.formTokens, ['W', 'W', 'L', 'W', 'W']);
+    });
+
+    testWidgets(
+      'Broadcast Match Center dialog renders standings, form, venue, and flat signals on Desktop/TV',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        Channel? selected;
+        final ch1 = _makeChannel(
+          id: 501,
+          name: 'NFL NETWORK FHD',
+          groupName: '02 · DEPORTES · FAVORITOS',
+          isFavorite: true,
+        );
+        final ch2 = _makeChannel(
+          id: 502,
+          name: 'ESPN DEPORTES HD',
+          groupName: '09 · M+ DEPORTES Y DAZN',
+        );
+
+        final event = SportEvent(
+          id: 'football/nfl_999',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.hybrid,
+          competition: 'NFL',
+          espnSlug: 'football/nfl',
+          title: 'Indianapolis Colts - Cincinnati Bengals',
+          homeTeam: 'Indianapolis Colts',
+          awayTeam: 'Cincinnati Bengals',
+          homeColorHex: '002C5F',
+          awayColorHex: 'FB4F14',
+          venue: 'Lucas Oil Stadium',
+          startTimeUtc: DateTime.now().toUtc().add(const Duration(hours: 2)),
+          status: SportEventStatus.upcoming,
+          matchedChannels: [
+            SportChannelGroup(
+              normalizedKey: 'nflnetwork',
+              displayName: 'NFL NETWORK',
+              primaryChannel: ch1,
+              variants: [ch1],
+            ),
+            SportChannelGroup(
+              normalizedKey: 'espndeportes',
+              displayName: 'ESPN DEPORTES',
+              primaryChannel: ch2,
+              variants: [ch2],
+            ),
+          ],
+          searchQuery: 'Colts',
+        );
+
+        const matchCtx = SportEventMatchContext(
+          home: TeamStandingInfo(
+            rank: 6,
+            groupName: 'AFC South',
+            record: '8-7',
+            form: 'WWLWW',
+          ),
+          away: TeamStandingInfo(
+            rank: 9,
+            groupName: 'AFC North',
+            record: '7-8',
+            form: 'LWWLL',
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) => ElevatedButton(
+                    onPressed: () => showSportEventChannelPicker(
+                      ctx,
+                      event: event,
+                      isMobile: false,
+                      initialContextOverride: matchCtx,
+                      onPlayChannel: (c) => selected = c,
+                      onSearchChannel: (_) {},
+                    ),
+                    child: const Text('Abrir'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Abrir'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Clasificación y racha'), findsOneWidget);
+        expect(find.text('6.º'), findsOneWidget);
+        expect(find.text('9.º'), findsOneWidget);
+        expect(find.text('8-7'), findsOneWidget);
+        expect(find.text('7-8'), findsOneWidget);
+        expect(find.text('Lucas Oil Stadium'), findsOneWidget);
+        expect(find.text('Elegir señal'), findsOneWidget);
+        expect(find.text('2 señales disponibles'), findsOneWidget);
+        expect(find.text('NFL NETWORK'), findsOneWidget);
+        expect(find.text('ESPN DEPORTES'), findsOneWidget);
+
+        await tester.tap(find.text('Favoritos'));
+        await tester.pumpAndSettle();
+        expect(selected?.id, 501);
+      },
+    );
+  });
+
+  group('DAZN-inspired Sports Redesign — Vivid colors, News Hero & Left Date Rail', () {
+    test(
+      'SportsNewsService parses Spanish ESPN feeds, selects highest-res landscape cover, and diversifies across sports',
+      () {
+        final footballNews = SportsNewsService.parseEspnNewsJson(
+          {
+            'articles': [
+              {
+                'id': 'a1',
+                'headline': 'Una rivalidad de altura en El Cl&aacute;sico',
+                'description': 'Bar&ccedil;a y Real Madrid se miden este domingo.',
+                'published': '2026-12-27T10:00:00Z',
+                'images': [
+                  {
+                    'url': 'https://a.espncdn.com/photo/small.jpg',
+                    'width': 576,
+                    'height': 324,
+                    'type': 'Media',
+                  },
+                  {
+                    'url': 'https://a.espncdn.com/photo/hero_hd.jpg',
+                    'width': 1296,
+                    'height': 518,
+                    'type': 'header',
+                  },
+                ],
+              },
+              {
+                'id': 'a2',
+                'headline': 'Sin foto valida',
+                'published': '2026-12-27T11:00:00Z',
+                'images': [
+                  {
+                    'url': 'https://a.espncdn.com/photo/portrait.jpg',
+                    'width': 300,
+                    'height': 600,
+                  },
+                ],
+              },
+            ],
+          },
+          sport: SportKind.football,
+          categoryLabel: 'LaLiga',
+        );
+
+        expect(footballNews, hasLength(1));
+        expect(
+          footballNews.first.headline,
+          'Una rivalidad de altura en El Clásico',
+        );
+        expect(
+          footballNews.first.description,
+          'Barça y Real Madrid se miden este domingo.',
+        );
+        expect(
+          footballNews.first.imageUrl,
+          'https://a.espncdn.com/photo/hero_hd.jpg',
+        );
+        expect(footballNews.first.isHighResCover, isTrue);
+
+        final f1Item = SportNewsItem(
+          id: 'f1-1',
+          headline: 'Aston Martin prepara mejoras para 2027',
+          imageUrl: 'https://a.espncdn.com/photo/f1_hd.jpg',
+          imageWidth: 1296,
+          imageHeight: 729,
+          sport: SportKind.motorsport,
+          categoryLabel: 'Fórmula 1',
+          publishedAtUtc: DateTime.utc(2026, 12, 27, 9, 0),
+        );
+        final footballSecond = SportNewsItem(
+          id: 'a3',
+          headline: 'Otro titular de futbol',
+          imageUrl: 'https://a.espncdn.com/photo/fb2_hd.jpg',
+          imageWidth: 1296,
+          imageHeight: 729,
+          sport: SportKind.football,
+          categoryLabel: 'LaLiga',
+          publishedAtUtc: DateTime.utc(2026, 12, 27, 11, 30),
+        );
+
+        final curated = SportsNewsService.curateHeroNews(
+          [footballNews.first, footballSecond, f1Item],
+          maxItems: 5,
+        );
+        expect(curated, hasLength(3));
+        // Round-robin interleaving places one football then F1 before the 2nd football item.
+        expect(curated[0].sport, SportKind.football);
+        expect(curated[1].sport, SportKind.motorsport);
+        expect(curated[2].sport, SportKind.football);
+      },
+    );
+
+    test(
+      'resolveDiagonalTeamColors outputs vivid DAZN-style saturation and separates similar club hues',
+      () {
+        final pair = resolveDiagonalTeamColors(
+          homeColorHex: '0B2265', // deep navy
+          awayColorHex: '0076B6', // vivid cyan-blue
+          isMobile: false,
+        );
+        final leftHsl = HSLColor.fromColor(pair.left);
+        final rightHsl = HSLColor.fromColor(pair.right);
+        expect(leftHsl.saturation, greaterThanOrEqualTo(0.60));
+        expect(rightHsl.saturation, greaterThanOrEqualTo(0.60));
+
+        // Identical crimson clubs still get clean visual separation.
+        final sameHue = resolveDiagonalTeamColors(
+          homeColorHex: 'CC0033',
+          awayColorHex: 'CC0033',
+          isMobile: false,
+        );
+        final diffL = (HSLColor.fromColor(sameHue.left).lightness -
+                HSLColor.fromColor(sameHue.right).lightness)
+            .abs();
+        expect(diffL, greaterThanOrEqualTo(0.09));
+      },
+    );
+
+    testWidgets(
+      'renders top visual SportsNewsHeroBanner, left-side date column with full wrapping grid, white time box, and artwork channel badge',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final nowLocal = DateTime.now();
+        final todayKickoff = DateTime(
+          nowLocal.year,
+          nowLocal.month,
+          nowLocal.day,
+          21,
+          0,
+        ).toUtc();
+        final tomorrowKickoff = DateTime(
+          nowLocal.year,
+          nowLocal.month,
+          nowLocal.day + 1,
+          20,
+          30,
+        ).toUtc();
+
+        final ch1 = _makeChannel(id: 701, name: 'DAZN LaLiga FHD');
+        final ch2 = _makeChannel(id: 702, name: 'M+ LaLiga HD');
+
+        final match1 = SportEvent(
+          id: 'ev-1',
+          sport: SportKind.football,
+          source: SportEventSource.hybrid,
+          competition: 'LaLiga',
+          title: 'FC Barcelona - Real Madrid',
+          homeTeam: 'FC Barcelona',
+          awayTeam: 'Real Madrid',
+          homeColorHex: 'A50044',
+          awayColorHex: '00529F',
+          startTimeUtc: todayKickoff,
+          status: SportEventStatus.upcoming,
+          matchedChannels: [
+            SportChannelGroup(
+              normalizedKey: 'daznlaliga',
+              displayName: 'DAZN LaLiga',
+              primaryChannel: ch1,
+              variants: [ch1],
+            ),
+            SportChannelGroup(
+              normalizedKey: 'mlaliga',
+              displayName: 'M+ LaLiga',
+              primaryChannel: ch2,
+              variants: [ch2],
+            ),
+          ],
+          searchQuery: 'Barcelona',
+        );
+
+        final match2 = SportEvent(
+          id: 'ev-2',
+          sport: SportKind.americanFootball,
+          source: SportEventSource.espn,
+          competition: 'NFL',
+          title: 'Giants - Lions',
+          homeTeam: 'New York Giants',
+          awayTeam: 'Detroit Lions',
+          homeColorHex: '0B2265',
+          awayColorHex: '0076B6',
+          startTimeUtc: tomorrowKickoff,
+          status: SportEventStatus.upcoming,
+          searchQuery: 'Giants',
+        );
+
+        final newsItems = [
+          SportNewsItem(
+            id: 'news-1',
+            headline: 'Una rivalidad de altura en LaLiga',
+            description: 'Barça y Real Madrid deciden el liderato este domingo.',
+            imageUrl: 'https://a.espncdn.com/photo/hero1.jpg',
+            imageWidth: 1296,
+            imageHeight: 518,
+            sport: SportKind.football,
+            categoryLabel: 'LaLiga',
+            publishedAtUtc: DateTime.now().toUtc().subtract(const Duration(hours: 1)),
+          ),
+          SportNewsItem(
+            id: 'news-2',
+            headline: 'F1 presenta los cambios técnicos clave',
+            description: 'Las escuderías preparan su nueva aerodinámica.',
+            imageUrl: 'https://a.espncdn.com/photo/hero2.jpg',
+            imageWidth: 1296,
+            imageHeight: 729,
+            sport: SportKind.motorsport,
+            categoryLabel: 'Fórmula 1',
+            publishedAtUtc: DateTime.now().toUtc().subtract(const Duration(hours: 2)),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sportsScheduleProvider.overrideWith(
+                () => _StubSportsScheduleNotifier(
+                  SportsScheduleState(
+                    events: [match1, match2],
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                    apiAvailable: true,
+                  ),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StubSportsNewsNotifier(
+                  SportsNewsState(
+                    items: newsItems,
+                    lastUpdatedUtc: DateTime.now().toUtc(),
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: SportsTabView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 1. Visual sports news hero banner renders above the schedule.
+        expect(find.byType(SportsNewsHeroBanner), findsOneWidget);
+        expect(find.text('Una rivalidad de altura en LaLiga'), findsOneWidget);
+
+        // Next arrow switches to the second news cover story.
+        await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+        await tester.pump();
+        expect(find.text('F1 presenta los cambios técnicos clave'), findsOneWidget);
+
+        // 2. Left-side date column renders HOY & MAÑANA blocks with tabular day numbers.
+        expect(find.text('HOY'), findsOneWidget);
+        expect(find.text('MAÑANA'), findsOneWidget);
+        final hoyRect = tester.getRect(find.text('HOY'));
+        final cardRect = tester.getRect(find.text('FC Barcelona vs Real Madrid'));
+        expect(hoyRect.left, lessThan(cardRect.left));
+
+        // 3. White time pill box renders upcoming kickoff time.
+        expect(find.text('21:00'), findsOneWidget);
+        expect(find.text('20:30'), findsOneWidget);
+
+        // 4. Broadcast channel badge renders inside artwork with extra channel count.
+        expect(find.text('DAZN LaLiga'), findsOneWidget);
+        expect(find.text('+1'), findsOneWidget);
       },
     );
   });

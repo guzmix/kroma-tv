@@ -738,10 +738,48 @@ class VodHomeData {
       nextRows[entry.key] = swap(entry.value);
     }
 
+    final targetKey = updated.seriesName.trim().toLowerCase();
+    var contChanged = false;
+    final nextContinue = continueWatching.map((item) {
+      final itemKey = (item.seriesName ?? item.cleanTitle).trim().toLowerCase();
+      if (itemKey != targetKey) return item;
+      contChanged = true;
+      return item.copyWith(
+        imdbId: (updated.imdbId != null && updated.imdbId!.trim().isNotEmpty)
+            ? updated.imdbId
+            : item.imdbId,
+        backdropUrl: (updated.backdropUrl != null &&
+                updated.backdropUrl!.trim().isNotEmpty)
+            ? updated.backdropUrl
+            : item.backdropUrl,
+        posterUrl:
+            (updated.posterUrl != null && updated.posterUrl!.trim().isNotEmpty)
+                ? updated.posterUrl
+                : item.posterUrl,
+        year: updated.year ?? item.year,
+        rating: updated.rating ?? item.rating,
+        imdbRating: updated.imdbRating ?? item.imdbRating,
+        letterboxdRating: updated.letterboxdRating ?? item.letterboxdRating,
+        tmdbRating: updated.tmdbRating ?? item.tmdbRating,
+        voteCount: updated.voteCount > 0 ? updated.voteCount : item.voteCount,
+        genres: (updated.genres != null && updated.genres!.trim().isNotEmpty)
+            ? updated.genres
+            : item.genres,
+        plot: (updated.plot != null && updated.plot!.trim().isNotEmpty)
+            ? updated.plot
+            : item.plot,
+        platform: updated.platform != 'Otros' ? updated.platform : item.platform,
+        canonicalGenre: updated.canonicalGenre != 'Otros'
+            ? updated.canonicalGenre
+            : item.canonicalGenre,
+        metadataFetched: updated.metadataFetched || item.metadataFetched,
+      );
+    }).toList();
+
     return VodHomeData(
       heroMovies: heroMovies,
       heroSeries: swap(heroSeries),
-      continueWatching: continueWatching,
+      continueWatching: contChanged ? nextContinue : continueWatching,
       latestQualityMovies: latestQualityMovies,
       latestQualitySeries: swapLatest(latestQualitySeries),
       topMovies: topMovies,
@@ -934,35 +972,106 @@ class VodSeriesProgressHelper {
 
     final latest = active.first.item;
     if (latest.hasResume) {
-      return latest;
+      return _inheritSeriesMetadata(latest, ordered);
     }
 
     if (latest.isWatched) {
       final next = findNextEpisode(latest, ordered, alreadySorted: true);
       if (next == null) return null;
-      if (next.hasResume) return next;
+      if (next.hasResume) return _inheritSeriesMetadata(next, ordered);
       if (next.isWatched) {
         // Walk forward to first unwatched episode after latest, if any.
         final latestIdx = ordered.indexOf(latest);
         for (var i = latestIdx + 1; i < ordered.length; i++) {
           final cand = ordered[i];
-          if (cand.hasResume) return cand;
+          if (cand.hasResume) return _inheritSeriesMetadata(cand, ordered);
           if (!cand.isWatched) {
-            return cand.copyWith(
-              resumePositionSec: 0,
-              lastWatchedMs: latest.lastWatchedMs,
+            return _inheritSeriesMetadata(
+              cand.copyWith(
+                resumePositionSec: 0,
+                lastWatchedMs: latest.lastWatchedMs,
+              ),
+              ordered,
             );
           }
         }
         return null;
       }
-      return next.copyWith(
-        resumePositionSec: 0,
-        lastWatchedMs: latest.lastWatchedMs,
+      return _inheritSeriesMetadata(
+        next.copyWith(
+          resumePositionSec: 0,
+          lastWatchedMs: latest.lastWatchedMs,
+        ),
+        ordered,
       );
     }
 
     return null;
+  }
+
+  /// Propagates missing series-level artwork, IMDb ID (for transparent title
+  /// logos), rating, genres, year, and synopsis from sibling rows of the same
+  /// series onto the resolved continue-watching episode.
+  static VodItem _inheritSeriesMetadata(VodItem target, List<VodItem> peers) {
+    String? pickStr(String? cur, String? Function(VodItem) getter) {
+      if (cur != null && cur.trim().isNotEmpty) return cur;
+      for (final p in peers) {
+        final v = getter(p);
+        if (v != null && v.trim().isNotEmpty) return v;
+      }
+      return cur;
+    }
+
+    int? pickInt(int? cur, int? Function(VodItem) getter) {
+      if (cur != null && cur > 0) return cur;
+      for (final p in peers) {
+        final v = getter(p);
+        if (v != null && v > 0) return v;
+      }
+      return cur;
+    }
+
+    double? pickDouble(double? cur, double? Function(VodItem) getter) {
+      if (cur != null && cur > 0) return cur;
+      for (final p in peers) {
+        final v = getter(p);
+        if (v != null && v > 0) return v;
+      }
+      return cur;
+    }
+
+    var bestVotes = target.voteCount;
+    var bestPlatform = target.platform;
+    var bestGenre = target.canonicalGenre;
+    var anyFetched = target.metadataFetched;
+    for (final p in peers) {
+      if (p.voteCount > bestVotes) bestVotes = p.voteCount;
+      if (bestPlatform == 'Otros' && p.platform != 'Otros') {
+        bestPlatform = p.platform;
+      }
+      if (bestGenre == 'Otros' && p.canonicalGenre != 'Otros') {
+        bestGenre = p.canonicalGenre;
+      }
+      if (p.metadataFetched) anyFetched = true;
+    }
+
+    return target.copyWith(
+      imdbId: pickStr(target.imdbId, (p) => p.imdbId),
+      backdropUrl: pickStr(target.backdropUrl, (p) => p.backdropUrl),
+      posterUrl: pickStr(target.posterUrl, (p) => p.posterUrl),
+      plot: pickStr(target.plot, (p) => p.plot),
+      genres: pickStr(target.genres, (p) => p.genres),
+      year: pickInt(target.year, (p) => p.year),
+      rating: pickDouble(target.rating, (p) => p.rating),
+      imdbRating: pickDouble(target.imdbRating, (p) => p.imdbRating),
+      letterboxdRating:
+          pickDouble(target.letterboxdRating, (p) => p.letterboxdRating),
+      tmdbRating: pickDouble(target.tmdbRating, (p) => p.tmdbRating),
+      voteCount: bestVotes,
+      platform: bestPlatform,
+      canonicalGenre: bestGenre,
+      metadataFetched: anyFetched,
+    );
   }
 
   /// Picks the episode that the primary CTA in SeriesDetailDialog should play:

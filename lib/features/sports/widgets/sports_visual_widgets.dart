@@ -42,10 +42,10 @@ Color resolveClubAccentColor(String? colorHex, String seedName) {
   return HSLColor.fromAHSL(1.0, hue, 0.34, 0.48).toColor();
 }
 
-/// Resolves muted, dark-UI-calibrated left/right panel colors for a diagonal
-/// split sports card. Uses subdued club colors when available and stepped
-/// neutral dark surfaces when missing, offsetting nearly identical club hues so
-/// the diagonal cut always stays clean.
+/// Resolves vivid, DAZN-style broadcast left/right panel colors for a diagonal
+/// split sports card. Uses saturated club colors when available and stepped
+/// slate surfaces when missing, offsetting nearly identical club hues so the
+/// split always stays bold and clean.
 ({Color left, Color right}) resolveDiagonalTeamColors({
   required String? homeColorHex,
   required String? awayColorHex,
@@ -71,10 +71,10 @@ Color resolveClubAccentColor(String? colorHex, String seedName) {
   final lightDiff = (hslL.lightness - hslR.lightness).abs();
   final bothNeutralish = hslL.saturation < 0.14 && hslR.saturation < 0.14;
 
-  if ((bothNeutralish || hueDiff < 24) && lightDiff < 0.08) {
-    final targetLightness = hslR.lightness > 0.24
-        ? (hslR.lightness - 0.08).clamp(0.14, 0.30)
-        : (hslR.lightness + 0.08).clamp(0.14, 0.30);
+  if ((bothNeutralish || hueDiff < 24) && lightDiff < 0.10) {
+    final targetLightness = hslR.lightness > 0.34
+        ? (hslR.lightness - 0.11).clamp(0.18, 0.44)
+        : (hslR.lightness + 0.11).clamp(0.22, 0.48);
     right = hslR.withLightness(targetLightness).toColor();
   }
 
@@ -83,18 +83,23 @@ Color resolveClubAccentColor(String? colorHex, String seedName) {
 
 Color _calibratePanelColor(Color raw) {
   final hsl = HSLColor.fromColor(raw);
-  // Preserve neutral white/silver/black club palettes as calm matte slate.
+  // Preserve neutral white/silver/black club palettes as crisp broadcast slate.
   if (hsl.saturation < 0.14) {
     return hsl
-        .withSaturation(hsl.saturation.clamp(0.0, 0.06))
-        .withLightness(hsl.lightness.clamp(0.17, 0.27))
+        .withSaturation(hsl.saturation.clamp(0.0, 0.08))
+        .withLightness(hsl.lightness.clamp(0.22, 0.34))
         .toColor();
   }
-  // Subdue vivid greens/oranges/yellows/blues so crests and competition badges
-  // stand out cleanly in dark mode.
+  // Keep vivid DAZN-style broadcast club colors punchy while guarding bright
+  // yellows/limes from washing out crests and white badges.
+  final isBrightYellowBand = hsl.hue >= 42 && hsl.hue <= 74;
+  final isDeepBlueBand = hsl.hue >= 205 && hsl.hue <= 255;
+  final minLightness = isDeepBlueBand ? 0.24 : 0.31;
+  final maxLightness = isBrightYellowBand ? 0.44 : 0.46;
+
   return hsl
-      .withSaturation(hsl.saturation.clamp(0.22, 0.50))
-      .withLightness(hsl.lightness.clamp(0.18, 0.28))
+      .withSaturation(hsl.saturation.clamp(0.62, 0.92))
+      .withLightness(hsl.lightness.clamp(minLightness, maxLightness))
       .toColor();
 }
 
@@ -361,17 +366,55 @@ IconData sportKindIcon(SportKind kind) {
   };
 }
 
-/// Apple TV / YouTube TV-inspired diagonal split artwork for two-team matchups:
-/// subdued diagonal color cut with subtle downward darkening scrim, top-left
-/// competition pill, and centered flat team crests without halos.
+/// Short, scannable club display label for compact sports cards
+/// (e.g. `"Indianapolis Colts"` -> `"Colts"`, `"Real Madrid"` -> `"Real Madrid"`).
+String formatCompactTeamLabel(String fullName, {String? abbr}) {
+  final clean = fullName.trim();
+  if (clean.length <= 13) return clean;
+  final parts = clean.split(_whitespaceRe).where((p) => p.isNotEmpty).toList();
+  if (parts.length >= 2) {
+    final first = parts.first.toLowerCase();
+    // Preserve European prefixes like "Real Madrid", "FC Barcelona", "AC Milan"
+    if (first == 'real' ||
+        first == 'fc' ||
+        first == 'ac' ||
+        first == 'cd' ||
+        first == 'rc' ||
+        first == 'sd' ||
+        first == 'ud' ||
+        first == 'atletico' ||
+        first == 'atlético' ||
+        first == 'athletic' ||
+        first == 'inter' ||
+        first == 'paris' ||
+        first == 'manchester' ||
+        first == 'bayern') {
+      final two = '${parts[0]} ${parts[1]}';
+      return two.length <= 16 ? two : parts[1];
+    }
+    // US franchises ("Indianapolis Colts", "Los Angeles Lakers", "New Orleans Pelicans")
+    // -> iconic nickname ("Colts", "Lakers", "Pelicans").
+    final last = parts.last;
+    if (last.length >= 3) return last;
+  }
+  if (abbr != null && abbr.trim().isNotEmpty) return abbr.trim().toUpperCase();
+  return clean;
+}
+
+/// Pure, iconic 16:9 diagonal split artwork for two-team matchups:
+/// vivid DAZN-style diagonal club split, large flat team crests, centered
+/// live/final score when active, competition emblem top-left, crisp white
+/// kickoff time pill top-right, and optional broadcast channel badge bottom-left.
 class DiagonalMatchupArtwork extends StatelessWidget {
   final SportEvent event;
   final bool isMobile;
+  final bool showChannelBadge;
 
   const DiagonalMatchupArtwork({
     super.key,
     required this.event,
     this.isMobile = false,
+    this.showChannelBadge = false,
   });
 
   @override
@@ -381,12 +424,13 @@ class DiagonalMatchupArtwork extends StatelessWidget {
       awayColorHex: event.awayColorHex,
       isMobile: isMobile,
     );
+    final hasChannelOverlay = showChannelBadge && event.hasChannels;
 
     return AspectRatio(
       aspectRatio: 16 / 9,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final crestSize = (constraints.maxHeight * 0.44).clamp(40.0, 56.0);
+          final crestSize = (constraints.maxHeight * 0.44).clamp(40.0, 62.0);
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -397,41 +441,70 @@ class DiagonalMatchupArtwork extends StatelessWidget {
                 ),
               ),
               const _ArtworkDarkeningScrim(),
+
+              // Center stage: pure large team crests + centered score when live/finished
               Padding(
-                padding: const EdgeInsets.only(top: 14),
+                padding: EdgeInsets.fromLTRB(
+                  14,
+                  24,
+                  14,
+                  hasChannelOverlay ? 24 : 10,
+                ),
                 child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
                       child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: FlatTeamCrest(
-                            teamName: event.homeTeam!,
-                            logoUrl: event.homeLogoUrl,
-                            abbr: event.homeAbbr,
-                            size: crestSize,
-                          ),
+                        child: FlatTeamCrest(
+                          teamName: event.homeTeam!,
+                          logoUrl: event.homeLogoUrl,
+                          abbr: event.homeAbbr,
+                          size: crestSize,
                         ),
                       ),
                     ),
+                    if (event.hasScore)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.canvas.withValues(alpha: 0.80),
+                            borderRadius: BorderRadius.circular(AppRadii.sm),
+                          ),
+                          child: Text(
+                            '${event.homeScore} - ${event.awayScore}',
+                            style: const TextStyle(
+                              fontFamily: AppFonts.display,
+                              fontSize: 22,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.8,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              color: AppColors.ink,
+                              height: 1.0,
+                            ),
+                          ),
+                        ),
+                      ),
                     Expanded(
                       child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 6),
-                          child: FlatTeamCrest(
-                            teamName: event.awayTeam!,
-                            logoUrl: event.awayLogoUrl,
-                            abbr: event.awayAbbr,
-                            size: crestSize,
-                          ),
+                        child: FlatTeamCrest(
+                          teamName: event.awayTeam!,
+                          logoUrl: event.awayLogoUrl,
+                          abbr: event.awayAbbr,
+                          size: crestSize,
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-              _CompetitionCornerBadge(event: event),
-              _ArtworkStatusOverlay(event: event),
+
+              _CardTopOverlayBar(event: event),
+              if (hasChannelOverlay) _CardChannelOverlayBadge(event: event),
             ],
           );
         },
@@ -440,46 +513,55 @@ class DiagonalMatchupArtwork extends StatelessWidget {
   }
 }
 
-/// Clean diagonal split artwork for non-matchup sports events (F1, MotoGP,
-/// Tennis, UFC, Cycling) with subdued competition planes, top-left competition
-/// pill, and centered flat emblem.
+/// Pure, clean 16:9 artwork for non-team sports events (Fórmula 1, MotoGP,
+/// Tenis, Pádel, UFC): vivid competition gradient, centered emblem, top
+/// status/time bar, and optional broadcast channel badge bottom-left.
 class DiagonalCompetitionArtwork extends StatelessWidget {
   final SportEvent event;
   final bool isMobile;
+  final bool showChannelBadge;
 
   const DiagonalCompetitionArtwork({
     super.key,
     required this.event,
     this.isMobile = false,
+    this.showChannelBadge = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final accent = resolveCompetitionAccentColor(event.competition, event.sport);
-    final hsl = HSLColor.fromColor(_calibratePanelColor(accent));
-    final leftColor = hsl.toColor();
+    final baseColor = _calibratePanelColor(accent);
+    final hsl = HSLColor.fromColor(baseColor);
     final rightColor = hsl
-        .withLightness((hsl.lightness - 0.06).clamp(0.12, 0.24))
+        .withLightness((hsl.lightness - 0.13).clamp(0.14, 0.30))
         .toColor();
     final compLogoUrl = resolveCompetitionLogoUrl(event);
+    final hasChannelOverlay = showChannelBadge && event.hasChannels;
 
     return AspectRatio(
       aspectRatio: 16 / 9,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final emblemSize = (constraints.maxHeight * 0.44).clamp(40.0, 56.0);
+          final emblemSize = (constraints.maxHeight * 0.44).clamp(42.0, 64.0);
           return Stack(
             fit: StackFit.expand,
             children: [
-              CustomPaint(
-                painter: _DiagonalSplitPainter(
-                  leftColor: leftColor,
-                  rightColor: rightColor,
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [baseColor, rightColor],
+                  ),
                 ),
               ),
               const _ArtworkDarkeningScrim(),
               Padding(
-                padding: const EdgeInsets.only(top: 14),
+                padding: EdgeInsets.only(
+                  top: 16,
+                  bottom: hasChannelOverlay ? 14 : 0,
+                ),
                 child: Center(
                   child: CompetitionLogoBadge(
                     logoUrl: compLogoUrl,
@@ -491,8 +573,8 @@ class DiagonalCompetitionArtwork extends StatelessWidget {
                   ),
                 ),
               ),
-              _CompetitionCornerBadge(event: event, logoUrlOverride: compLogoUrl),
-              _ArtworkStatusOverlay(event: event),
+              _CardTopOverlayBar(event: event, logoUrlOverride: compLogoUrl),
+              if (hasChannelOverlay) _CardChannelOverlayBadge(event: event),
             ],
           );
         },
@@ -501,40 +583,14 @@ class DiagonalCompetitionArtwork extends StatelessWidget {
   }
 }
 
-/// Subtle downward darkening wash (14% -> 26%) over diagonal club colors so
-/// vivid palettes stay dark-mode comfortable and crests/badges stay crisp.
-class _ArtworkDarkeningScrim extends StatelessWidget {
-  const _ArtworkDarkeningScrim();
-
-  @override
-  Widget build(BuildContext context) {
-    return Positioned.fill(
-      child: IgnorePointer(
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.black.withValues(alpha: 0.14),
-                Colors.black.withValues(alpha: 0.26),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Translucent dark pill anchored to the top-left corner of each card's color
-/// area showing the competition emblem (when available) + concise league name.
-/// Avoids expensive per-card `BackdropFilter` GPU blur passes during scrolling.
-class _CompetitionCornerBadge extends StatelessWidget {
+/// Top overlay bar shared by matchup and non-team sports cards:
+/// unboxed competition emblem + short name on the left; live clock, FINAL,
+/// or DAZN-style crisp white kickoff time box on the right.
+class _CardTopOverlayBar extends StatelessWidget {
   final SportEvent event;
   final String? logoUrlOverride;
 
-  const _CompetitionCornerBadge({
+  const _CardTopOverlayBar({
     required this.event,
     this.logoUrlOverride,
   });
@@ -543,20 +599,163 @@ class _CompetitionCornerBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final logoUrl = logoUrlOverride ?? resolveCompetitionLogoUrl(event);
     final label = formatShortCompetitionName(event.competition);
+    final detail = event.statusDetail?.trim();
+    final hasExtraClock = detail != null &&
+        detail.isNotEmpty &&
+        detail.toLowerCase() != 'en directo';
+    final local = event.startTimeLocal;
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+
+    return Positioned(
+      left: 11,
+      right: 11,
+      top: 9,
+      child: Row(
+        children: [
+          if (logoUrl != null && logoUrl.isNotEmpty) ...[
+            CachedNetworkImage(
+              imageUrl: logoUrl,
+              width: 16,
+              height: 16,
+              fit: BoxFit.contain,
+              memCacheWidth: 48,
+              memCacheHeight: 48,
+              maxWidthDiskCache: 64,
+              maxHeightDiskCache: 64,
+              fadeInDuration: Duration.zero,
+              filterQuality: FilterQuality.low,
+              placeholder: (_, _) => const SizedBox(width: 16, height: 16),
+              errorWidget: (_, _, _) => const SizedBox.shrink(),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Colors.white.withValues(alpha: 0.94),
+                shadows: const [
+                  Shadow(color: Colors.black87, blurRadius: 8),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (event.isLive)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.onAirRed,
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.30),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Text(
+                hasExtraClock ? 'LIVE · $detail' : 'EN DIRECTO',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.3,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.canvas,
+                  height: 1.05,
+                ),
+              ),
+            )
+          else if (event.isFinished)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: AppColors.canvas.withValues(alpha: 0.78),
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+              ),
+              child: const Text(
+                'FINAL',
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.4,
+                  color: AppColors.ink,
+                  height: 1.05,
+                ),
+              ),
+            )
+          else
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(AppRadii.xs),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 6,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: Text(
+                '$hh:$mm',
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.canvas,
+                  height: 1.05,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact broadcast channel badge placed in the bottom-left corner of the
+/// artwork when a local IPTV channel matches the event (showing channel logo,
+/// clean channel name, and extra channel count when multiple signals exist).
+class _CardChannelOverlayBadge extends StatelessWidget {
+  final SportEvent event;
+
+  const _CardChannelOverlayBadge({required this.event});
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = event.matchedChannels.first;
+    final cleanName = formatCleanChannelTitle(primary.displayName);
+    if (cleanName.isEmpty) return const SizedBox.shrink();
+    final logoUrl = primary.primaryChannel.logoUrl?.trim();
+    final extraChannels = event.matchedChannels.length - 1;
 
     return Positioned(
       left: 10,
-      top: 10,
+      bottom: 8,
       right: 10,
       child: Align(
-        alignment: Alignment.topLeft,
+        alignment: Alignment.bottomLeft,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
           decoration: BoxDecoration(
-            color: AppColors.canvas.withValues(alpha: 0.78),
+            color: AppColors.canvas.withValues(alpha: 0.84),
             borderRadius: BorderRadius.circular(AppRadii.sm),
             border: Border.all(
-              color: Colors.white.withValues(alpha: 0.10),
+              color: Colors.white.withValues(alpha: 0.16),
               width: 0.8,
             ),
           ),
@@ -571,18 +770,37 @@ class _CompetitionCornerBadge extends StatelessWidget {
                   fit: BoxFit.contain,
                   memCacheWidth: 42,
                   memCacheHeight: 42,
-                  maxWidthDiskCache: 64,
-                  maxHeightDiskCache: 64,
                   fadeInDuration: Duration.zero,
                   filterQuality: FilterQuality.low,
-                  placeholder: (_, _) => const SizedBox(width: 14, height: 14),
-                  errorWidget: (_, _, _) => const SizedBox.shrink(),
+                  placeholder: (_, _) => Icon(
+                    Icons.live_tv_rounded,
+                    size: 12,
+                    color: event.isLive
+                        ? AppColors.playingGreen
+                        : AppColors.inkSecondary,
+                  ),
+                  errorWidget: (_, _, _) => Icon(
+                    Icons.live_tv_rounded,
+                    size: 12,
+                    color: event.isLive
+                        ? AppColors.playingGreen
+                        : AppColors.inkSecondary,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ] else ...[
+                Icon(
+                  Icons.live_tv_rounded,
+                  size: 12,
+                  color: event.isLive
+                      ? AppColors.playingGreen
+                      : AppColors.signalAmber,
                 ),
                 const SizedBox(width: 5),
               ],
               Flexible(
                 child: Text(
-                  label,
+                  cleanName,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -594,7 +812,50 @@ class _CompetitionCornerBadge extends StatelessWidget {
                   ),
                 ),
               ),
+              if (extraChannels > 0) ...[
+                const SizedBox(width: 5),
+                Text(
+                  '+$extraChannels',
+                  style: const TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                    color: AppColors.signalAmber,
+                    height: 1.1,
+                  ),
+                ),
+              ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Subtle edge-only scrim protecting top competition text and bottom channel
+/// badges while keeping the center vivid team colors bright and crisp.
+class _ArtworkDarkeningScrim extends StatelessWidget {
+  const _ArtworkDarkeningScrim();
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: const [0.0, 0.30, 0.72, 1.0],
+              colors: [
+                Colors.black.withValues(alpha: 0.30),
+                Colors.transparent,
+                Colors.transparent,
+                Colors.black.withValues(alpha: 0.24),
+              ],
+            ),
           ),
         ),
       ),
@@ -638,98 +899,6 @@ class _DiagonalSplitPainter extends CustomPainter {
   bool shouldRepaint(covariant _DiagonalSplitPainter oldDelegate) =>
       oldDelegate.leftColor != leftColor ||
       oldDelegate.rightColor != rightColor;
-}
-
-class _ArtworkStatusOverlay extends StatelessWidget {
-  final SportEvent event;
-
-  const _ArtworkStatusOverlay({required this.event});
-
-  @override
-  Widget build(BuildContext context) {
-    final detail = event.statusDetail?.trim();
-    final hasExtraClock = detail != null &&
-        detail.isNotEmpty &&
-        detail.toLowerCase() != 'en directo';
-
-    return Stack(
-      children: [
-        if (event.isLive)
-          Positioned(
-            left: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.onAirRed,
-                borderRadius: BorderRadius.circular(AppRadii.xs),
-              ),
-              child: Text(
-                hasExtraClock ? 'EN DIRECTO · $detail' : 'EN DIRECTO',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.canvas,
-                  height: 1.1,
-                ),
-              ),
-            ),
-          )
-        else if (event.isFinished)
-          Positioned(
-            left: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.canvas.withValues(alpha: 0.84),
-                borderRadius: BorderRadius.circular(AppRadii.xs),
-              ),
-              child: const Text(
-                'FINAL',
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                  color: AppColors.inkSecondary,
-                  height: 1.1,
-                ),
-              ),
-            ),
-          ),
-        if (event.hasScore)
-          Positioned(
-            right: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: AppColors.canvas.withValues(alpha: 0.86),
-                borderRadius: BorderRadius.circular(AppRadii.xs),
-              ),
-              child: Text(
-                '${event.homeScore} - ${event.awayScore}',
-                style: const TextStyle(
-                  fontFamily: AppFonts.display,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.6,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                  color: AppColors.ink,
-                  height: 1.05,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
 }
 
 /// Clean, flat team crest with zero radial halo, circular frame, or drop glow.
@@ -1087,4 +1256,45 @@ String formatEditorialDayTitle(DateTime day, DateTime nowLocal) {
   if (diff == -1) return 'Ayer, $wd ${day.day} de $mo';
   final capWd = '${wd[0].toUpperCase()}${wd.substring(1)}';
   return '$capWd ${day.day} de $mo';
+}
+
+/// Structured editorial date labels for the DAZN-style left date column:
+/// e.g. `HOY / 27 / DIC`, `MAÑANA / 28 / DIC`, `MAR / 29 / DIC`.
+({
+  String eyebrow,
+  String dayNumber,
+  String monthShort,
+  bool isToday,
+  bool isTomorrow,
+}) formatSideRailDateParts(DateTime day, DateTime nowLocal) {
+  const shortWeekdays = ['LUN', 'MAR', 'MIÉ', 'JUE', 'VIE', 'SÁB', 'DOM'];
+  const shortMonths = [
+    'ENE',
+    'FEB',
+    'MAR',
+    'ABR',
+    'MAY',
+    'JUN',
+    'JUL',
+    'AGO',
+    'SEP',
+    'OCT',
+    'NOV',
+    'DIC',
+  ];
+  final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
+  final diff = day.difference(today).inDays;
+  final eyebrow = switch (diff) {
+    0 => 'HOY',
+    1 => 'MAÑANA',
+    -1 => 'AYER',
+    _ => shortWeekdays[(day.weekday - 1).clamp(0, 6)],
+  };
+  return (
+    eyebrow: eyebrow,
+    dayNumber: day.day.toString().padLeft(2, '0'),
+    monthShort: shortMonths[(day.month - 1).clamp(0, 11)],
+    isToday: diff == 0,
+    isTomorrow: diff == 1,
+  );
 }

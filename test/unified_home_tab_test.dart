@@ -28,6 +28,9 @@ import 'package:kroma_tv/features/player_screen/header_navigation.dart';
 import 'package:kroma_tv/features/player_screen/player_screen.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
+import 'package:kroma_tv/features/sports/widgets/sports_visual_widgets.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_poster_card.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _StubPlatformPlayer extends PlatformPlayer {
@@ -1266,8 +1269,11 @@ void main() {
         await tester.pump();
 
         // Slides esperados: [0] Deporte NFL (Netflix), [1] Película (Interstellar), [2] Serie (Severance).
-        expect(find.byKey(const Key('unified_home_hero_prev')), findsOneWidget);
-        expect(find.byKey(const Key('unified_home_hero_next')), findsOneWidget);
+        // Hero carousel uses edge ArrowLeft/ArrowRight + dots (no ◀/▶ buttons).
+        expect(find.byKey(const Key('unified_home_hero_prev')), findsNothing);
+        expect(find.byKey(const Key('unified_home_hero_next')), findsNothing);
+        expect(find.byKey(const Key('unified_home_hero_dot_0')), findsOneWidget);
+        expect(find.byKey(const Key('unified_home_hero_dot_1')), findsOneWidget);
         expect(find.textContaining('DEPORTE EN DIRECTO'), findsOneWidget);
         expect(
           find.textContaining('Sin canal en tu EPG · Dónde verlo: Netflix'),
@@ -1282,8 +1288,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(searchedQuery, 'NFL');
 
-        // Pulsar ▶ avanza a Película ("Interstellar").
-        await tester.tap(find.byKey(const Key('unified_home_hero_next')));
+        // Pulsar dot 1 avanza a Película ("Interstellar").
+        await tester.tap(find.byKey(const Key('unified_home_hero_dot_1')));
         await tester.pump();
         expect(find.text('PELÍCULA'), findsOneWidget);
         expect(find.text('Interstellar'), findsWidgets);
@@ -1303,8 +1309,11 @@ void main() {
         await tester.pump();
         expect(selectedSeries?.seriesName, 'Severance');
 
-        // Pulsar ◀ vuelve a Película ("Interstellar").
-        await tester.tap(find.byKey(const Key('unified_home_hero_prev')));
+        // ArrowLeft desde el CTA del Hero vuelve a Película ("Interstellar").
+        final seriesCtaFocus = Focus.of(tester.element(find.text('Ver serie')));
+        seriesCtaFocus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
         await tester.pump();
         expect(find.text('PELÍCULA'), findsOneWidget);
         expect(tester.takeException(), isNull);
@@ -1419,25 +1428,15 @@ void main() {
           final xtreamRect = tester.getRect(
             find.byKey(const Key('unified_home_hero_xtream_cta')),
           );
-          final prevRect = tester.getRect(
-            find.byKey(const Key('unified_home_hero_prev')),
-          );
-          final nextRect = tester.getRect(
-            find.byKey(const Key('unified_home_hero_next')),
-          );
           final dot0Rect = tester.getRect(
             find.byKey(const Key('unified_home_hero_dot_0')),
           );
 
-          expect(primaryRect.overlaps(prevRect), isFalse);
-          expect(primaryRect.overlaps(nextRect), isFalse);
           expect(primaryRect.overlaps(dot0Rect), isFalse);
-          expect(xtreamRect.overlaps(prevRect), isFalse);
-          expect(xtreamRect.overlaps(nextRect), isFalse);
           expect(xtreamRect.overlaps(dot0Rect), isFalse);
           // Controls sit cleanly below the Hero CTAs on mobile
-          expect(prevRect.top, greaterThanOrEqualTo(primaryRect.bottom));
-          expect(prevRect.top, greaterThanOrEqualTo(xtreamRect.bottom));
+          expect(dot0Rect.top, greaterThanOrEqualTo(primaryRect.bottom));
+          expect(dot0Rect.top, greaterThanOrEqualTo(xtreamRect.bottom));
           expect(tester.takeException(), isNull);
         }
       },
@@ -2656,6 +2655,202 @@ void main() {
         expect(find.text('Real Madrid vs FC Barcelona'), findsOneWidget);
         expect(find.text('Real Madrid 2 - 1 FC Barcelona'), findsNothing);
         expect(find.text('2 - 1'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Inicio rediseñado — Últimas novedades, carteles cine y deportes DAZN', () {
+    testWidgets(
+      'renderiza Hero enriquecido (contador, nota unificada, sinopsis), Deportes con badge de canal, Últimas novedades y Top Películas/Series con VodPosterCard + RankedPosterCard',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final now = DateTime.now().toUtc();
+        final upcomingMatch = SportEvent(
+          id: 'home-redesign-sport-1',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'LaLiga',
+          title: 'Atlético de Madrid vs Sevilla',
+          homeTeam: 'Atlético de Madrid',
+          awayTeam: 'Sevilla',
+          homeColorHex: 'CB3524',
+          awayColorHex: 'D4AF37',
+          startTimeUtc: now.add(const Duration(hours: 2)),
+          status: SportEventStatus.upcoming,
+          searchQuery: 'atletico sevilla',
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'daznlaliga',
+              displayName: 'DAZN LaLiga',
+              primaryChannel: _sportsChannel,
+              variants: [_sportsChannel],
+              isDirectEpgMatch: true,
+            ),
+          ],
+        );
+
+        final ratedMovie = _xtreamInterstellar.copyWith(
+          rating: 8.7,
+          imdbRating: 8.7,
+          plot: 'Un equipo de exploradores viaja a través de un agujero de gusano.',
+        );
+        final latestMovie = _xtreamInterstellar.copyWith(
+          id: 980,
+          title: 'Dune: Parte Dos (2024) 4K',
+          cleanTitle: 'Dune: Parte Dos',
+          normalizedTitle: 'dunepartedos',
+          year: 2024,
+          rating: 8.5,
+          imdbRating: 8.5,
+        );
+        const latestSeries = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'The Bear',
+          normalizedTitle: 'thebear',
+          groupName: 'Series',
+          platform: 'Disney+',
+          canonicalGenre: 'Drama',
+          year: 2024,
+          rating: 8.6,
+          imdbRating: 8.6,
+          seasonCount: 3,
+          episodeCount: 28,
+          posterUrl: 'https://images.example.com/thebear.jpg',
+        );
+
+        VodItem? openedMovie;
+        SeriesSummary? openedSeries;
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            activeSection: AppSection.home,
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            movieHomeData: VodHomeData(
+              continueWatching: [
+                _continueMovie.copyWith(
+                  rating: 8.4,
+                  plot: 'Sinopsis de prueba para continuar viendo.',
+                ),
+              ],
+              latestQualityMovies: [latestMovie],
+              topMovies: [ratedMovie],
+            ),
+            seriesHomeData: const VodHomeData(
+              latestQualitySeries: [latestSeries],
+              topSeries: [_sampleSeries],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(events: [upcomingMatch]),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(const HomeLiveMoviesState()),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: MediaQuery(
+                data: const MediaQueryData(
+                  size: Size(1280, 900),
+                  disableAnimations: true,
+                ),
+                child: Scaffold(
+                  body: UnifiedHomeView(
+                    isMobile: false,
+                    autoLoad: false,
+                    onPlayChannel: _noopChannel,
+                    onSearchChannel: _noopString,
+                    onSelectMovie: (m) => openedMovie = m,
+                    onSelectSeries: (s) => openedSeries = s,
+                    onResumeVod: _noopMovie,
+                    onSeeAllSports: _noopVoid,
+                    onSeeAllTv: _noopVoid,
+                    onSeeAllMovies: _noopVoid,
+                    onSeeAllSeries: _noopVoid,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Hero muestra contador, nota unificada, sinopsis y botón (i) en Seguir viendo.
+        final heroFinder = find.byKey(const Key('unified_home_hero'));
+        expect(
+          find.descendant(of: heroFinder, matching: find.text('1/3')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: heroFinder, matching: find.text('8.4')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: heroFinder,
+            matching: find.text('Sinopsis de prueba para continuar viendo.'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: heroFinder,
+            matching: find.byIcon(Icons.info_outline_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        // Deportes usa DiagonalMatchupArtwork con badge de canal y caption limpio.
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -450),
+        );
+        await tester.pump();
+        final matchupArt = tester.widget<DiagonalMatchupArtwork>(
+          find.byType(DiagonalMatchupArtwork),
+        );
+        expect(matchupArt.showChannelBadge, isTrue);
+        expect(find.text('Atlético de Madrid vs Sevilla'), findsOneWidget);
+
+        // Últimas novedades y Películas/Series en Xtream usan VodPosterCard y RankedPosterCard.
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -650),
+        );
+        await tester.pump();
+        expect(find.byKey(const Key('home_latest_quality_section')), findsOneWidget);
+        expect(find.text('Últimas novedades'), findsOneWidget);
+        expect(find.byType(VodPosterCard), findsWidgets);
+
+        await tester.drag(
+          find.byKey(const Key('unified_home_scroll')),
+          const Offset(0, -650),
+        );
+        await tester.pump();
+        expect(find.byType(RankedPosterCard), findsWidgets);
+
+        // Pulsar en un poster de Últimas novedades abre la ficha correspondiente.
+        await tester.ensureVisible(find.byType(VodPosterCard).first);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(VodPosterCard).first, warnIfMissed: false);
+        await tester.pump();
+        expect(openedMovie != null || openedSeries != null, isTrue);
+        expect(tester.takeException(), isNull);
       },
     );
   });

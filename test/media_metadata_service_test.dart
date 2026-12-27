@@ -262,4 +262,265 @@ void main() {
       );
     });
   });
+
+  group('Spanish metadata localization & bilingual search aliases', () {
+    test('localizeGenresToSpanish translates English genres cleanly and deduplicates', () {
+      expect(
+        MediaMetadataService.localizeGenresToSpanish(
+          'Sci-Fi & Fantasy, Drama, Action & Adventure',
+        ),
+        'Ciencia ficción y fantasía, Drama, Acción y aventura',
+      );
+      expect(
+        MediaMetadataService.localizeGenresToSpanish('Adventure, Sci-Fi'),
+        'Aventura, Ciencia ficción',
+      );
+      expect(
+        MediaMetadataService.hasEnglishGenres('Adventure, Sci-Fi'),
+        isTrue,
+      );
+      expect(
+        MediaMetadataService.hasEnglishGenres('Aventura, Ciencia ficción'),
+        isFalse,
+      );
+    });
+
+    test('looksLikeSpanish distinguishes English synopses from Spanish synopses', () {
+      expect(
+        MediaMetadataService.looksLikeSpanish(
+          'Two Harkonnen sisters combat forces that threaten the future of humankind.',
+        ),
+        isFalse,
+      );
+      expect(
+        MediaMetadataService.looksLikeSpanish(
+          'Ambientada cinco años antes de los eventos de la película, la serie sigue a un espía rebelde.',
+        ),
+        isTrue,
+      );
+    });
+
+    test('resolveBilingualSearchAliases resolves IMDb IDs and cross-language titles from Wikidata', () async {
+      final client = MockClient((req) async {
+        if (req.url.host == 'v3-cinemeta.strem.io') {
+          return http.Response(
+            jsonEncode({
+              'metas': [
+                {
+                  'id': 'tt1375666',
+                  'imdb_id': 'tt1375666',
+                  'name': 'Inception',
+                  'type': 'movie',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'www.wikidata.org' &&
+            req.url.queryParameters['action'] == 'wbsearchentities') {
+          return http.Response(
+            jsonEncode({
+              'search': [
+                {
+                  'id': 'Q25188',
+                  'description': '2010 science fiction film by Christopher Nolan',
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (req.url.host == 'www.wikidata.org' &&
+            req.url.queryParameters['action'] == 'wbgetentities') {
+          return http.Response(
+            jsonEncode({
+              'entities': {
+                'Q25188': {
+                  'labels': {
+                    'en': {'value': 'Inception'},
+                    'es': {'value': 'Origen'},
+                  },
+                  'aliases': {
+                    'es': [
+                      {'value': 'El origen'},
+                    ],
+                  },
+                  'claims': {
+                    'P345': [
+                      {
+                        'mainsnak': {
+                          'datavalue': {'value': 'tt1375666'},
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final resolved = await service.resolveBilingualSearchAliases(
+        'Inception',
+        httpClient: client,
+      );
+      expect(resolved.imdbIds, contains('tt1375666'));
+      expect(resolved.normalizedAliases, contains('origen'));
+      expect(resolved.normalizedAliases, contains('elorigen'));
+    });
+
+    test('resolveBilingualSearchAliases uses JustWatch ES to map English <-> Spanish theatrical titles cleanly', () async {
+      final client = MockClient((req) async {
+        if (req.url.host == 'apis.justwatch.com') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'data': {
+                  'popularTitles': {
+                    'edges': [
+                      {
+                        'node': {
+                          'objectType': 'MOVIE',
+                          'content': {
+                            'title': 'El caballero oscuro',
+                            'originalTitle': 'The Dark Knight',
+                            'originalReleaseYear': 2008,
+                            'shortDescription':
+                                'Batman se enfrenta al Joker en Gotham City.',
+                            'externalIds': {'imdbId': 'tt0468569'},
+                          },
+                        },
+                      },
+                      {
+                        'node': {
+                          'objectType': 'MOVIE',
+                          'content': {
+                            'title': 'Los inmortales',
+                            'originalTitle': 'Highlander',
+                            'originalReleaseYear': 1986,
+                            'shortDescription': 'Un guerrero inmortal.',
+                            'externalIds': {'imdbId': 'tt0091203'},
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              }),
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final resolved = await service.resolveBilingualSearchAliases(
+        'The Dark Knight',
+        type: MediaContentType.movie,
+        httpClient: client,
+      );
+      expect(resolved.imdbIds, contains('tt0468569'));
+      expect(resolved.imdbIds, isNot(contains('tt0091203')));
+      expect(resolved.normalizedAliases, contains('elcaballerooscuro'));
+      expect(resolved.normalizedAliases, isNot(contains('losinmortales')));
+    });
+
+    test('ensureSpanishText prefers official JustWatch ES synopsis and falls back to MyMemory', () async {
+      final jwClient = MockClient((req) async {
+        if (req.url.host == 'apis.justwatch.com') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'data': {
+                  'popularTitles': {
+                    'edges': [
+                      {
+                        'node': {
+                          'objectType': 'MOVIE',
+                          'content': {
+                            'title': 'Origen',
+                            'originalTitle': 'Inception',
+                            'originalReleaseYear': 2010,
+                            'shortDescription':
+                                'Dom Cobb es un ladrón hábil especializado en extraer secretos del subconsciente.',
+                            'externalIds': {'imdbId': 'tt1375666'},
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              }),
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final officialEs = await service.ensureSpanishText(
+        'A thief who steals corporate secrets through dream-sharing technology.',
+        type: MediaContentType.movie,
+        title: 'Origen',
+        year: 2010,
+        imdbId: 'tt1375666',
+        httpClient: jwClient,
+      );
+      expect(officialEs, contains('Dom Cobb es un ladrón hábil'));
+
+      final mmClient = MockClient((req) async {
+        if (req.url.host == 'api.mymemory.translated.net') {
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'responseData': {
+                  'translatedText':
+                      'Dos hermanas Harkonnen luchan contra fuerzas que amenazan el futuro de la humanidad.',
+                },
+              }),
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final translatedEp = await service.ensureSpanishText(
+        'Two Harkonnen sisters combat forces that threaten the future of humankind.',
+        httpClient: mmClient,
+      );
+      expect(translatedEp, contains('Dos hermanas Harkonnen'));
+    });
+
+    test('ensureSpanishText falls back to Google translator when MyMemory is rate-limited', () async {
+      final client = MockClient((req) async {
+        if (req.url.host == 'api.mymemory.translated.net') {
+          return http.Response('Too Many Requests', 429);
+        }
+        if (req.url.host == 'clients5.google.com') {
+          expect(req.url.queryParameters['sl'], 'en');
+          expect(req.url.queryParameters['tl'], 'es');
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode([
+                'Un grupo de rebeldes descubre un secreto que cambiará la galaxia para siempre.',
+              ]),
+            ),
+            200,
+          );
+        }
+        return http.Response('{}', 404);
+      });
+
+      final translated = await service.ensureSpanishText(
+        'A group of rebels discovers a secret that will change the galaxy forever.',
+        httpClient: client,
+      );
+      expect(translated, contains('Un grupo de rebeldes descubre'));
+    });
+  });
 }

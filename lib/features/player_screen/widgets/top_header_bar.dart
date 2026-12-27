@@ -25,7 +25,6 @@ class TopHeaderBar extends ConsumerWidget {
   final VoidCallback onOpenSearch;
   final VoidCallback onOpenShortcuts;
   final VoidCallback? onOpenVpnSettings;
-  final VoidCallback? onOpenStremioAddons;
   final VoidCallback? onOpenAccount;
   final VoidCallback? onCheckUpdates;
   final String? availableUpdateVersion;
@@ -45,7 +44,6 @@ class TopHeaderBar extends ConsumerWidget {
     required this.onOpenSearch,
     required this.onOpenShortcuts,
     this.onOpenVpnSettings,
-    this.onOpenStremioAddons,
     this.onOpenAccount,
     this.onCheckUpdates,
     this.availableUpdateVersion,
@@ -429,8 +427,6 @@ class TopHeaderBar extends ConsumerWidget {
                       onOpenPlaylists();
                     } else if (value == 'vpn_settings') {
                       onOpenVpnSettings?.call();
-                    } else if (value == 'stremio_addons') {
-                      onOpenStremioAddons?.call();
                     } else if (value == 'hidden') {
                       ctrl.toggleShowHiddenGroups();
                     } else if (value == 'q_tv') {
@@ -479,20 +475,6 @@ class TopHeaderBar extends ConsumerWidget {
                                   ? 'VPN WARP (Conectada) · Configurar'
                                   : 'VPN rápida (Cloudflare WARP)',
                             ),
-                          ],
-                        ),
-                      ),
-                      const PopupMenuItem(
-                        value: 'stremio_addons',
-                        child: Row(
-                          children: [
-                            Icon(
-                              Icons.extension_outlined,
-                              size: 15,
-                              color: AppColors.inkSecondary,
-                            ),
-                            SizedBox(width: 8),
-                            Text('Addons externos (Stremio)'),
                           ],
                         ),
                       ),

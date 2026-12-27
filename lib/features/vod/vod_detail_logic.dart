@@ -1,5 +1,6 @@
 import '../../core/utils/channel_name_normalizer.dart';
 import '../../data/models/vod_item.dart';
+import '../../data/services/media_metadata_service.dart';
 
 /// Pure helpers for the cinematic movie & series detail views.
 class VodDetailLogic {
@@ -244,7 +245,8 @@ class VodDetailLogic {
   }
 
   static String? _formatGenresLine(String? rawGenres, String canonicalGenre) {
-    final raw = (rawGenres ?? '').trim();
+    final localized = MediaMetadataService.localizeGenresToSpanish(rawGenres);
+    final raw = (localized ?? '').trim();
     if (raw.isNotEmpty) {
       final seen = <String>{};
       final parts = <String>[];

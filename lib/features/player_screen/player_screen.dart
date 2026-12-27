@@ -14,7 +14,6 @@ import '../../player/iptv_player_controller.dart';
 import '../../player/osd_auto_hide.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../account/account_dialog.dart';
-import '../addons/stremio_addons_dialog.dart';
 import '../home/unified_home_view.dart';
 import '../sports/sports_tab_view.dart';
 import '../updates/update_dialog.dart';
@@ -1298,7 +1297,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                   onOpenSearch: () => ctrl.toggleSearch(true),
                   onOpenShortcuts: _openShortcutsDialog,
                   onOpenVpnSettings: () => VpnControlDialog.show(context),
-                  onOpenStremioAddons: () => StremioAddonsDialog.show(context),
                   onOpenAccount: () => AccountDialog.show(context),
                   onCheckUpdates: () => _checkForUpdates(manual: true),
                   availableUpdateVersion: _availableUpdate?.latestVersion,

@@ -28,6 +28,33 @@ class EspnCompetitionConfig {
   });
 }
 
+class _CachedStandingsTable {
+  final Map<String, TeamStandingInfo> byTeamId;
+  final Map<String, TeamStandingInfo> byCanonicalName;
+  final DateTime fetchedAtUtc;
+
+  const _CachedStandingsTable({
+    required this.byTeamId,
+    required this.byCanonicalName,
+    required this.fetchedAtUtc,
+  });
+
+  TeamStandingInfo? lookup({String? teamId, String? teamName}) {
+    if (teamId != null && teamId.isNotEmpty) {
+      final exact = byTeamId[teamId];
+      if (exact != null) return exact;
+    }
+    if (teamName != null && teamName.isNotEmpty) {
+      final canon = SportsEventsService.canonicalTeamName(teamName);
+      if (canon.isNotEmpty) {
+        final byName = byCanonicalName[canon];
+        if (byName != null) return byName;
+      }
+    }
+    return null;
+  }
+}
+
 class _CachedApiBatch {
   final List<SportEvent> events;
   final DateTime fetchedAtUtc;
@@ -377,9 +404,13 @@ class SportsEventsService {
 
   _CachedApiBatch? _apiCache;
   Future<_CachedApiBatch>? _inFlightBatch;
+  final Map<String, _CachedStandingsTable> _standingsCache = {};
+  final Map<String, Future<_CachedStandingsTable?>> _inFlightStandings = {};
   final LinkedHashMap<String, SportTeamBranding?> _dynamicLogoCache =
       LinkedHashMap<String, SportTeamBranding?>();
   final _HttpGate _httpGate = _HttpGate(httpConcurrency);
+
+  static const Duration standingsCacheTtl = Duration(minutes: 30);
 
   /// Total primary schedule feeds queried in a single batch (ESPN leagues +
   /// official EuroLeague v2 + official Liga Endesa ACB + MotoGP PulseLive).
@@ -398,6 +429,424 @@ class SportsEventsService {
 
   void clearCache() {
     _apiCache = null;
+    _standingsCache.clear();
+  }
+
+  /// Lazily fetches standings/record/form context for a matchup [event],
+  /// caching each competition's table in memory for 30 minutes so opening
+  /// multiple matches in the same league only performs one lightweight request.
+  /// Always merges with any inline record/form already present on [event].
+  Future<SportEventMatchContext?> fetchMatchContext(SportEvent event) async {
+    final baseline = event.inlineMatchContext;
+    if (!event.hasMatchup) return baseline;
+
+    final nowUtc = _clock().toUtc();
+    _CachedStandingsTable? table;
+
+    final slug = _resolveEspnSlugForEvent(event);
+    if (slug != null && _supportsStandingsSlug(slug)) {
+      table = await _getOrFetchStandings(
+        cacheKey: 'espn:$slug',
+        nowUtc: nowUtc,
+        loader: () => _fetchEspnStandingsTable(slug, event.competition, nowUtc),
+      );
+    } else if (event.id.startsWith('euroleague_') ||
+        normalizeSearchText(event.competition).contains('euroliga')) {
+      final seasonYear = nowUtc.month >= 7 ? nowUtc.year : nowUtc.year - 1;
+      final seasonCode = 'E$seasonYear';
+      table = await _getOrFetchStandings(
+        cacheKey: 'euroleague:$seasonCode',
+        nowUtc: nowUtc,
+        loader: () => _fetchEuroLeagueStandingsTable(seasonCode, nowUtc),
+      );
+    }
+
+    if (table == null) return baseline;
+
+    final homeStanding = _mergeStanding(
+      fetched: table.lookup(teamId: event.homeTeamId, teamName: event.homeTeam),
+      inlineRecord: event.homeRecord,
+      inlineForm: event.homeForm,
+    );
+    final awayStanding = _mergeStanding(
+      fetched: table.lookup(teamId: event.awayTeamId, teamName: event.awayTeam),
+      inlineRecord: event.awayRecord,
+      inlineForm: event.awayForm,
+    );
+
+    final merged = SportEventMatchContext(
+      home: homeStanding,
+      away: awayStanding,
+    );
+    return merged.hasAnyData ? merged : baseline;
+  }
+
+  static TeamStandingInfo? _mergeStanding({
+    required TeamStandingInfo? fetched,
+    required String? inlineRecord,
+    required String? inlineForm,
+  }) {
+    if (fetched == null && inlineRecord == null && inlineForm == null) {
+      return null;
+    }
+    final merged = TeamStandingInfo(
+      rank: fetched?.rank,
+      groupName: fetched?.groupName,
+      record: (fetched?.record != null && fetched!.record!.isNotEmpty)
+          ? fetched.record
+          : inlineRecord,
+      points: fetched?.points,
+      form: (fetched?.form != null && fetched!.form!.isNotEmpty)
+          ? fetched.form
+          : inlineForm,
+      statSummary: fetched?.statSummary,
+    );
+    return merged.hasAnyData ? merged : null;
+  }
+
+  static String? _resolveEspnSlugForEvent(SportEvent event) {
+    final direct = event.espnSlug?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    for (final cfg in competitions) {
+      if (event.id.startsWith('${cfg.slug}_')) return cfg.slug;
+    }
+    final normComp = normalizeSearchText(event.competition);
+    for (final cfg in competitions) {
+      if (normalizeSearchText(cfg.label) == normComp) return cfg.slug;
+    }
+    return null;
+  }
+
+  static bool _supportsStandingsSlug(String slug) {
+    return slug.startsWith('soccer/') ||
+        slug == 'basketball/nba' ||
+        slug == 'football/nfl';
+  }
+
+  Future<_CachedStandingsTable?> _getOrFetchStandings({
+    required String cacheKey,
+    required DateTime nowUtc,
+    required Future<_CachedStandingsTable?> Function() loader,
+  }) {
+    final cached = _standingsCache[cacheKey];
+    if (cached != null &&
+        nowUtc.difference(cached.fetchedAtUtc) < standingsCacheTtl) {
+      return Future.value(cached);
+    }
+    final existing = _inFlightStandings[cacheKey];
+    if (existing != null) return existing;
+
+    final future = () async {
+      try {
+        final result = await loader();
+        if (result != null) {
+          _standingsCache[cacheKey] = result;
+        }
+        return result;
+      } finally {
+        _inFlightStandings.remove(cacheKey);
+      }
+    }();
+    _inFlightStandings[cacheKey] = future;
+    return future;
+  }
+
+  Future<_CachedStandingsTable?> _fetchEspnStandingsTable(
+    String slug,
+    String competitionLabel,
+    DateTime nowUtc,
+  ) async {
+    final client = httpClient ?? _sharedClient;
+    final uri = Uri.parse(
+      'https://site.api.espn.com/apis/v2/sports/$slug/standings',
+    );
+    try {
+      final resp = await _gatedGet(
+        client,
+        uri,
+        headers: sportsHeaders,
+        requestTimeout: const Duration(seconds: 5),
+      );
+      if (resp.statusCode != 200) return null;
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
+      if (decoded is! Map<String, dynamic>) return null;
+      final parsed = parseEspnStandingsJson(
+        decoded,
+        fallbackGroupName: competitionLabel,
+      );
+      if (parsed.byTeamId.isEmpty && parsed.byCanonicalName.isEmpty) {
+        return null;
+      }
+      return _CachedStandingsTable(
+        byTeamId: parsed.byTeamId,
+        byCanonicalName: parsed.byCanonicalName,
+        fetchedAtUtc: nowUtc,
+      );
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: standings fetch failed',
+        e,
+        st,
+      );
+      return null;
+    }
+  }
+
+  /// Parses an ESPN `v2/sports/{slug}/standings` JSON tree (flat league tables
+  /// like LaLiga/Premier/Champions as well as conference/division trees like
+  /// NFL and NBA) into lookup maps keyed by ESPN team ID and canonical name.
+  static ({
+    Map<String, TeamStandingInfo> byTeamId,
+    Map<String, TeamStandingInfo> byCanonicalName,
+  }) parseEspnStandingsJson(
+    Map<String, dynamic> payload, {
+    required String fallbackGroupName,
+  }) {
+    final byId = <String, TeamStandingInfo>{};
+    final byName = <String, TeamStandingInfo>{};
+
+    void visitGroup(Map<String, dynamic> node, String? inheritedGroup) {
+      final rawName = sanitizeDisplayText(
+        (node['shortName'] as String?) ??
+            (node['abbreviation'] as String?) ??
+            (node['name'] as String?) ??
+            '',
+      );
+      final groupLabel =
+          rawName.isNotEmpty ? rawName : (inheritedGroup ?? fallbackGroupName);
+
+      final standings = node['standings'];
+      if (standings is Map<String, dynamic>) {
+        final entries = standings['entries'];
+        if (entries is List && entries.isNotEmpty) {
+          for (var idx = 0; idx < entries.length; idx++) {
+            final entry = entries[idx];
+            if (entry is! Map<String, dynamic>) continue;
+            final team = entry['team'] as Map<String, dynamic>?;
+            if (team == null) continue;
+
+            final teamId = team['id']?.toString().trim();
+            final displayName = sanitizeDisplayText(
+              (team['displayName'] as String?) ??
+                  (team['shortDisplayName'] as String?) ??
+                  (team['name'] as String?) ??
+                  '',
+            );
+            final shortName = sanitizeDisplayText(
+              (team['shortDisplayName'] as String?) ?? '',
+            );
+
+            final statsList = entry['stats'];
+            final statsByName = <String, Map<String, dynamic>>{};
+            if (statsList is List) {
+              for (final s in statsList) {
+                if (s is! Map<String, dynamic>) continue;
+                final sName = (s['name'] as String? ?? '').toLowerCase();
+                final sType = (s['type'] as String? ?? '').toLowerCase();
+                if (sName.isNotEmpty) statsByName[sName] = s;
+                if (sType.isNotEmpty) statsByName.putIfAbsent(sType, () => s);
+              }
+            }
+
+            int? readIntStat(List<String> keys) {
+              for (final k in keys) {
+                final m = statsByName[k];
+                if (m == null) continue;
+                final v = m['value'];
+                if (v is num) return v.round();
+                final dv = (m['displayValue'] as String?)?.trim();
+                if (dv != null) {
+                  final parsed = int.tryParse(dv);
+                  if (parsed != null) return parsed;
+                }
+              }
+              return null;
+            }
+
+            String? readDisplayStat(List<String> keys) {
+              for (final k in keys) {
+                final m = statsByName[k];
+                if (m == null) continue;
+                final dv = (m['displayValue'] as String?)?.trim();
+                if (dv != null && dv.isNotEmpty) return dv;
+              }
+              return null;
+            }
+
+            final rank = readIntStat(const [
+                  'rank',
+                  'playoffseed',
+                  'seed',
+                  'leaguerank',
+                ]) ??
+                (idx + 1);
+            final points = readIntStat(const ['points']);
+            final wins = readIntStat(const ['wins']);
+            final losses = readIntStat(const ['losses']);
+            final ties = readIntStat(const ['ties']);
+            final overallRecord = readDisplayStat(const ['overall', 'total']);
+
+            String? record;
+            if (overallRecord != null && overallRecord.isNotEmpty) {
+              record = overallRecord;
+            } else if (wins != null && losses != null) {
+              record = (ties != null && ties > 0)
+                  ? '$wins-$losses-$ties'
+                  : '$wins-$losses';
+            }
+
+            final goalDiff = readDisplayStat(
+              const ['pointdifferential', 'differential', 'pointsforagainst'],
+            );
+            final info = TeamStandingInfo(
+              rank: rank,
+              groupName: _compactStandingGroupLabel(
+                groupLabel,
+                fallbackGroupName,
+              ),
+              record: record,
+              points: points,
+              statSummary: goalDiff,
+            );
+
+            if (teamId != null && teamId.isNotEmpty) {
+              byId.putIfAbsent(teamId, () => info);
+            }
+            if (displayName.isNotEmpty) {
+              final canon = canonicalTeamName(displayName);
+              if (canon.isNotEmpty) byName.putIfAbsent(canon, () => info);
+            }
+            if (shortName.isNotEmpty) {
+              final canonShort = canonicalTeamName(shortName);
+              if (canonShort.isNotEmpty) {
+                byName.putIfAbsent(canonShort, () => info);
+              }
+            }
+          }
+        }
+      }
+
+      final children = node['children'];
+      if (children is List) {
+        for (final child in children) {
+          if (child is Map<String, dynamic>) {
+            visitGroup(child, groupLabel);
+          }
+        }
+      }
+    }
+
+    visitGroup(payload, fallbackGroupName);
+    return (byTeamId: byId, byCanonicalName: byName);
+  }
+
+  static String _compactStandingGroupLabel(
+    String rawGroup,
+    String fallback,
+  ) {
+    final clean = rawGroup.trim();
+    if (clean.isEmpty) return fallback;
+    final norm = normalizeSearchText(clean);
+    if (norm.contains('american football conference')) return 'AFC';
+    if (norm.contains('national football conference')) return 'NFC';
+    if (norm == 'eastern conference') return 'Este';
+    if (norm == 'western conference') return 'Oeste';
+    if (norm.contains('spanish laliga') || norm == 'primera division') {
+      return 'LaLiga';
+    }
+    if (norm.contains('english premier league')) return 'Premier';
+    if (norm.contains('italian serie a')) return 'Serie A';
+    if (norm.contains('german bundesliga')) return 'Bundesliga';
+    if (norm.contains('uefa champions')) return 'Champions';
+    if (norm.contains('uefa europa')) return 'Europa League';
+    return clean;
+  }
+
+  Future<_CachedStandingsTable?> _fetchEuroLeagueStandingsTable(
+    String seasonCode,
+    DateTime nowUtc,
+  ) async {
+    final client = httpClient ?? _sharedClient;
+    final uri = Uri.parse(
+      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/standings',
+    );
+    try {
+      final resp = await _gatedGet(
+        client,
+        uri,
+        headers: sportsHeaders,
+        requestTimeout: const Duration(seconds: 5),
+      );
+      if (resp.statusCode != 200) return null;
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
+      if (decoded is! Map<String, dynamic>) return null;
+      final parsed = parseEuroLeagueStandingsJson(decoded);
+      if (parsed.byCanonicalName.isEmpty) return null;
+      return _CachedStandingsTable(
+        byTeamId: const {},
+        byCanonicalName: parsed.byCanonicalName,
+        fetchedAtUtc: nowUtc,
+      );
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: euroleague standings fetch failed',
+        e,
+        st,
+      );
+      return null;
+    }
+  }
+
+  /// Parses EuroLeague v2 standings JSON into canonical-name keyed standings.
+  static ({Map<String, TeamStandingInfo> byCanonicalName})
+      parseEuroLeagueStandingsJson(Map<String, dynamic> payload) {
+    final byName = <String, TeamStandingInfo>{};
+    final rawTeams = payload['teams'] ?? payload['data'];
+    if (rawTeams is! List) return (byCanonicalName: byName);
+
+    for (var i = 0; i < rawTeams.length; i++) {
+      final item = rawTeams[i];
+      if (item is! Map<String, dynamic>) continue;
+      final club = (item['club'] as Map<String, dynamic>?) ?? item;
+      final name = sanitizeDisplayText(
+        (club['name'] as String?) ??
+            (club['abbreviatedName'] as String?) ??
+            '',
+      );
+      if (name.isEmpty) continue;
+
+      final posRaw = item['position'] ?? item['rank'];
+      final rank = posRaw is num ? posRaw.toInt() : (i + 1);
+      final wins = item['gamesWon'] ?? item['wins'];
+      final losses = item['gamesLost'] ?? item['losses'];
+      final record = (wins is num && losses is num)
+          ? '${wins.toInt()}-${losses.toInt()}'
+          : null;
+      final last5Raw = item['last5Form'];
+      String? form;
+      if (last5Raw is List) {
+        form = last5Raw.map((e) => e.toString().trim()).join();
+      } else if (last5Raw is String && last5Raw.trim().isNotEmpty) {
+        form = last5Raw.trim();
+      }
+
+      final info = TeamStandingInfo(
+        rank: rank,
+        groupName: 'Euroliga',
+        record: record,
+        form: form,
+      );
+      final canon = canonicalTeamName(name);
+      if (canon.isNotEmpty) byName[canon] = info;
+      final abbrName = sanitizeDisplayText(
+        (club['abbreviatedName'] as String?) ?? '',
+      );
+      if (abbrName.isNotEmpty) {
+        final canonAbbr = canonicalTeamName(abbrName);
+        if (canonAbbr.isNotEmpty) byName.putIfAbsent(canonAbbr, () => info);
+      }
+    }
+    return (byCanonicalName: byName);
   }
 
   /// Reads the latest persisted API batch (stale-while-revalidate) and merges
@@ -1868,6 +2317,12 @@ class SportsEventsService {
 
       final homeScore = _cleanScore(home?['score']);
       final awayScore = _cleanScore(away?['score']);
+      final homeTeamId = homeTeamMap?['id']?.toString().trim();
+      final awayTeamId = awayTeamMap?['id']?.toString().trim();
+      final homeRecord = _extractEspnCompetitorRecord(home);
+      final awayRecord = _extractEspnCompetitorRecord(away);
+      final homeForm = _extractEspnCompetitorForm(home);
+      final awayForm = _extractEspnCompetitorForm(away);
 
       final duration = slug == 'football/nfl'
           ? const Duration(hours: 3, minutes: 15)
@@ -1882,9 +2337,14 @@ class SportsEventsService {
           source: SportEventSource.espn,
           competition: cleanCompetition,
           competitionLogoUrl: leagueLogoUrl,
+          espnSlug: slug,
           title: title,
           homeTeam: homeFullName.isNotEmpty ? homeFullName : null,
           awayTeam: awayFullName.isNotEmpty ? awayFullName : null,
+          homeTeamId:
+              (homeTeamId != null && homeTeamId.isNotEmpty) ? homeTeamId : null,
+          awayTeamId:
+              (awayTeamId != null && awayTeamId.isNotEmpty) ? awayTeamId : null,
           homeAbbr: homeAbbr,
           awayAbbr: awayAbbr,
           homeLogoUrl: homeLogo,
@@ -1893,6 +2353,10 @@ class SportsEventsService {
           awayColorHex: awayColor,
           homeScore: homeScore,
           awayScore: awayScore,
+          homeRecord: homeRecord,
+          awayRecord: awayRecord,
+          homeForm: homeForm,
+          awayForm: awayForm,
           statusDetail: statusDetail,
           venue: venue,
           startTimeUtc: startUtc,
@@ -1904,6 +2368,34 @@ class SportsEventsService {
       );
     }
     return out;
+  }
+
+  static String? _extractEspnCompetitorRecord(
+    Map<String, dynamic>? competitor,
+  ) {
+    final rawRecords = competitor?['records'];
+    if (rawRecords is! List || rawRecords.isEmpty) return null;
+    String? fallback;
+    for (final item in rawRecords) {
+      if (item is! Map<String, dynamic>) continue;
+      final summary = (item['summary'] as String?)?.trim();
+      if (summary == null || summary.isEmpty) continue;
+      fallback ??= summary;
+      final type = (item['type'] as String? ?? '').toLowerCase();
+      final name = (item['name'] as String? ?? '').toLowerCase();
+      if (type == 'total' || name == 'overall') {
+        return summary;
+      }
+    }
+    return fallback;
+  }
+
+  static String? _extractEspnCompetitorForm(
+    Map<String, dynamic>? competitor,
+  ) {
+    final raw = (competitor?['form'] as String?)?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return raw.toUpperCase();
   }
 
   static final RegExp _internalRadioBroadcastRegex = RegExp(

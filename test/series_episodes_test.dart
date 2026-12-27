@@ -648,8 +648,8 @@ void main() {
 
       expect(repo.calls, 2);
       expect(find.text('Reintentar'), findsNothing);
-      expect(find.text('T01 · E01'), findsOneWidget);
-      expect(find.text('T01 · E02'), findsOneWidget);
+      expect(find.text('T1 E1'), findsOneWidget);
+      expect(find.text('T1 E2'), findsOneWidget);
       expect(find.text('Episodio 1'), findsOneWidget);
       expect(find.text('Episodio 2'), findsOneWidget);
     });
@@ -727,12 +727,12 @@ void main() {
       final listSize = tester.getSize(listFinder);
       expect(listSize.height, greaterThan(120));
       expect(listSize.height, lessThan(540));
-      expect(find.text('T01 · E01'), findsOneWidget);
+      expect(find.text('T1 E1'), findsOneWidget);
       expect(
-        tester.getSize(find.text('T01 · E01')).height,
+        tester.getSize(find.text('T1 E1')).height,
         greaterThan(0),
       );
-      expect(find.text('T01 · E01').hitTestable(), findsOneWidget);
+      expect(find.text('T1 E1').hitTestable(), findsOneWidget);
     }
 
     testWidgets('960x540 Fire TV layout keeps episode rows visible',

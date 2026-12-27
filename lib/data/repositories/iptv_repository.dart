@@ -113,8 +113,75 @@ class IptvRepository {
   Future<UnifiedSearchResults> searchUnified(
     String query, {
     int? playlistId,
-  }) =>
-      _db.searchUnified(query, playlistId: playlistId);
+  }) async {
+    final trimmed = query.trim();
+    final directFuture = _db.searchUnified(query, playlistId: playlistId);
+    if (trimmed.length < 2) return directFuture;
+
+    final results = await Future.wait<Object>([
+      directFuture,
+      MediaMetadataService.instance.resolveBilingualSearchAliases(trimmed),
+    ]);
+    final direct = results[0] as UnifiedSearchResults;
+    final bilingual = results[1]
+        as ({Set<String> imdbIds, Set<String> normalizedAliases});
+    if (bilingual.imdbIds.isEmpty && bilingual.normalizedAliases.isEmpty) {
+      return direct;
+    }
+
+    final imdbList = bilingual.imdbIds.toList(growable: false);
+    final aliasList = bilingual.normalizedAliases.toList(growable: false);
+    final extra = await Future.wait<Object>([
+      if (imdbList.isNotEmpty)
+        _db.findMoviesByImdbIds(imdbList, playlistId: playlistId)
+      else
+        Future.value(const <VodItem>[]),
+      if (aliasList.isNotEmpty)
+        _db.findMoviesByAliasTokens(aliasList, playlistId: playlistId, limit: 24)
+      else
+        Future.value(const <VodItem>[]),
+      if (imdbList.isNotEmpty)
+        _db.findSeriesByImdbIds(imdbList, playlistId: playlistId)
+      else
+        Future.value(const <SeriesSummary>[]),
+      if (aliasList.isNotEmpty)
+        _db.findSeriesByAliasTokens(aliasList, playlistId: playlistId, limit: 24)
+      else
+        Future.value(const <SeriesSummary>[]),
+    ]);
+
+    final mergedMovies = VodTaxonomy.dedupeMoviesBestQuality([
+      ...direct.movies,
+      ...(extra[0] as List<VodItem>),
+      ...(extra[1] as List<VodItem>),
+    ]);
+
+    final mergedSeries = <SeriesSummary>[...direct.series];
+    final seenSeries = <String>{
+      for (final s in direct.series)
+        s.normalizedTitle.isNotEmpty
+            ? s.normalizedTitle
+            : s.seriesName.toLowerCase(),
+    };
+    for (final s in [
+      ...(extra[2] as List<SeriesSummary>),
+      ...(extra[3] as List<SeriesSummary>),
+    ]) {
+      final key = s.normalizedTitle.isNotEmpty
+          ? s.normalizedTitle
+          : s.seriesName.toLowerCase();
+      if (seenSeries.add(key)) {
+        mergedSeries.add(s);
+      }
+    }
+
+    return UnifiedSearchResults(
+      liveHits: direct.liveHits,
+      movies: mergedMovies.take(40).toList(growable: false),
+      series: mergedSeries.take(30).toList(growable: false),
+      people: direct.people,
+    );
+  }
 
   Future<void> toggleFavorite(Channel channel) async {
     if (channel.id == null) return;
@@ -206,18 +273,87 @@ class IptvRepository {
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
     int limit = 250,
-  }) =>
-      _db.queryUnifiedMovies(
-        playlistId: playlistId,
-        platform: platform,
-        genre: genre,
-        decadeId: decadeId,
-        person: person,
-        onlyFavorites: onlyFavorites,
-        searchQuery: searchQuery,
-        sortMode: sortMode,
-        limit: limit,
-      );
+  }) async {
+    final directFuture = _db.queryUnifiedMovies(
+      playlistId: playlistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      person: person,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: sortMode,
+      limit: limit,
+    );
+
+    final trimmedQ = searchQuery?.trim() ?? '';
+    if (trimmedQ.length < 2) {
+      return directFuture;
+    }
+
+    final results = await Future.wait<Object>([
+      directFuture,
+      MediaMetadataService.instance.resolveBilingualSearchAliases(
+        trimmedQ,
+        type: MediaContentType.movie,
+      ),
+    ]);
+    final direct = results[0] as List<VodItem>;
+    final bilingual = results[1]
+        as ({Set<String> imdbIds, Set<String> normalizedAliases});
+    if (bilingual.imdbIds.isEmpty && bilingual.normalizedAliases.isEmpty) {
+      return direct;
+    }
+
+    final extraBatches = await Future.wait<List<VodItem>>([
+      if (bilingual.imdbIds.isNotEmpty)
+        _db.findMoviesByImdbIds(
+          bilingual.imdbIds.toList(growable: false),
+          playlistId: playlistId,
+        ),
+      if (bilingual.normalizedAliases.isNotEmpty)
+        _db.findMoviesByAliasTokens(
+          bilingual.normalizedAliases.toList(growable: false),
+          playlistId: playlistId,
+        ),
+    ]);
+
+    final merged = <VodItem>[...direct];
+    final decade = (decadeId != null && decadeId.isNotEmpty)
+        ? VodTaxonomy.decades.where((x) => x.$1 == decadeId).firstOrNull
+        : null;
+    for (final batch in extraBatches) {
+      for (final item in batch) {
+        if (onlyFavorites && !item.isFavorite) continue;
+        if (platform != null &&
+            platform.isNotEmpty &&
+            item.platform != platform) {
+          continue;
+        }
+        if (genre != null &&
+            genre.isNotEmpty &&
+            item.canonicalGenre != genre) {
+          continue;
+        }
+        if (decade != null &&
+            (item.year == null ||
+                item.year! < decade.$3 ||
+                item.year! > decade.$4)) {
+          continue;
+        }
+        if (person != null &&
+            person.trim().isNotEmpty &&
+            !VodTaxonomy.matchesPerson(item.castNames, person) &&
+            !VodTaxonomy.matchesPerson(item.director, person)) {
+          continue;
+        }
+        merged.add(item);
+      }
+    }
+
+    final deduped = VodTaxonomy.dedupeMoviesBestQuality(merged);
+    return deduped.length > limit ? deduped.sublist(0, limit) : deduped;
+  }
 
   Future<List<SeriesSummary>> queryUnifiedSeries({
     int? playlistId,
@@ -229,18 +365,95 @@ class IptvRepository {
     String? searchQuery,
     VodSortMode sortMode = VodSortMode.acclaimed,
     int limit = 250,
-  }) =>
-      _db.queryUnifiedSeries(
-        playlistId: playlistId,
-        platform: platform,
-        genre: genre,
-        decadeId: decadeId,
-        person: person,
-        onlyFavorites: onlyFavorites,
-        searchQuery: searchQuery,
-        sortMode: sortMode,
-        limit: limit,
-      );
+  }) async {
+    final directFuture = _db.queryUnifiedSeries(
+      playlistId: playlistId,
+      platform: platform,
+      genre: genre,
+      decadeId: decadeId,
+      person: person,
+      onlyFavorites: onlyFavorites,
+      searchQuery: searchQuery,
+      sortMode: sortMode,
+      limit: limit,
+    );
+
+    final trimmedQ = searchQuery?.trim() ?? '';
+    if (trimmedQ.length < 2) {
+      return directFuture;
+    }
+
+    final results = await Future.wait<Object>([
+      directFuture,
+      MediaMetadataService.instance.resolveBilingualSearchAliases(
+        trimmedQ,
+        type: MediaContentType.series,
+      ),
+    ]);
+    final direct = results[0] as List<SeriesSummary>;
+    final bilingual = results[1]
+        as ({Set<String> imdbIds, Set<String> normalizedAliases});
+    if (bilingual.imdbIds.isEmpty && bilingual.normalizedAliases.isEmpty) {
+      return direct;
+    }
+
+    final extraBatches = await Future.wait<List<SeriesSummary>>([
+      if (bilingual.imdbIds.isNotEmpty)
+        _db.findSeriesByImdbIds(
+          bilingual.imdbIds.toList(growable: false),
+          playlistId: playlistId,
+        ),
+      if (bilingual.normalizedAliases.isNotEmpty)
+        _db.findSeriesByAliasTokens(
+          bilingual.normalizedAliases.toList(growable: false),
+          playlistId: playlistId,
+        ),
+    ]);
+
+    final merged = <SeriesSummary>[...direct];
+    final seen = <String>{
+      for (final s in direct)
+        s.normalizedTitle.isNotEmpty
+            ? s.normalizedTitle
+            : s.seriesName.toLowerCase(),
+    };
+    final decade = (decadeId != null && decadeId.isNotEmpty)
+        ? VodTaxonomy.decades.where((x) => x.$1 == decadeId).firstOrNull
+        : null;
+    for (final batch in extraBatches) {
+      for (final s in batch) {
+        if (onlyFavorites && !s.isFavorite) continue;
+        if (platform != null &&
+            platform.isNotEmpty &&
+            s.platform != platform) {
+          continue;
+        }
+        if (genre != null && genre.isNotEmpty && s.canonicalGenre != genre) {
+          continue;
+        }
+        if (decade != null &&
+            (s.year == null ||
+                s.year! < decade.$3 ||
+                s.year! > decade.$4)) {
+          continue;
+        }
+        if (person != null &&
+            person.trim().isNotEmpty &&
+            !VodTaxonomy.matchesPerson(s.castNames, person) &&
+            !VodTaxonomy.matchesPerson(s.director, person)) {
+          continue;
+        }
+        final key = s.normalizedTitle.isNotEmpty
+            ? s.normalizedTitle
+            : s.seriesName.toLowerCase();
+        if (seen.add(key)) {
+          merged.add(s);
+          if (merged.length >= limit) break;
+        }
+      }
+    }
+    return merged;
+  }
 
   Future<List<VodItem>> getEpisodesForSeries(
     String seriesName, {
@@ -497,8 +710,38 @@ class IptvRepository {
   }) =>
       _db.getSeriesSummaryByName(seriesName, playlistId: playlistId);
 
-  Future<List<VodItem>> searchVodItems(String query) =>
-      _db.searchVodItems(query);
+  Future<List<VodItem>> searchVodItems(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    final direct = await _db.searchVodItems(trimmed);
+    if (trimmed.length < 2) {
+      return VodTaxonomy.dedupeMoviesBestQuality(direct);
+    }
+
+    final bilingual =
+        await MediaMetadataService.instance.resolveBilingualSearchAliases(
+      trimmed,
+    );
+    if (bilingual.imdbIds.isEmpty && bilingual.normalizedAliases.isEmpty) {
+      return VodTaxonomy.dedupeMoviesBestQuality(direct);
+    }
+
+    final extraMovies = await Future.wait<List<VodItem>>([
+      if (bilingual.imdbIds.isNotEmpty)
+        _db.findMoviesByImdbIds(bilingual.imdbIds.toList(growable: false)),
+      if (bilingual.normalizedAliases.isNotEmpty)
+        _db.findMoviesByAliasTokens(
+          bilingual.normalizedAliases.toList(growable: false),
+          limit: 20,
+        ),
+    ]);
+
+    final merged = <VodItem>[
+      ...direct,
+      for (final batch in extraMovies) ...batch,
+    ];
+    return VodTaxonomy.dedupeMoviesBestQuality(merged);
+  }
 
   Future<List<VodItem>> findMoviesByNormalizedTitles(
     List<String> normalizedTitles, {
@@ -639,19 +882,30 @@ class IptvRepository {
     final missingCast = item.castNames == null || item.castNames!.trim().isEmpty;
     final missingDirector = item.director == null || item.director!.trim().isEmpty;
     final missingPlot = item.plot == null || item.plot!.trim().isEmpty;
+    final needsSpanishPlot = !missingPlot &&
+        !MediaMetadataService.looksLikeSpanish(item.plot);
+    final needsSpanishGenres =
+        MediaMetadataService.hasEnglishGenres(item.genres);
+
     if (item.metadataFetched &&
+        !needsSpanishPlot &&
+        !needsSpanishGenres &&
         (!fetchDetailPlot || (!missingPlot && !missingCast && !missingDirector))) {
       return item;
     }
 
     final tmdbScore = item.tmdbRating ?? item.rating;
-    final meta = await MediaMetadataService.instance.fetchMetadata(
-      type: MediaContentType.movie,
-      title: item.cleanTitle,
-      year: item.year,
-      existingTmdbRating: tmdbScore,
-      includeLetterboxd: fetchDetailPlot || !PlatformCapabilities.isAndroid,
-    );
+    final needsRemoteMeta = !item.metadataFetched ||
+        (fetchDetailPlot && (missingPlot || missingCast || missingDirector));
+    final meta = needsRemoteMeta
+        ? await MediaMetadataService.instance.fetchMetadata(
+            type: MediaContentType.movie,
+            title: item.cleanTitle,
+            year: item.year,
+            existingTmdbRating: tmdbScore,
+            includeLetterboxd: fetchDetailPlot || !PlatformCapabilities.isAndroid,
+          )
+        : null;
 
     final imdbScore = meta?.imdbRating ?? item.imdbRating;
     final lbScore5 = meta?.letterboxdRating5 ?? item.letterboxdRating;
@@ -665,12 +919,20 @@ class IptvRepository {
         ) ??
         item.rating;
 
-    final bestPlot = (item.plot != null && item.plot!.trim().isNotEmpty)
+    final rawPlot = (item.plot != null && item.plot!.trim().isNotEmpty)
         ? item.plot
         : meta?.plot;
-    final bestGenres = (item.genres != null && item.genres!.isNotEmpty)
+    final bestPlot = await MediaMetadataService.instance.ensureSpanishText(
+      rawPlot,
+      type: MediaContentType.movie,
+      title: item.cleanTitle,
+      year: item.year ?? meta?.year,
+      imdbId: meta?.imdbId ?? item.imdbId,
+    );
+    final rawGenres = (item.genres != null && item.genres!.isNotEmpty)
         ? item.genres
         : meta?.genres;
+    final bestGenres = MediaMetadataService.localizeGenresToSpanish(rawGenres);
     final bestCast = _mergePeopleStrings(meta?.castNames, item.castNames);
     final bestDirector = _mergePeopleStrings(
       meta?.director,
@@ -752,17 +1014,29 @@ class IptvRepository {
   }) async {
     final missingCast =
         series.castNames == null || series.castNames!.trim().isEmpty;
-    if (series.metadataFetched && (!fetchCastIfMissing || !missingCast)) {
+    final missingPlot = series.plot == null || series.plot!.trim().isEmpty;
+    final needsSpanishPlot = !missingPlot &&
+        !MediaMetadataService.looksLikeSpanish(series.plot);
+    final needsSpanishGenres =
+        MediaMetadataService.hasEnglishGenres(series.genres);
+    if (series.metadataFetched &&
+        !needsSpanishPlot &&
+        !needsSpanishGenres &&
+        (!fetchCastIfMissing || !missingCast)) {
       return series;
     }
     final tmdbScore = series.tmdbRating ?? series.rating;
-    final meta = await MediaMetadataService.instance.fetchMetadata(
-      type: MediaContentType.series,
-      title: series.seriesName,
-      year: series.year,
-      existingTmdbRating: tmdbScore,
-      includeLetterboxd: false,
-    );
+    final needsRemoteMeta =
+        !series.metadataFetched || (fetchCastIfMissing && missingCast);
+    final meta = needsRemoteMeta
+        ? await MediaMetadataService.instance.fetchMetadata(
+            type: MediaContentType.series,
+            title: series.seriesName,
+            year: series.year,
+            existingTmdbRating: tmdbScore,
+            includeLetterboxd: false,
+          )
+        : null;
 
     final imdbScore = meta?.imdbRating ?? series.imdbRating;
     final composite = VodTaxonomy.computeCompositeRating(
@@ -776,12 +1050,20 @@ class IptvRepository {
     final bestBackdrop = (series.backdropUrl != null && series.backdropUrl!.startsWith('http'))
         ? series.backdropUrl
         : (meta?.backdropUrl ?? series.backdropUrl);
-    final bestPlot = (series.plot != null && series.plot!.trim().isNotEmpty)
+    final rawPlot = (series.plot != null && series.plot!.trim().isNotEmpty)
         ? series.plot
         : (meta?.plot ?? series.plot);
-    final bestGenres = (series.genres != null && series.genres!.isNotEmpty)
+    final bestPlot = await MediaMetadataService.instance.ensureSpanishText(
+      rawPlot,
+      type: MediaContentType.series,
+      title: series.seriesName,
+      year: series.year ?? meta?.year,
+      imdbId: meta?.imdbId ?? series.imdbId,
+    );
+    final rawGenres = (series.genres != null && series.genres!.isNotEmpty)
         ? series.genres
         : (meta?.genres ?? series.genres);
+    final bestGenres = MediaMetadataService.localizeGenresToSpanish(rawGenres);
     final bestCast = (series.castNames != null &&
             series.castNames!.trim().isNotEmpty)
         ? series.castNames
@@ -842,6 +1124,50 @@ class IptvRepository {
       imdbId: meta?.imdbId ?? series.imdbId,
       metadataFetched: true,
     );
+  }
+
+  /// Translates non-Spanish episode synopses into Spanish and persists them in
+  /// SQLite so subsequent openings load in Spanish instantly.
+  Future<List<VodItem>> localizeEpisodesToSpanish(
+    List<VodItem> episodes, {
+    int maxToTranslate = 16,
+  }) async {
+    final result = List<VodItem>.from(episodes);
+    final pendingIndices = <int>[];
+    for (var i = 0; i < result.length; i++) {
+      final p = result[i].plot?.trim() ?? '';
+      if (p.isNotEmpty && !MediaMetadataService.looksLikeSpanish(p)) {
+        pendingIndices.add(i);
+        if (pendingIndices.length >= maxToTranslate) break;
+      }
+    }
+    if (pendingIndices.isEmpty) return result;
+
+    final uniqueTexts = <String>{
+      for (final idx in pendingIndices) result[idx].plot!.trim(),
+    };
+    final translations = <String, String>{};
+    for (final text in uniqueTexts) {
+      final translated =
+          await MediaMetadataService.instance.ensureSpanishText(text);
+      if (translated != null &&
+          translated.trim().isNotEmpty &&
+          translated.trim() != text) {
+        translations[text] = translated.trim();
+      }
+    }
+    if (translations.isEmpty) return result;
+
+    for (var i = 0; i < result.length; i++) {
+      final p = result[i].plot?.trim() ?? '';
+      final es = translations[p];
+      if (es == null) continue;
+      result[i] = result[i].copyWith(plot: es);
+      if (result[i].id != null) {
+        await _db.updateVodPlot(vodId: result[i].id!, plot: es);
+      }
+    }
+    return result;
   }
 
   /// Imports or updates an M3U URL, local M3U file, or Xtream Codes playlist,

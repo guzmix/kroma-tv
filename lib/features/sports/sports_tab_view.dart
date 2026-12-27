@@ -5,12 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/widgets/tv_focusable.dart';
 import '../../data/models/channel.dart';
 import '../../data/models/sport_event.dart';
 import '../mobile/mobile_theme.dart';
 import 'sports_provider.dart';
+import 'widgets/sport_match_center_modal.dart';
+import 'widgets/sports_news_hero_banner.dart';
 import 'widgets/sports_visual_widgets.dart';
 
 /// Visual broadcast matchday hub for Desktop / Android TV / Fire TV and Mobile
@@ -47,6 +48,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
         if (!mounted) return;
         unawaited(
           ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: true),
+        );
+        unawaited(
+          ref.read(sportsNewsProvider.notifier).ensureLoaded(),
         );
       });
     }
@@ -95,6 +99,8 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   Widget build(BuildContext context) {
     final schedule = ref.watch(sportsScheduleProvider);
     final notifier = ref.read(sportsScheduleProvider.notifier);
+    final newsState = ref.watch(sportsNewsProvider);
+    final newsNotifier = ref.read(sportsNewsProvider.notifier);
     final nowLocal = DateTime.now();
 
     final liveEvents = schedule.liveEvents;
@@ -102,6 +108,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     final upcomingByDay = schedule.upcomingByDay;
     final finishedEvents = schedule.finishedEvents;
     final availableDays = schedule.availableDays;
+    final heroNews = newsState.itemsForFilter(schedule.activeFilter);
 
     final hasAnyVisible = liveEvents.isNotEmpty ||
         upcomingEvents.isNotEmpty ||
@@ -115,35 +122,59 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
           ? const AlwaysScrollableScrollPhysics()
           : const BouncingScrollPhysics(),
       slivers: [
-        // ── Compact 2-Line Top Control Strip (Sport Filters + Refresh / Date Rail)
+        // ── Editorial Visual Sports News Hero Banner (DAZN style) ───────────
+        if (heroNews.isNotEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                horizontalPad,
+                widget.isMobile ? 8 : 14,
+                horizontalPad,
+                6,
+              ),
+              child: SportsNewsHeroBanner(
+                items: heroNews,
+                isMobile: widget.isMobile,
+                onFocusHeader: widget.isMobile ? null : widget.onFocusHeader,
+              ),
+            ),
+          ),
+
+        // ── Single Unified Toolbar (Sports Filter + Compact Date Menu) ──────
         SliverToBoxAdapter(
           child: Padding(
             padding: EdgeInsets.fromLTRB(
               horizontalPad,
-              widget.isMobile ? 8 : 14,
+              heroNews.isNotEmpty ? 8 : (widget.isMobile ? 8 : 14),
               horizontalPad,
-              4,
+              6,
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(child: _buildFilterStrip(schedule, notifier)),
-                    const SizedBox(width: 10),
-                    _buildRefreshAction(schedule, notifier),
-                  ],
+                Expanded(
+                  child: _buildFilterStrip(
+                    schedule,
+                    notifier,
+                    hasHeroAbove: heroNews.isNotEmpty,
+                  ),
                 ),
                 if (availableDays.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  _buildDayCalendarRail(
+                  const SizedBox(width: 10),
+                  _buildCompactDayMenu(
                     schedule,
                     notifier,
                     availableDays,
                     nowLocal,
                   ),
                 ],
+                const SizedBox(width: 6),
+                _buildRefreshAction(
+                  schedule,
+                  notifier,
+                  newsNotifier,
+                  hasHeroAbove: heroNews.isNotEmpty,
+                ),
               ],
             ),
           ),
@@ -155,7 +186,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             child: Center(
               child: CircularProgressIndicator(
                 strokeWidth: 2.2,
-                color: AppColors.signalAmber,
+                color: AppColors.ink,
               ),
             ),
           )
@@ -165,79 +196,98 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
             child: _buildEmptyState(schedule, notifier),
           )
         else ...[
-          // ── Live Now Section ───────────────────────────────────────────────
-          if (liveEvents.isNotEmpty) ...[
+          // ── Live Now Section (Left-Rail Aligned) ──────────────────────────
+          if (liveEvents.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   horizontalPad,
-                  10,
+                  14,
                   horizontalPad,
                   0,
                 ),
-                child: _QuietSectionTitle(
-                  title: 'En directo ahora',
-                  isLive: true,
-                  ink: _ink,
+                child: _LeftRailScheduleSection(
+                  events: liveEvents,
+                  nowLocal: nowLocal,
+                  isMobile: widget.isMobile,
+                  railHeader: _LiveSectionRailHeader(
+                    count: liveEvents.length,
+                    isMobile: widget.isMobile,
+                  ),
+                  mobileHeader: _QuietSectionTitle(
+                    title: 'En directo ahora',
+                    isLive: true,
+                    ink: _ink,
+                  ),
+                  showTopDivider: false,
+                  onTapEvent: _handleEventPrimaryAction,
                 ),
               ),
             ),
-            _buildEventsGridSliver(
-              liveEvents,
-              nowLocal: nowLocal,
-              horizontalPad: horizontalPad,
-            ),
-          ],
 
-          // ── Upcoming Schedule Organized Day-by-Day ─────────────────────────
+          // ── Upcoming Schedule Organized Day-by-Day with Left Date Column ──
           if (upcomingEvents.isNotEmpty) ...[
-            for (var dIdx = 0; dIdx < upcomingByDay.length; dIdx++) ...[
+            for (var dIdx = 0; dIdx < upcomingByDay.length; dIdx++)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(
                     horizontalPad,
-                    (dIdx == 0 && liveEvents.isEmpty) ? 12 : 22,
+                    (dIdx == 0 && liveEvents.isEmpty) ? 14 : 20,
                     horizontalPad,
                     0,
                   ),
-                  child: _DaySectionBanner(
-                    day: upcomingByDay[dIdx].day,
+                  child: _LeftRailScheduleSection(
+                    events: upcomingByDay[dIdx].events,
                     nowLocal: nowLocal,
                     isMobile: widget.isMobile,
+                    railHeader: _DaySideRailHeader(
+                      day: upcomingByDay[dIdx].day,
+                      nowLocal: nowLocal,
+                      eventCount: upcomingByDay[dIdx].events.length,
+                      isMobile: widget.isMobile,
+                    ),
+                    mobileHeader: _DaySectionBanner(
+                      day: upcomingByDay[dIdx].day,
+                      nowLocal: nowLocal,
+                      eventCount: upcomingByDay[dIdx].events.length,
+                      isMobile: widget.isMobile,
+                    ),
+                    showTopDivider: dIdx > 0 || liveEvents.isNotEmpty,
+                    onTapEvent: _handleEventPrimaryAction,
                   ),
                 ),
               ),
-              _buildEventsGridSliver(
-                upcomingByDay[dIdx].events,
-                nowLocal: nowLocal,
-                horizontalPad: horizontalPad,
-              ),
-            ],
           ],
 
-          // ── Recently Finished ──────────────────────────────────────────────
-          if (finishedEvents.isNotEmpty) ...[
+          // ── Recently Finished (Left-Rail Aligned) ─────────────────────────
+          if (finishedEvents.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
                 padding: EdgeInsets.fromLTRB(
                   horizontalPad,
-                  22,
+                  20,
                   horizontalPad,
                   0,
                 ),
-                child: _QuietSectionTitle(
-                  title: 'Recién finalizados',
-                  isLive: false,
-                  ink: _inkSecondary,
+                child: _LeftRailScheduleSection(
+                  events: finishedEvents,
+                  nowLocal: nowLocal,
+                  isMobile: widget.isMobile,
+                  railHeader: _FinishedSectionRailHeader(
+                    count: finishedEvents.length,
+                    isMobile: widget.isMobile,
+                  ),
+                  mobileHeader: _QuietSectionTitle(
+                    title: 'Recién finalizados',
+                    isLive: false,
+                    ink: _inkSecondary,
+                  ),
+                  showTopDivider:
+                      liveEvents.isNotEmpty || upcomingEvents.isNotEmpty,
+                  onTapEvent: _handleEventPrimaryAction,
                 ),
               ),
             ),
-            _buildEventsGridSliver(
-              finishedEvents,
-              nowLocal: nowLocal,
-              horizontalPad: horizontalPad,
-            ),
-          ],
 
           SliverToBoxAdapter(
             child: SizedBox(
@@ -258,7 +308,12 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
               child: RefreshIndicator(
                 color: AppColors.signalAmber,
                 backgroundColor: _surfaceElevated,
-                onRefresh: () => notifier.refresh(forceApi: true),
+                onRefresh: () async {
+                  await Future.wait([
+                    notifier.refresh(forceApi: true),
+                    newsNotifier.refresh(force: true),
+                  ]);
+                },
                 child: body,
               ),
             )
@@ -269,13 +324,19 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   Widget _buildRefreshAction(
     SportsScheduleState schedule,
     SportsScheduleNotifier notifier,
-  ) {
+    SportsNewsNotifier newsNotifier, {
+    bool hasHeroAbove = false,
+  }) {
+    void triggerRefresh() {
+      unawaited(notifier.refresh(forceApi: true));
+      unawaited(newsNotifier.refresh(force: true));
+    }
+
     if (widget.isMobile) {
       return IconButton(
         tooltip: 'Actualizar deportes',
         visualDensity: VisualDensity.compact,
-        onPressed:
-            schedule.isLoading ? null : () => notifier.refresh(forceApi: true),
+        onPressed: schedule.isLoading ? null : triggerRefresh,
         icon: schedule.isLoading
             ? const SizedBox(
                 width: 16,
@@ -294,10 +355,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     }
 
     return _FocusUpGuard(
-      onMoveUp: widget.onFocusHeader,
+      onMoveUp: hasHeroAbove ? null : widget.onFocusHeader,
       child: TvFocusable(
-        onTap:
-            schedule.isLoading ? null : () => notifier.refresh(forceApi: true),
+        onTap: schedule.isLoading ? null : triggerRefresh,
         builder: (context, highlighted, focused) => AnimatedContainer(
           duration: AppMotion.duration(
             context,
@@ -351,8 +411,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
 
   Widget _buildFilterStrip(
     SportsScheduleState schedule,
-    SportsScheduleNotifier notifier,
-  ) {
+    SportsScheduleNotifier notifier, {
+    bool hasHeroAbove = false,
+  }) {
     const filters = [
       (SportsFilter.all, 'Todos', Icons.grid_view_rounded),
       (SportsFilter.live, 'En directo', Icons.sensors_rounded),
@@ -376,8 +437,10 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
           for (var i = 0; i < filters.length; i++) ...[
             if (i > 0) const SizedBox(width: 8),
             _FocusUpGuard(
-              onMoveUp: widget.isMobile ? null : widget.onFocusHeader,
-              child: _SportsFilterChip(
+              onMoveUp: (widget.isMobile || hasHeroAbove)
+                  ? null
+                  : widget.onFocusHeader,
+              child: _SportsGlassPill(
                 label: filters[i].$2,
                 icon: filters[i].$3,
                 selected: schedule.activeFilter == filters[i].$1,
@@ -393,116 +456,155 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     );
   }
 
-  Widget _buildDayCalendarRail(
+  Widget _buildCompactDayMenu(
     SportsScheduleState schedule,
     SportsScheduleNotifier notifier,
     List<DateTime> days,
     DateTime nowLocal,
   ) {
     final selectedDay = schedule.selectedDay;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          _DayFilterChip(
-            label: 'Todos',
-            hasLive: false,
-            selected: selectedDay == null,
-            isMobile: widget.isMobile,
-            onTap: () => notifier.setSelectedDay(null),
-          ),
-          for (final day in days) ...[
-            const SizedBox(width: 8),
-            _DayFilterChip(
-              label: formatCompactDayChipLabel(day, nowLocal),
-              hasLive: schedule.liveCountForDay(day) > 0,
-              selected: selectedDay != null &&
-                  selectedDay.year == day.year &&
-                  selectedDay.month == day.month &&
-                  selectedDay.day == day.day,
-              isMobile: widget.isMobile,
-              onTap: () {
-                final isSame = selectedDay != null &&
-                    selectedDay.year == day.year &&
-                    selectedDay.month == day.month &&
-                    selectedDay.day == day.day;
-                notifier.setSelectedDay(isSame ? null : day);
-              },
-            ),
-          ],
-        ],
+    final currentLabel = selectedDay == null
+        ? '7 días'
+        : formatCompactDayChipLabel(selectedDay, nowLocal);
+    final ink = widget.isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        widget.isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final hairline =
+        widget.isMobile ? MobileColors.hairline : AppColors.hairline;
+    final surfaceElevated =
+        widget.isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
+
+    return PopupMenuButton<DateTime?>(
+      tooltip: 'Filtrar por día',
+      color: surfaceElevated,
+      offset: const Offset(0, 40),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadii.lg),
+        side: BorderSide(color: hairline),
       ),
-    );
-  }
-
-  /// Renders compact, fully clickable Apple TV / YouTube TV-inspired sports
-  /// cards in a responsive 3–4 column grid on Desktop/TV and 1–2 columns on
-  /// mobile/narrow viewports.
-  Widget _buildEventsGridSliver(
-    List<SportEvent> events, {
-    required DateTime nowLocal,
-    required double horizontalPad,
-  }) {
-    return SliverPadding(
-      padding: EdgeInsets.fromLTRB(horizontalPad, 12, horizontalPad, 0),
-      sliver: SliverLayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.crossAxisExtent;
-          final int columns;
-          if (widget.isMobile) {
-            columns = width >= 680 ? 2 : 1;
-          } else if (width >= 1220) {
-            columns = 4;
-          } else if (width >= 860) {
-            columns = 3;
-          } else if (width >= 560) {
-            columns = 2;
-          } else {
-            columns = 1;
-          }
-          const spacing = 14.0;
-
-          if (columns == 1) {
-            return SliverList.separated(
-              itemCount: events.length,
-              separatorBuilder: (_, _) => const SizedBox(height: 12),
-              itemBuilder: (_, idx) => RepaintBoundary(
-                child: _CompactSportsCard(
-                  event: events[idx],
-                  nowLocal: nowLocal,
-                  isMobile: widget.isMobile,
-                  expandHeight: false,
-                  onTap: () => _handleEventPrimaryAction(events[idx]),
+      onSelected: (day) {
+        if (day == null) {
+          notifier.setSelectedDay(null);
+        } else {
+          final isSame = selectedDay != null &&
+              selectedDay.year == day.year &&
+              selectedDay.month == day.month &&
+              selectedDay.day == day.day;
+          notifier.setSelectedDay(isSame ? null : day);
+        }
+      },
+      itemBuilder: (context) => [
+        PopupMenuItem<DateTime?>(
+          value: null,
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Toda la semana',
+                  style: TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 13,
+                    fontWeight:
+                        selectedDay == null ? FontWeight.w600 : FontWeight.w400,
+                    color: selectedDay == null ? ink : inkSecondary,
+                  ),
                 ),
               ),
-            );
-          }
-
-          final cardWidth =
-              ((width - spacing * (columns - 1)) / columns).clamp(120.0, 900.0);
-          final textScale =
-              MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.4);
-          final cardHeight = (cardWidth * 9 / 16) + (116.0 * textScale);
-
-          return SliverGrid.builder(
-            itemCount: events.length,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: columns,
-              crossAxisSpacing: spacing,
-              mainAxisSpacing: spacing,
-              mainAxisExtent: cardHeight,
+              if (selectedDay == null)
+                Icon(
+                  Icons.check_rounded,
+                  size: 15,
+                  color: ink,
+                ),
+            ],
+          ),
+        ),
+        for (final day in days)
+          PopupMenuItem<DateTime?>(
+            value: day,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    formatCompactDayChipLabel(day, nowLocal),
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 13,
+                      fontWeight: (selectedDay != null &&
+                              selectedDay.year == day.year &&
+                              selectedDay.month == day.month &&
+                              selectedDay.day == day.day)
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                      color: (selectedDay != null &&
+                              selectedDay.year == day.year &&
+                              selectedDay.month == day.month &&
+                              selectedDay.day == day.day)
+                          ? ink
+                          : inkSecondary,
+                    ),
+                  ),
+                ),
+                if (schedule.liveCountForDay(day) > 0) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    margin: const EdgeInsets.only(right: 6),
+                    decoration: const BoxDecoration(
+                      color: AppColors.onAirRed,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ],
+                if (selectedDay != null &&
+                    selectedDay.year == day.year &&
+                    selectedDay.month == day.month &&
+                    selectedDay.day == day.day)
+                  Icon(
+                    Icons.check_rounded,
+                    size: 15,
+                    color: ink,
+                  ),
+              ],
             ),
-            itemBuilder: (_, idx) => RepaintBoundary(
-              child: _CompactSportsCard(
-                event: events[idx],
-                nowLocal: nowLocal,
-                isMobile: widget.isMobile,
-                expandHeight: true,
-                onTap: () => _handleEventPrimaryAction(events[idx]),
+          ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: selectedDay != null
+              ? ink.withValues(alpha: 0.14)
+              : ink.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(AppRadii.pill),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.calendar_today_rounded,
+              size: 13,
+              color: selectedDay != null ? ink : inkSecondary,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              currentLabel,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+                color: selectedDay != null ? ink : inkSecondary,
               ),
             ),
-          );
-        },
+            const SizedBox(width: 3),
+            Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 15,
+              color: selectedDay != null ? ink : inkSecondary,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -650,40 +752,469 @@ class _QuietSectionTitle extends StatelessWidget {
   }
 }
 
-/// Clean, discreet day heading above each calendar day's match grid.
-class _DaySectionBanner extends StatelessWidget {
-  final DateTime day;
+/// DAZN-inspired 2-column schedule block: editorial date/status rail pinned to
+/// the left column paired with a full multi-column wrapping grid of the entire
+/// day's events on the right (zero horizontal scrolling). Collapses to a sleek
+/// top date strip on narrow mobile viewports (<680 px).
+class _LeftRailScheduleSection extends StatelessWidget {
+  final List<SportEvent> events;
   final DateTime nowLocal;
   final bool isMobile;
+  final Widget railHeader;
+  final Widget mobileHeader;
+  final bool showTopDivider;
+  final ValueChanged<SportEvent> onTapEvent;
 
-  const _DaySectionBanner({
+  const _LeftRailScheduleSection({
+    required this.events,
+    required this.nowLocal,
+    required this.isMobile,
+    required this.railHeader,
+    required this.mobileHeader,
+    required this.showTopDivider,
+    required this.onTapEvent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final totalWidth = constraints.maxWidth;
+        final useSideRail = !isMobile && totalWidth >= 680;
+        final railWidth = totalWidth >= 1080 ? 116.0 : 98.0;
+        const railGap = 18.0;
+        const spacing = 14.0;
+
+        if (!useSideRail) {
+          final columns = totalWidth >= 680 ? 2 : 1;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (showTopDivider) ...[
+                Divider(height: 1, thickness: 1, color: hairline),
+                const SizedBox(height: 16),
+              ],
+              mobileHeader,
+              const SizedBox(height: 12),
+              _buildWrappedGrid(
+                context: context,
+                gridWidth: totalWidth,
+                columns: columns,
+                spacing: spacing,
+              ),
+            ],
+          );
+        }
+
+        final gridWidth =
+            (totalWidth - railWidth - railGap).clamp(240.0, double.infinity);
+        final int columns;
+        if (gridWidth >= 1120) {
+          columns = 4;
+        } else if (gridWidth >= 740) {
+          columns = 3;
+        } else {
+          columns = 2;
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showTopDivider) ...[
+              Divider(height: 1, thickness: 1, color: hairline),
+              const SizedBox(height: 20),
+            ],
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: railWidth,
+                  child: railHeader,
+                ),
+                const SizedBox(width: railGap),
+                Expanded(
+                  child: _buildWrappedGrid(
+                    context: context,
+                    gridWidth: gridWidth,
+                    columns: columns,
+                    spacing: spacing,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildWrappedGrid({
+    required BuildContext context,
+    required double gridWidth,
+    required int columns,
+    required double spacing,
+  }) {
+    if (columns <= 1) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < events.length; i++) ...[
+            if (i > 0) const SizedBox(height: 14),
+            RepaintBoundary(
+              child: _CompactSportsCard(
+                event: events[i],
+                nowLocal: nowLocal,
+                isMobile: isMobile,
+                expandHeight: false,
+                onTap: () => onTapEvent(events[i]),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+
+    final rows = <Widget>[];
+    for (var start = 0; start < events.length; start += columns) {
+      final end = (start + columns).clamp(0, events.length);
+      rows.add(
+        Padding(
+          padding: EdgeInsets.only(top: start == 0 ? 0 : spacing),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var col = 0; col < columns; col++) ...[
+                if (col > 0) SizedBox(width: spacing),
+                Expanded(
+                  child: (start + col < end)
+                      ? RepaintBoundary(
+                          child: _CompactSportsCard(
+                            event: events[start + col],
+                            nowLocal: nowLocal,
+                            isMobile: isMobile,
+                            expandHeight: false,
+                            onTap: () => onTapEvent(events[start + col]),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: rows,
+    );
+  }
+}
+
+/// Plain editorial date text block (e.g. `HOY / 27 / DIC` + event count).
+class _DaySideRailHeader extends StatelessWidget {
+  final DateTime day;
+  final DateTime nowLocal;
+  final int eventCount;
+  final bool isMobile;
+
+  const _DaySideRailHeader({
     required this.day,
     required this.nowLocal,
+    required this.eventCount,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = formatSideRailDateParts(day, nowLocal);
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
+
+    final isToday = parts.isToday;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          parts.eyebrow,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.9,
+            color: isToday ? AppColors.signalAmber : inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          parts.dayNumber,
+          maxLines: 1,
+          overflow: TextOverflow.clip,
+          style: TextStyle(
+            fontFamily: AppFonts.display,
+            fontSize: 34,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: ink,
+            height: 1.0,
+          ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          parts.monthShort,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.8,
+            color: inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          eventCount == 1 ? '1 evento' : '$eventCount eventos',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkMuted,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Plain editorial status text block for the Live Now section.
+class _LiveSectionRailHeader extends StatelessWidget {
+  final int count;
+  final bool isMobile;
+
+  const _LiveSectionRailHeader({
+    required this.count,
     required this.isMobile,
   });
 
   @override
   Widget build(BuildContext context) {
     final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final label = formatEditorialDayTitle(day, nowLocal);
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
 
-    return Text(
-      label,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      style: TextStyle(
-        fontFamily: AppFonts.sans,
-        fontSize: isMobile ? 14 : 15,
-        fontWeight: FontWeight.w600,
-        color: ink,
-      ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: const BoxDecoration(
+                color: AppColors.onAirRed,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                'AHORA',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.9,
+                  color: AppColors.onAirRed,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'En directo ahora',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: ink,
+            height: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          count == 1 ? '1 directo' : '$count directos',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkMuted,
+          ),
+        ),
+      ],
     );
   }
 }
 
-/// Unified compact filter pill for sport disciplines (white active pill, subtle
-/// dark gray inactive pill, zero numeric counters).
-class _SportsFilterChip extends StatelessWidget {
+/// Plain editorial status text block for Recently Finished events.
+class _FinishedSectionRailHeader extends StatelessWidget {
+  final int count;
+  final bool isMobile;
+
+  const _FinishedSectionRailHeader({
+    required this.count,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final inkSecondary =
+        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'FINAL',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.9,
+            color: inkMuted,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Recién finalizados',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: inkSecondary,
+            height: 1.2,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          count == 1 ? '1 resultado' : '$count resultados',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 11,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkMuted,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Clean mobile day heading above each calendar day's match list.
+class _DaySectionBanner extends StatelessWidget {
+  final DateTime day;
+  final DateTime nowLocal;
+  final int eventCount;
+  final bool isMobile;
+
+  const _DaySectionBanner({
+    required this.day,
+    required this.nowLocal,
+    required this.eventCount,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final parts = formatSideRailDateParts(day, nowLocal);
+    final ink = isMobile ? MobileColors.ink : AppColors.ink;
+    final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
+    final label = formatEditorialDayTitle(day, nowLocal);
+
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          decoration: BoxDecoration(
+            color: parts.isToday
+                ? AppColors.signalAmber.withValues(alpha: 0.18)
+                : ink.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(AppRadii.sm),
+          ),
+          child: Text(
+            '${parts.eyebrow} ${parts.dayNumber}',
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: parts.isToday ? AppColors.signalAmber : ink,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: isMobile ? 14 : 15,
+              fontWeight: FontWeight.w600,
+              color: ink,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          '$eventCount',
+          style: TextStyle(
+            fontFamily: AppFonts.sans,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            fontFeatures: const [FontFeature.tabularFigures()],
+            color: inkMuted,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Apple TV+ / tvOS-inspired translucent glass pill for sport disciplines
+/// with crisp monochrome vector icons, soft elevation, and clear D-Pad focus.
+class _SportsGlassPill extends StatelessWidget {
   final String label;
   final IconData icon;
   final bool selected;
@@ -691,7 +1222,7 @@ class _SportsFilterChip extends StatelessWidget {
   final bool isMobile;
   final VoidCallback onTap;
 
-  const _SportsFilterChip({
+  const _SportsGlassPill({
     required this.label,
     required this.icon,
     required this.selected,
@@ -702,10 +1233,6 @@ class _SportsFilterChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final surface = isMobile ? MobileColors.surface : AppColors.surface;
-    final elevated =
-        isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
-    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
     final ink = isMobile ? MobileColors.ink : AppColors.ink;
     final inkSecondary =
         isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
@@ -714,41 +1241,78 @@ class _SportsFilterChip extends StatelessWidget {
     return TvFocusable(
       onTap: onTap,
       builder: (context, highlighted, focused) {
-        final bgColor = selected
-            ? ink
-            : (focused
-                ? AppColors.surfaceLift
-                : (highlighted ? elevated : surface));
-        final fgColor = selected ? canvas : (highlighted ? ink : inkSecondary);
-        final borderColor = focused
-            ? AppColors.signalAmber
-            : (selected ? ink : hairline);
+        final fgColor = selected
+            ? canvas
+            : (highlighted || focused ? ink : inkSecondary);
 
         return AnimatedContainer(
           duration: AppMotion.duration(
             context,
-            const Duration(milliseconds: 110),
+            const Duration(milliseconds: 120),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
           decoration: BoxDecoration(
-            color: bgColor,
+            gradient: selected
+                ? LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.white,
+                      ink,
+                    ],
+                  )
+                : null,
+            color: selected
+                ? null
+                : (focused
+                    ? ink.withValues(alpha: 0.14)
+                    : (highlighted
+                        ? ink.withValues(alpha: 0.08)
+                        : Colors.transparent)),
             borderRadius: BorderRadius.circular(AppRadii.pill),
-            border: Border.all(
-              color: borderColor,
-              width: focused ? 1.8 : 1,
-            ),
+            border: focused
+                ? Border.all(
+                    color: AppColors.focusRing.withValues(alpha: 0.85),
+                    width: 1.5,
+                  )
+                : null,
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: ink.withValues(alpha: 0.16),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                icon,
-                size: 14,
-                color: selected
-                    ? canvas
-                    : (hasLiveDot ? AppColors.onAirRed : fgColor),
-              ),
-              const SizedBox(width: 6),
+              if (hasLiveDot && !selected) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: AppColors.onAirRed,
+                    shape: BoxShape.circle,
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppColors.onAirRed.withValues(alpha: 0.65),
+                        blurRadius: 6,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ] else ...[
+                Icon(
+                  icon,
+                  size: 14,
+                  color: selected ? canvas : fgColor,
+                ),
+                const SizedBox(width: 6),
+              ],
               Text(
                 label,
                 style: TextStyle(
@@ -758,93 +1322,6 @@ class _SportsFilterChip extends StatelessWidget {
                   color: fgColor,
                 ),
               ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// Compact single-line date pill matching [_SportsFilterChip] exactly (white
-/// active state, subtle dark gray inactive state, zero numeric counters).
-class _DayFilterChip extends StatelessWidget {
-  final String label;
-  final bool hasLive;
-  final bool selected;
-  final bool isMobile;
-  final VoidCallback onTap;
-
-  const _DayFilterChip({
-    required this.label,
-    required this.hasLive,
-    required this.selected,
-    required this.isMobile,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final surface = isMobile ? MobileColors.surface : AppColors.surface;
-    final elevated =
-        isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
-    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
-    final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-    final canvas = isMobile ? MobileColors.canvas : AppColors.canvas;
-
-    return TvFocusable(
-      onTap: onTap,
-      builder: (context, highlighted, focused) {
-        final bgColor = selected
-            ? ink
-            : (focused
-                ? AppColors.surfaceLift
-                : (highlighted ? elevated : surface));
-        final fgColor = selected ? canvas : (highlighted ? ink : inkSecondary);
-        final borderColor = focused
-            ? AppColors.signalAmber
-            : (selected ? ink : hairline);
-
-        return AnimatedContainer(
-          duration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 110),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(AppRadii.pill),
-            border: Border.all(
-              color: borderColor,
-              width: focused ? 1.8 : 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: fgColor,
-                ),
-              ),
-              if (hasLive) ...[
-                const SizedBox(width: 5),
-                Container(
-                  width: 5,
-                  height: 5,
-                  decoration: const BoxDecoration(
-                    color: AppColors.onAirRed,
-                    shape: BoxShape.circle,
-                  ),
-                ),
-              ],
             ],
           ),
         );
@@ -874,893 +1351,167 @@ class _CompactSportsCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final surface = isMobile ? MobileColors.surface : AppColors.surface;
-    final elevated =
-        isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
     final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
     final hairlineStrong =
         isMobile ? MobileColors.hairlineStrong : AppColors.hairlineStrong;
     final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
     final inkMuted = isMobile ? MobileColors.inkMuted : AppColors.inkMuted;
 
     final parsedPass = event.hasMatchup ? null : parseEventPassTitle(event.title);
-    final metaLine = formatCardMetaLine(
-      event,
-      sessionTag: parsedPass?.sessionTag,
-    );
     final headline = formatSportCardHeadline(
       event,
       parsedPassHeadline: parsedPass?.headline,
     );
-    final secondaryLine = _buildSecondaryLine();
+    final subline = _buildQuietSubline(parsedPass?.sessionTag);
 
     return TvFocusable(
       onTap: onTap,
       builder: (context, highlighted, focused) {
         final borderColor = focused
-            ? AppColors.signalAmber
+            ? AppColors.focusRing.withValues(alpha: 0.92)
             : (highlighted ? hairlineStrong : hairline);
+        final borderRadius = BorderRadius.circular(12);
 
-        final borderRadius = BorderRadius.circular(AppRadii.lg);
-        return AnimatedContainer(
+        final artwork = AnimatedContainer(
           duration: AppMotion.duration(
             context,
-            const Duration(milliseconds: 110),
+            const Duration(milliseconds: 120),
           ),
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: focused
-                ? AppColors.surfaceLift
-                : (highlighted ? elevated : surface),
             borderRadius: borderRadius,
+            boxShadow: (highlighted || focused)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.50),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ]
+                : null,
           ),
           foregroundDecoration: BoxDecoration(
             borderRadius: borderRadius,
             border: Border.all(
               color: borderColor,
-              width: focused ? 2.0 : 1,
+              width: focused ? 2.2 : 1.0,
             ),
           ),
-          child: Column(
-            mainAxisSize: expandHeight ? MainAxisSize.max : MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              event.hasMatchup
-                  ? DiagonalMatchupArtwork(
-                      event: event,
-                      isMobile: isMobile,
-                    )
-                  : DiagonalCompetitionArtwork(
-                      event: event,
-                      isMobile: isMobile,
+          child: event.hasMatchup
+              ? DiagonalMatchupArtwork(
+                  event: event,
+                  isMobile: isMobile,
+                  showChannelBadge: true,
+                )
+              : DiagonalCompetitionArtwork(
+                  event: event,
+                  isMobile: isMobile,
+                  showChannelBadge: true,
+                ),
+        );
+
+        final tile = Column(
+          mainAxisSize: expandHeight ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            artwork,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    headline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 13,
+                      fontWeight:
+                          (highlighted || focused) ? FontWeight.w600 : FontWeight.w500,
+                      color: ink,
+                      height: 1.2,
                     ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                  ),
+                  if (subline != null) ...[
+                    const SizedBox(height: 2),
                     Text(
-                      metaLine,
+                      subline,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontFamily: AppFonts.sans,
-                        fontSize: 12,
+                        fontSize: 11,
                         fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                        color: inkSecondary,
+                        color: inkMuted,
                         height: 1.2,
                       ),
                     ),
-                    const SizedBox(height: 5),
-                    Text(
-                      headline,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: ink,
-                        height: 1.25,
-                      ),
-                    ),
-                    if (secondaryLine != null) ...[
-                      const SizedBox(height: 5),
-                      Text(
-                        secondaryLine,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w400,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: inkMuted,
-                          height: 1.25,
-                        ),
-                      ),
-                    ],
                   ],
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  String? _buildSecondaryLine() {
-    if (!event.hasChannels) {
-      final broadcast = formatOfficialBroadcastLine(event);
-      if (broadcast != null) return broadcast;
-      final venue = event.venue?.trim();
-      if (venue != null && venue.isNotEmpty) {
-        return venue;
-      }
-      return 'Pulsa para buscar en tu lista IPTV';
-    }
-    final venue = event.venue?.trim();
-    if (venue != null && venue.isNotEmpty) {
-      return venue;
-    }
-    if (event.isUpcoming) {
-      return formatRelativeCountdown(event.startTimeLocal, nowLocal);
-    }
-    return null;
-  }
-}
-
-// ============================================================================
-// CHANNEL / SIGNAL PICKERS (TV/DESKTOP DIALOG & MOBILE BOTTOM SHEET)
-// ============================================================================
-
-class _TvChannelPickerDialog extends StatelessWidget {
-  final SportEvent event;
-  final ValueChanged<Channel> onSelect;
-  final VoidCallback onSearch;
-
-  const _TvChannelPickerDialog({
-    required this.event,
-    required this.onSelect,
-    required this.onSearch,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final headline = formatModalEventTitle(event);
-    final hasChannels = event.hasChannels;
-    final subtitle = hasChannels
-        ? '${formatShortCompetitionName(event.competition)} · Elegir señal'
-        : '${formatShortCompetitionName(event.competition)} · Sin canal en tu EPG';
-
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadii.xl),
-        side: const BorderSide(color: AppColors.hairlineStrong),
-      ),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 500, maxHeight: 560),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  CompetitionLogoBadge(
-                    logoUrl: resolveCompetitionLogoUrl(event),
-                    sport: event.sport,
-                    accentColor: AppColors.hairlineStrong,
-                    size: 32,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          headline,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.inkSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    tooltip: 'Cerrar',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(
-                      Icons.close_rounded,
-                      size: 19,
-                      color: AppColors.inkSecondary,
-                    ),
-                  ),
                 ],
               ),
-              const SizedBox(height: 16),
-              if (hasChannels) ...[
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.only(bottom: 4),
-                    children: [
-                      for (var gIdx = 0;
-                          gIdx < event.matchedChannels.length;
-                          gIdx++) ...[
-                        if (gIdx > 0) const SizedBox(height: 16),
-                        _ChannelGroupSection(
-                          group: event.matchedChannels[gIdx],
-                          isPrimaryGroup: gIdx == 0,
-                          isMobile: false,
-                          onSelect: onSelect,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(height: 1, color: AppColors.hairline),
-                const SizedBox(height: 10),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    onPressed: onSearch,
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.inkSecondary,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                    icon: const Icon(Icons.search_rounded, size: 15),
-                    label: const Text(
-                      'Buscar otro canal',
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                _NoEpgOfficialBroadcastBody(
-                  event: event,
-                  isMobile: false,
-                  onSearch: onSearch,
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _MobileChannelPickerSheet extends StatelessWidget {
-  final SportEvent event;
-  final ValueChanged<Channel> onSelect;
-  final VoidCallback onSearch;
-
-  const _MobileChannelPickerSheet({
-    required this.event,
-    required this.onSelect,
-    required this.onSearch,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final headline = formatModalEventTitle(event);
-    final hasChannels = event.hasChannels;
-    final subtitle = hasChannels
-        ? '${formatShortCompetitionName(event.competition)} · Elegir señal'
-        : '${formatShortCompetitionName(event.competition)} · Sin canal en tu EPG';
-
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.76,
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: MobileColors.hairlineStrong,
-                    borderRadius: BorderRadius.circular(AppRadii.pill),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  CompetitionLogoBadge(
-                    logoUrl: resolveCompetitionLogoUrl(event),
-                    sport: event.sport,
-                    accentColor: MobileColors.hairlineStrong,
-                    size: 30,
-                    isMobile: true,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          headline,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 16,
-                            fontWeight: FontWeight.w600,
-                            color: MobileColors.ink,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          subtitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
-                            color: MobileColors.inkSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Cerrar',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: const Icon(
-                      Icons.close_rounded,
-                      size: 19,
-                      color: MobileColors.inkSecondary,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              if (hasChannels) ...[
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.only(bottom: 6),
-                    children: [
-                      for (var gIdx = 0;
-                          gIdx < event.matchedChannels.length;
-                          gIdx++) ...[
-                        if (gIdx > 0) const SizedBox(height: 14),
-                        _ChannelGroupSection(
-                          group: event.matchedChannels[gIdx],
-                          isPrimaryGroup: gIdx == 0,
-                          isMobile: true,
-                          onSelect: onSelect,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(height: 1, color: MobileColors.hairline),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: TextButton.icon(
-                    onPressed: onSearch,
-                    style: TextButton.styleFrom(
-                      foregroundColor: MobileColors.inkSecondary,
-                    ),
-                    icon: const Icon(Icons.search_rounded, size: 16),
-                    label: const Text(
-                      'Buscar otro canal',
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ] else ...[
-                _NoEpgOfficialBroadcastBody(
-                  event: event,
-                  isMobile: true,
-                  onSearch: onSearch,
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _NoEpgOfficialBroadcastBody extends StatelessWidget {
-  final SportEvent event;
-  final bool isMobile;
-  final VoidCallback onSearch;
-
-  const _NoEpgOfficialBroadcastBody({
-    required this.event,
-    required this.isMobile,
-    required this.onSearch,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final surface = isMobile ? MobileColors.surface : AppColors.canvas;
-    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
-    final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-    final accent = isMobile ? MobileColors.accent : AppColors.signalAmber;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: BorderRadius.circular(AppRadii.lg),
-            border: Border.all(color: hairline),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.info_outline_rounded, size: 16, color: accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Sin canal en tu EPG',
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: ink,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Este evento no aparece en la guía EPG de tu lista IPTV actual, así que no se abrirá ningún canal al azar.',
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 13,
-                  color: inkSecondary,
-                  height: 1.4,
-                ),
-              ),
-              if (event.hasOfficialBroadcasts) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                    border: Border.all(color: accent.withValues(alpha: 0.34)),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.tv_rounded, size: 15, color: accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Dónde verlo: ${event.officialBroadcastSummary}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: ink,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-        if (isMobile)
-          OutlinedButton.icon(
-            onPressed: onSearch,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: ink,
-              side: BorderSide(color: hairline),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.md),
-              ),
             ),
-            icon: const Icon(Icons.search_rounded, size: 16),
-            label: const Text(
-              'Buscar en tu lista IPTV',
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          )
-        else
-          Align(
-            alignment: Alignment.centerRight,
-            child: TvFocusable(
-              autofocus: true,
-              onTap: onSearch,
-              builder: (context, highlighted, focused) => AnimatedContainer(
-                duration: AppMotion.duration(
-                  context,
-                  const Duration(milliseconds: 110),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 9,
-                ),
-                decoration: BoxDecoration(
-                  color: focused
-                      ? AppColors.surfaceLift
-                      : (highlighted
-                          ? AppColors.surfaceElevated
-                          : Colors.transparent),
-                  borderRadius: BorderRadius.circular(AppRadii.md),
-                  border: Border.all(
-                    color: focused
-                        ? AppColors.focusRing
-                        : AppColors.hairlineStrong,
-                    width: focused ? 1.8 : 1.0,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.search_rounded, size: 15, color: ink),
-                    const SizedBox(width: 6),
-                    Text(
-                      'Buscar en tu lista IPTV',
-                      style: TextStyle(
-                        fontFamily: AppFonts.sans,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: ink,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-/// Renders one logical channel group cleanly: logo + sanitized channel name
-/// once in the group header (with a single discreet `Recomendado` tag on the
-/// primary option only), followed by compact divided signal rows.
-class _ChannelGroupSection extends StatelessWidget {
-  final SportChannelGroup group;
-  final bool isPrimaryGroup;
-  final bool isMobile;
-  final ValueChanged<Channel> onSelect;
-
-  const _ChannelGroupSection({
-    required this.group,
-    required this.isPrimaryGroup,
-    required this.isMobile,
-    required this.onSelect,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-    final hairline = isMobile ? MobileColors.hairline : AppColors.hairline;
-    final listSurface = isMobile ? MobileColors.surface : AppColors.canvas;
-    final cleanChannelTitle = formatCleanChannelTitle(group.displayName);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Row(
-          children: [
-            SportChannelLogoWell(
-              logoUrl: group.primaryChannel.logoUrl,
-              channelName: cleanChannelTitle,
-              width: 38,
-              height: 24,
-              highlighted: false,
-              isMobile: isMobile,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                cleanChannelTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                ),
-              ),
-            ),
-            if (isPrimaryGroup) ...[
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: ink.withValues(alpha: 0.07),
-                  borderRadius: BorderRadius.circular(AppRadii.pill),
-                ),
-                child: Text(
-                  'Recomendado',
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: inkSecondary,
-                  ),
-                ),
-              ),
-            ],
           ],
-        ),
-        const SizedBox(height: 8),
-        Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            color: listSurface,
-            borderRadius: BorderRadius.circular(AppRadii.lg),
-            border: Border.all(color: hairline),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (var vIdx = 0; vIdx < group.variants.length; vIdx++) ...[
-                if (vIdx > 0) Container(height: 1, color: hairline),
-                _ChannelSignalRow(
-                  channel: group.variants[vIdx],
-                  autofocus: !isMobile && isPrimaryGroup && vIdx == 0,
-                  isMobile: isMobile,
-                  onTap: () => onSelect(group.variants[vIdx]),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
+        );
 
-class _ChannelSignalRow extends StatelessWidget {
-  final Channel channel;
-  final bool autofocus;
-  final bool isMobile;
-  final VoidCallback onTap;
-
-  const _ChannelSignalRow({
-    required this.channel,
-    required this.autofocus,
-    required this.isMobile,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final ink = isMobile ? MobileColors.ink : AppColors.ink;
-    final inkSecondary =
-        isMobile ? MobileColors.inkSecondary : AppColors.inkSecondary;
-    final badge = ChannelNameNormalizer.extractBadgeFromName(channel.name);
-    final isFav = isFavoriteChannelGroup(
-      channel.groupName,
-      isFavoriteFlag: channel.isFavorite,
-    );
-    final cleanGroup = formatCleanM3uGroupName(channel.groupName);
-    final isBackup =
-        RegExp(r'\bbackup\b', caseSensitive: false).hasMatch(channel.name);
-    final originLabel = isBackup ? '$cleanGroup · Backup' : cleanGroup;
-
-    if (isMobile) {
-      return InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-          child: _buildRowContent(
-            ink: ink,
-            inkSecondary: inkSecondary,
-            originLabel: originLabel,
-            isFav: isFav,
-            badge: badge,
-            showPlayIcon: false,
-          ),
-        ),
-      );
-    }
-
-    return TvFocusable(
-      autofocus: autofocus,
-      onTap: onTap,
-      builder: (context, highlighted, focused) {
-        final rowBg = focused
-            ? AppColors.surfaceLift
-            : (highlighted
-                ? AppColors.ink.withValues(alpha: 0.05)
-                : Colors.transparent);
-
-        return AnimatedContainer(
+        if (isMobile) return tile;
+        return AnimatedScale(
+          scale: (highlighted || focused) ? 1.02 : 1.0,
           duration: AppMotion.duration(
             context,
-            const Duration(milliseconds: 100),
+            const Duration(milliseconds: 130),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-          decoration: BoxDecoration(
-            color: rowBg,
-            border: focused
-                ? Border.all(
-                    color: AppColors.focusRing.withValues(alpha: 0.55),
-                    width: 1.2,
-                  )
-                : null,
-          ),
-          child: _buildRowContent(
-            ink: ink,
-            inkSecondary: inkSecondary,
-            originLabel: originLabel,
-            isFav: isFav,
-            badge: badge,
-            showPlayIcon: highlighted || focused,
-          ),
+          curve: Curves.easeOutCubic,
+          child: tile,
         );
       },
     );
   }
 
-  Widget _buildRowContent({
-    required Color ink,
-    required Color inkSecondary,
-    required String originLabel,
-    required bool isFav,
-    required String? badge,
-    required bool showPlayIcon,
-  }) {
-    return Row(
-      children: [
-        if (isFav) ...[
-          Icon(
-            Icons.star_rounded,
-            size: 13,
-            color: inkSecondary,
-          ),
-          const SizedBox(width: 6),
-        ],
-        Expanded(
-          child: Text(
-            originLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontFamily: AppFonts.sans,
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: ink,
-            ),
-          ),
-        ),
-        if (badge != null) ...[
-          const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: ink.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(AppRadii.xs),
-            ),
-            child: Text(
-              badge,
-              style: TextStyle(
-                fontFamily: AppFonts.sans,
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                color: inkSecondary,
-              ),
-            ),
-          ),
-        ],
-        if (!isMobile) ...[
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 16,
-            child: showPlayIcon
-                ? Icon(
-                    Icons.play_arrow_rounded,
-                    size: 16,
-                    color: ink,
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
-      ],
-    );
+  String? _buildQuietSubline(String? sessionTag) {
+    final parts = <String>[
+      if (sessionTag != null && sessionTag.isNotEmpty) sessionTag,
+      if (event.venue != null && event.venue!.trim().isNotEmpty)
+        event.venue!.trim(),
+      if (!event.hasChannels &&
+          (event.venue == null || event.venue!.trim().isEmpty) &&
+          event.hasOfficialBroadcasts)
+        event.officialBroadcastSummary,
+    ];
+    if (parts.isEmpty) return null;
+    return parts.take(2).join(' · ');
   }
 }
 
-/// Shared channel/signal picker modal used by both [SportsTabView] and
-/// [UnifiedHomeView] so mobile bottom sheets and TV/Desktop dialogs stay
-/// visually and behaviorally identical.
+
+// ============================================================================
+// CHANNEL / SIGNAL PICKERS (BROADCAST MATCH CENTER DIALOG & MOBILE SHEET)
+// ============================================================================
+
+/// Shared Broadcast Match Center modal used by both [SportsTabView] and
+/// [UnifiedHomeView] so mobile OLED bottom sheets and TV/Desktop dialogs
+/// stay visually and behaviorally consistent.
 Future<void> showSportEventChannelPicker(
   BuildContext context, {
   required SportEvent event,
   required bool isMobile,
   required ValueChanged<Channel> onPlayChannel,
   required ValueChanged<String> onSearchChannel,
+  SportEventMatchContext? initialContextOverride,
 }) async {
   if (isMobile) {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: MobileColors.canvas,
+      clipBehavior: Clip.antiAlias,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
       ),
       isScrollControlled: true,
-      builder: (sheetCtx) => _MobileChannelPickerSheet(
+      builder: (sheetCtx) => SportMatchCenterMobileSheet(
         event: event,
+        initialContextOverride: initialContextOverride,
         onSelect: (ch) {
           Navigator.of(sheetCtx).pop();
           onPlayChannel(ch);
@@ -1776,9 +1527,10 @@ Future<void> showSportEventChannelPicker(
 
   await showDialog<void>(
     context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.72),
-    builder: (dialogCtx) => _TvChannelPickerDialog(
+    barrierColor: Colors.black.withValues(alpha: 0.76),
+    builder: (dialogCtx) => SportMatchCenterDialog(
       event: event,
+      initialContextOverride: initialContextOverride,
       onSelect: (ch) {
         Navigator.of(dialogCtx).pop();
         onPlayChannel(ch);

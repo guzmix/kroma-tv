@@ -63,6 +63,66 @@ class SportChannelGroup {
   bool get hasMultipleVersions => variants.length > 1;
 }
 
+/// Compact standings snapshot for a single team displayed inside the
+/// Broadcast Match Center modal.
+class TeamStandingInfo {
+  final int? rank;
+  final String? groupName;
+  final String? record;
+  final int? points;
+  final String? form;
+  final String? statSummary;
+
+  const TeamStandingInfo({
+    this.rank,
+    this.groupName,
+    this.record,
+    this.points,
+    this.form,
+    this.statSummary,
+  });
+
+  bool get hasAnyData =>
+      rank != null ||
+      (record != null && record!.isNotEmpty) ||
+      points != null ||
+      (form != null && form!.isNotEmpty);
+
+  /// Parsed recent form characters normalized to `'W'`, `'D'`, `'L'` (up to 5).
+  List<String> get formTokens {
+    final raw = form?.trim().toUpperCase() ?? '';
+    if (raw.isEmpty) return const [];
+    final tokens = <String>[];
+    for (var i = 0; i < raw.length; i++) {
+      final ch = raw[i];
+      if (ch == 'W' || ch == 'G' || ch == 'V') {
+        tokens.add('W');
+      } else if (ch == 'D' || ch == 'E' || ch == 'T') {
+        tokens.add('D');
+      } else if (ch == 'L' || ch == 'P') {
+        tokens.add('L');
+      }
+    }
+    if (tokens.length <= 5) return tokens;
+    return tokens.sublist(tokens.length - 5);
+  }
+}
+
+/// On-demand matchup context (standings, records, recent form) for a
+/// [SportEvent], loaded lazily when the user opens the match modal.
+class SportEventMatchContext {
+  final TeamStandingInfo? home;
+  final TeamStandingInfo? away;
+
+  const SportEventMatchContext({
+    this.home,
+    this.away,
+  });
+
+  bool get hasAnyData =>
+      (home?.hasAnyData ?? false) || (away?.hasAnyData ?? false);
+}
+
 /// Unified sports event combining public API data (ESPN) and local IPTV EPG.
 class SportEvent {
   final String id;
@@ -70,9 +130,12 @@ class SportEvent {
   final SportEventSource source;
   final String competition;
   final String? competitionLogoUrl;
+  final String? espnSlug;
   final String title;
   final String? homeTeam;
   final String? awayTeam;
+  final String? homeTeamId;
+  final String? awayTeamId;
   final String? homeAbbr;
   final String? awayAbbr;
   final String? homeLogoUrl;
@@ -81,6 +144,10 @@ class SportEvent {
   final String? awayColorHex;
   final String? homeScore;
   final String? awayScore;
+  final String? homeRecord;
+  final String? awayRecord;
+  final String? homeForm;
+  final String? awayForm;
   final String? statusDetail;
   final String? venue;
   final DateTime startTimeUtc;
@@ -96,9 +163,12 @@ class SportEvent {
     required this.source,
     required this.competition,
     this.competitionLogoUrl,
+    this.espnSlug,
     required this.title,
     this.homeTeam,
     this.awayTeam,
+    this.homeTeamId,
+    this.awayTeamId,
     this.homeAbbr,
     this.awayAbbr,
     this.homeLogoUrl,
@@ -107,6 +177,10 @@ class SportEvent {
     this.awayColorHex,
     this.homeScore,
     this.awayScore,
+    this.homeRecord,
+    this.awayRecord,
+    this.homeForm,
+    this.awayForm,
     this.statusDetail,
     this.venue,
     required this.startTimeUtc,
@@ -116,6 +190,19 @@ class SportEvent {
     this.officialBroadcasts = const [],
     required this.searchQuery,
   });
+
+  /// Builds an immediate baseline [SportEventMatchContext] from any inline
+  /// record/form fields already captured from the scoreboard feed.
+  SportEventMatchContext? get inlineMatchContext {
+    final h = (homeRecord != null || homeForm != null)
+        ? TeamStandingInfo(record: homeRecord, form: homeForm)
+        : null;
+    final a = (awayRecord != null || awayForm != null)
+        ? TeamStandingInfo(record: awayRecord, form: awayForm)
+        : null;
+    final ctx = SportEventMatchContext(home: h, away: a);
+    return ctx.hasAnyData ? ctx : null;
+  }
 
   bool get isLive => status == SportEventStatus.live;
   bool get isUpcoming => status == SportEventStatus.upcoming;
@@ -175,12 +262,19 @@ class SportEvent {
   SportEvent copyWith({
     SportEventSource? source,
     String? competitionLogoUrl,
+    String? espnSlug,
+    String? homeTeamId,
+    String? awayTeamId,
     String? homeAbbr,
     String? awayAbbr,
     String? homeLogoUrl,
     String? awayLogoUrl,
     String? homeColorHex,
     String? awayColorHex,
+    String? homeRecord,
+    String? awayRecord,
+    String? homeForm,
+    String? awayForm,
     String? statusDetail,
     String? venue,
     SportEventStatus? status,
@@ -194,9 +288,12 @@ class SportEvent {
       source: source ?? this.source,
       competition: competition,
       competitionLogoUrl: competitionLogoUrl ?? this.competitionLogoUrl,
+      espnSlug: espnSlug ?? this.espnSlug,
       title: title,
       homeTeam: homeTeam,
       awayTeam: awayTeam,
+      homeTeamId: homeTeamId ?? this.homeTeamId,
+      awayTeamId: awayTeamId ?? this.awayTeamId,
       homeAbbr: homeAbbr ?? this.homeAbbr,
       awayAbbr: awayAbbr ?? this.awayAbbr,
       homeLogoUrl: homeLogoUrl ?? this.homeLogoUrl,
@@ -205,6 +302,10 @@ class SportEvent {
       awayColorHex: awayColorHex ?? this.awayColorHex,
       homeScore: homeScore,
       awayScore: awayScore,
+      homeRecord: homeRecord ?? this.homeRecord,
+      awayRecord: awayRecord ?? this.awayRecord,
+      homeForm: homeForm ?? this.homeForm,
+      awayForm: awayForm ?? this.awayForm,
       statusDetail: statusDetail ?? this.statusDetail,
       venue: venue ?? this.venue,
       startTimeUtc: startTimeUtc,
@@ -225,9 +326,12 @@ class SportEvent {
         'competition': competition,
         if (competitionLogoUrl != null)
           'competitionLogoUrl': competitionLogoUrl,
+        if (espnSlug != null) 'espnSlug': espnSlug,
         'title': title,
         if (homeTeam != null) 'homeTeam': homeTeam,
         if (awayTeam != null) 'awayTeam': awayTeam,
+        if (homeTeamId != null) 'homeTeamId': homeTeamId,
+        if (awayTeamId != null) 'awayTeamId': awayTeamId,
         if (homeAbbr != null) 'homeAbbr': homeAbbr,
         if (awayAbbr != null) 'awayAbbr': awayAbbr,
         if (homeLogoUrl != null) 'homeLogoUrl': homeLogoUrl,
@@ -236,6 +340,10 @@ class SportEvent {
         if (awayColorHex != null) 'awayColorHex': awayColorHex,
         if (homeScore != null) 'homeScore': homeScore,
         if (awayScore != null) 'awayScore': awayScore,
+        if (homeRecord != null) 'homeRecord': homeRecord,
+        if (awayRecord != null) 'awayRecord': awayRecord,
+        if (homeForm != null) 'homeForm': homeForm,
+        if (awayForm != null) 'awayForm': awayForm,
         if (statusDetail != null) 'statusDetail': statusDetail,
         if (venue != null) 'venue': venue,
         'startUtcMs': startTimeUtc.millisecondsSinceEpoch,
@@ -305,9 +413,12 @@ class SportEvent {
       source: source,
       competition: cleanCompetition,
       competitionLogoUrl: json['competitionLogoUrl'] as String?,
+      espnSlug: json['espnSlug'] as String?,
       title: cleanTitle,
       homeTeam: sanitizeOptional(json['homeTeam']),
       awayTeam: sanitizeOptional(json['awayTeam']),
+      homeTeamId: json['homeTeamId'] as String?,
+      awayTeamId: json['awayTeamId'] as String?,
       homeAbbr: json['homeAbbr'] as String?,
       awayAbbr: json['awayAbbr'] as String?,
       homeLogoUrl: json['homeLogoUrl'] as String?,
@@ -316,6 +427,10 @@ class SportEvent {
       awayColorHex: json['awayColorHex'] as String?,
       homeScore: json['homeScore'] as String?,
       awayScore: json['awayScore'] as String?,
+      homeRecord: sanitizeOptional(json['homeRecord']),
+      awayRecord: sanitizeOptional(json['awayRecord']),
+      homeForm: sanitizeOptional(json['homeForm']),
+      awayForm: sanitizeOptional(json['awayForm']),
       statusDetail: sanitizeOptional(json['statusDetail']),
       venue: sanitizeOptional(json['venue']),
       startTimeUtc: DateTime.fromMillisecondsSinceEpoch(

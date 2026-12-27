@@ -2544,14 +2544,16 @@ class AppDatabase {
     }
 
     if (type == MediaContentType.movie) {
-      final acclaimedPool = baseResults[5] as List<VodItem>;
-      final latestCandidates = baseResults[6] as List<VodItem>;
+      final acclaimedPool = VodTaxonomy.dedupeMoviesBestQuality(
+        baseResults[5] as List<VodItem>,
+      );
+      final latestCandidates = VodTaxonomy.dedupeMoviesBestQuality(
+        baseResults[6] as List<VodItem>,
+      );
       final latestQualityMovies = VodTaxonomy.selectLatestQuality<VodItem>(
         latestCandidates,
         referenceYear: curYear,
-        keyOf: (m) => m.normalizedTitle.isNotEmpty
-            ? m.normalizedTitle
-            : m.cleanTitle,
+        keyOf: VodTaxonomy.canonicalMovieDedupeKey,
         yearOf: (m) => m.year,
         ratingOf: (m) => VodTaxonomy.effectiveQualityRating(
           m.rating,
@@ -2575,7 +2577,7 @@ class AppDatabase {
         heroVarietySlots: 7,
         date: today,
         salt: 'movies',
-        keyOf: (m) => m.normalizedTitle,
+        keyOf: VodTaxonomy.canonicalMovieDedupeKey,
         scoreOf: (m) => m.rankScore,
         genreOf: (m) => m.canonicalGenre,
       );
@@ -3119,8 +3121,7 @@ class AppDatabase {
       limit: hasPersonFilter ? limit * 6 : limit * 2,
     );
 
-    final seen = <String>{};
-    final deduped = <VodItem>[];
+    final rawItems = <VodItem>[];
     for (final r in rows) {
       final item = VodItem.fromMap(r);
       if (hasPersonFilter &&
@@ -3128,15 +3129,10 @@ class AppDatabase {
           !VodTaxonomy.matchesPerson(item.director, person)) {
         continue;
       }
-      final key = item.normalizedTitle.isNotEmpty
-          ? '${item.normalizedTitle}_${item.year ?? ""}'
-          : '${item.id}';
-      if (seen.add(key)) {
-        deduped.add(item);
-        if (deduped.length >= limit) break;
-      }
+      rawItems.add(item);
     }
-    return deduped;
+    final deduped = VodTaxonomy.dedupeMoviesBestQuality(rawItems);
+    return deduped.length > limit ? deduped.sublist(0, limit) : deduped;
   }
 
   /// Unified cross-platform Series explorer combining Platform × Genre × Decade × Favorites × Search.
@@ -4238,6 +4234,95 @@ class AppDatabase {
     return byKey.values.toList(growable: false);
   }
 
+  Future<void> updateVodPlot({
+    required int vodId,
+    required String plot,
+  }) async {
+    final db = await database;
+    await db.update(
+      'vod_items',
+      {'plot': plot},
+      where: 'id = ?',
+      whereArgs: [vodId],
+    );
+  }
+
+  Future<List<VodItem>> findMoviesByImdbIds(
+    List<String> imdbIds, {
+    int? playlistId,
+  }) =>
+      _findMoviesByImdbIds(imdbIds, playlistId: playlistId);
+
+  Future<List<SeriesSummary>> findSeriesByImdbIds(
+    List<String> imdbIds, {
+    int? playlistId,
+  }) =>
+      _findSeriesByImdbIds(imdbIds, playlistId: playlistId);
+
+  Future<List<VodItem>> findMoviesByAliasTokens(
+    List<String> normalizedAliases, {
+    int? playlistId,
+    int limit = 40,
+  }) async {
+    final clean = normalizedAliases
+        .map((a) => a.trim())
+        .where((a) => a.length >= 2)
+        .toSet()
+        .take(8)
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+    final db = await database;
+    final orClause = clean.map((_) => 'normalized_title LIKE ?').join(' OR ');
+    final args = <Object?>[
+      for (final a in clean) '%$a%',
+      ?playlistId,
+    ];
+    final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
+    final rows = await db.query(
+      'vod_items',
+      where: "content_type = 'movie' AND ($orClause)$plClause",
+      whereArgs: args,
+      orderBy: 'rank_score DESC, rating DESC, year DESC',
+      limit: limit,
+    );
+    return VodTaxonomy.dedupeMoviesBestQuality(
+      rows.map(VodItem.fromMap).toList(growable: false),
+    );
+  }
+
+  Future<List<SeriesSummary>> findSeriesByAliasTokens(
+    List<String> normalizedAliases, {
+    int? playlistId,
+    int limit = 40,
+  }) async {
+    final clean = normalizedAliases
+        .map((a) => a.trim())
+        .where((a) => a.length >= 2)
+        .toSet()
+        .take(8)
+        .toList(growable: false);
+    if (clean.isEmpty) return const [];
+    final results = <SeriesSummary>[];
+    final seen = <String>{};
+    for (final alias in clean) {
+      final matches = await queryUnifiedSeries(
+        playlistId: playlistId,
+        searchQuery: alias,
+        limit: 12,
+      );
+      for (final s in matches) {
+        final k = s.normalizedTitle.isNotEmpty
+            ? s.normalizedTitle
+            : s.seriesName.toLowerCase();
+        if (seen.add(k)) {
+          results.add(s);
+          if (results.length >= limit) return results;
+        }
+      }
+    }
+    return results;
+  }
+
   Future<List<VodItem>> _findMoviesByImdbIds(
     List<String> imdbIds, {
     int? playlistId,
@@ -4454,13 +4539,41 @@ class AppDatabase {
         );
       }
 
-      final dedupeKey = item.id != null ? 'id:${item.id}' : 'norm:$norm';
+      final dedupeKey = VodTaxonomy.canonicalMovieDedupeKey(hydrated);
       final existing = mergedByKey[dedupeKey];
-      if (existing == null ||
-          (match != null && matchByKey[dedupeKey] == null)) {
+      if (existing == null) {
         mergedByKey[dedupeKey] = hydrated;
         if (match != null) {
           matchByKey[dedupeKey] = match;
+        }
+      } else {
+        final nextQ = VodTaxonomy.movieQualityPriority(hydrated);
+        final prevQ = VodTaxonomy.movieQualityPriority(existing);
+        final prefersNext = nextQ > prevQ ||
+            (nextQ == prevQ && match != null && matchByKey[dedupeKey] == null);
+        if (prefersNext) {
+          mergedByKey[dedupeKey] = hydrated.copyWith(
+            imdbId: (hydrated.imdbId != null && hydrated.imdbId!.isNotEmpty)
+                ? hydrated.imdbId
+                : existing.imdbId,
+            posterUrl:
+                (hydrated.posterUrl != null && hydrated.posterUrl!.isNotEmpty)
+                    ? hydrated.posterUrl
+                    : existing.posterUrl,
+            backdropUrl: (hydrated.backdropUrl != null &&
+                    hydrated.backdropUrl!.isNotEmpty)
+                ? hydrated.backdropUrl
+                : existing.backdropUrl,
+            rating: hydrated.rating ?? existing.rating,
+            imdbRating: hydrated.imdbRating ?? existing.imdbRating,
+            tmdbRating: hydrated.tmdbRating ?? existing.tmdbRating,
+            plot: (hydrated.plot != null && hydrated.plot!.isNotEmpty)
+                ? hydrated.plot
+                : existing.plot,
+          );
+          if (match != null) {
+            matchByKey[dedupeKey] = match;
+          }
         }
       }
     }
@@ -4481,9 +4594,7 @@ class AppDatabase {
     final selected = VodTaxonomy.selectLatestQuality<VodItem>(
       candidates,
       referenceYear: curYear,
-      keyOf: (m) => m.normalizedTitle.isNotEmpty
-          ? m.normalizedTitle
-          : m.cleanTitle,
+      keyOf: VodTaxonomy.canonicalMovieDedupeKey,
       yearOf: (m) => m.year,
       ratingOf: (m) => VodTaxonomy.effectiveQualityRating(
         m.rating,

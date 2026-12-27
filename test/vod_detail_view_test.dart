@@ -395,7 +395,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Continuar'), findsOneWidget);
-    expect(find.text('Empezar de cero'), findsOneWidget);
+    expect(find.byTooltip('Empezar de cero'), findsOneWidget);
     expect(find.text('Leer más'), findsOneWidget);
     expect(find.textContaining('Una sinopsis suficientemente larga'), findsOneWidget);
 
@@ -430,12 +430,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Reproducir'), findsOneWidget);
-    expect(find.text('Empezar de cero'), findsNothing);
-    expect(find.text('Marcar visto'), findsOneWidget);
+    expect(find.byTooltip('Empezar de cero'), findsNothing);
+    expect(find.byTooltip('Marcar como vista'), findsOneWidget);
 
-    await tester.tap(find.text('Marcar visto'));
+    await tester.tap(find.byTooltip('Marcar como vista'));
     await tester.pumpAndSettle();
-    expect(find.text('Visto'), findsOneWidget);
+    expect(find.byTooltip('Marcar como no vista'), findsOneWidget);
   });
 
   testWidgets('cast rail opens the existing person filter flow', (tester) async {
@@ -474,6 +474,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.text('Timothée Chalamet'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Timothée Chalamet'));
     await tester.pumpAndSettle();
     expect(ctrl.openedMoviePerson, 'Timothée Chalamet');
@@ -523,20 +524,20 @@ void main() {
     expect(find.text('Reproducir'), findsOneWidget);
     expect(find.text('Temporada 1'), findsOneWidget);
     expect(find.text('Temporada 2'), findsOneWidget);
-    expect(find.text('T01 · E01'), findsOneWidget);
+    expect(find.text('T1 E1'), findsOneWidget);
     expect(find.text('Episodio 1'), findsOneWidget);
 
     await tester.tap(find.text('Temporada 2'));
     await tester.pumpAndSettle();
-    expect(find.text('T02 · E01'), findsOneWidget);
-    expect(find.text('T01 · E01'), findsNothing);
+    expect(find.text('T2 E1'), findsOneWidget);
+    expect(find.text('T1 E1'), findsNothing);
 
-    await tester.tap(find.text('Anti-spoiler off'));
+    await tester.tap(find.byTooltip('Activar modo anti-spoiler'));
     await tester.pumpAndSettle();
-    expect(find.text('Anti-spoiler'), findsOneWidget);
+    expect(find.byTooltip('Desactivar modo anti-spoiler'), findsOneWidget);
     expect(find.text('Sinopsis oculta'), findsWidgets);
 
-    await tester.tap(find.text('Marcar temporada'));
+    await tester.tap(find.byTooltip('Marcar temporada como vista'));
     await tester.pumpAndSettle();
     expect(find.text('Visto'), findsWidgets);
     expect(
@@ -570,7 +571,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.tap(
-      find.text('T01 · E01'),
+      find.text('T1 E1'),
       buttons: kSecondaryMouseButton,
     );
     await tester.pumpAndSettle();

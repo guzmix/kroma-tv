@@ -1,9 +1,13 @@
+import 'dart:async';
+import 'dart:ui' show lerpDouble;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/platform_capabilities.dart';
 import '../../../core/widgets/tv_focusable.dart';
+import '../../../data/services/media_metadata_service.dart';
 
 /// Clean unboxed cinema rating (`★ 8.7`) used in OSD and search.
 class RatingBadge extends StatelessWidget {
@@ -111,23 +115,23 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final hasAny = compositeRating != null ||
-        imdbRating != null ||
-        letterboxdRating5 != null ||
-        tmdbRating != null;
-    if (!hasAny && !loading) return const SizedBox.shrink();
-
-    final score = compositeRating;
+    final unifiedScore = compositeRating ??
+        imdbRating ??
+        tmdbRating ??
+        (letterboxdRating5 != null ? letterboxdRating5! * 2.0 : null);
+    if (unifiedScore == null && !loading) return const SizedBox.shrink();
 
     return Wrap(
       alignment: alignment,
-      spacing: compact ? 14 : 18,
+      spacing: compact ? 10 : 12,
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        if (score != null)
+        if (unifiedScore != null)
           Row(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
             children: [
               Icon(
                 Icons.star_rounded,
@@ -136,63 +140,29 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Text(
-                score.toStringAsFixed(1),
+                unifiedScore.toStringAsFixed(1),
                 style: TextStyle(
+                  fontFamily: AppFonts.sans,
                   fontSize: compact ? 14 : 16,
                   fontWeight: FontWeight.w700,
                   fontFeatures: const [FontFeature.tabularFigures()],
                   color: AppColors.ink,
                 ),
               ),
-            ],
-          ),
-
-        if (imdbRating != null && imdbRating! > 0)
-          _InlineSourceScore(
-            label: 'IMDb',
-            labelColor: AppColors.imdbGold,
-            value: imdbRating!.toStringAsFixed(1),
-            compact: compact,
-          ),
-
-        if (letterboxdRating5 != null && letterboxdRating5! > 0)
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const _LetterboxdDots(),
-              const SizedBox(width: 6),
-              Text(
-                '${letterboxdRating5!.toStringAsFixed(1)}/5',
-                style: TextStyle(
-                  fontSize: compact ? 12 : 13,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: AppColors.ink,
-                ),
-              ),
-              if (voteCount > 0) ...[
-                const SizedBox(width: 4),
-                Text(
-                  '(${formatVotes(voteCount)})',
+              if (!compact)
+                const Text(
+                  ' / 10',
                   style: TextStyle(
-                    fontSize: compact ? 11 : 11.5,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                    fontFamily: AppFonts.sans,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: [FontFeature.tabularFigures()],
                     color: AppColors.inkMuted,
                   ),
                 ),
-              ],
             ],
           ),
-
-        if (tmdbRating != null && tmdbRating! > 0 && !compact)
-          _InlineSourceScore(
-            label: 'TMDB',
-            labelColor: AppColors.inkMuted,
-            value: tmdbRating!.toStringAsFixed(1),
-            compact: compact,
-          ),
-
-        if (loading && imdbRating == null && letterboxdRating5 == null)
+        if (loading && unifiedScore == null)
           const Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -206,8 +176,9 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
               ),
               SizedBox(width: 6),
               Text(
-                'Cargando notas...',
+                'Cargando nota...',
                 style: TextStyle(
+                  fontFamily: AppFonts.sans,
                   fontSize: 11.5,
                   color: AppColors.inkMuted,
                 ),
@@ -219,91 +190,12 @@ class MultiSourceRatingBreakdown extends StatelessWidget {
   }
 }
 
-class _InlineSourceScore extends StatelessWidget {
-  final String label;
-  final Color labelColor;
-  final String value;
-  final bool compact;
-
-  const _InlineSourceScore({
-    required this.label,
-    required this.labelColor,
-    required this.value,
-    required this.compact,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: compact ? 11 : 11.5,
-            fontWeight: FontWeight.w700,
-            color: labelColor,
-          ),
-        ),
-        const SizedBox(width: 5),
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: compact ? 12 : 13,
-            fontWeight: FontWeight.w600,
-            fontFeatures: const [FontFeature.tabularFigures()],
-            color: AppColors.ink,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _LetterboxdDots extends StatelessWidget {
-  const _LetterboxdDots();
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 5.5,
-          height: 5.5,
-          decoration: const BoxDecoration(
-            color: AppColors.letterboxdOrange,
-            shape: BoxShape.circle,
-          ),
-        ),
-        const SizedBox(width: 2),
-        Container(
-          width: 5.5,
-          height: 5.5,
-          decoration: const BoxDecoration(
-            color: AppColors.letterboxdGreen,
-            shape: BoxShape.circle,
-          ),
-        ),
-        const SizedBox(width: 2),
-        Container(
-          width: 5.5,
-          height: 5.5,
-          decoration: const BoxDecoration(
-            color: AppColors.letterboxdBlue,
-            shape: BoxShape.circle,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// Borderless cinema poster card:
 /// Zero resting borders, zero hanging top ribbon pills;
 /// crisp alabaster focus ring for D-Pad/hover, unboxed editorial rank & rating.
 class VodPosterCard extends StatefulWidget {
   final String title;
+  final String? logoUrl;
   final String? posterUrl;
   final String? backdropUrl;
   final String? plot;
@@ -325,6 +217,7 @@ class VodPosterCard extends StatefulWidget {
   const VodPosterCard({
     super.key,
     required this.title,
+    this.logoUrl,
     required this.posterUrl,
     this.backdropUrl,
     this.plot,
@@ -349,7 +242,11 @@ class VodPosterCard extends StatefulWidget {
 }
 
 class _VodPosterCardState extends State<VodPosterCard> {
+  static const Duration _expandDwellDelay = Duration(milliseconds: 3000);
   bool _requestedMeta = false;
+  bool _isActive = false;
+  bool _dwellExpanded = false;
+  Timer? _dwellTimer;
 
   @override
   void initState() {
@@ -366,10 +263,17 @@ class _VodPosterCardState extends State<VodPosterCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title) {
       _requestedMeta = false;
+      _cancelDwell(resetExpanded: true);
       if (!PlatformCapabilities.isAndroid) {
         _triggerLazyEnrichment();
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _dwellTimer?.cancel();
+    super.dispose();
   }
 
   void _triggerLazyEnrichment() {
@@ -383,454 +287,697 @@ class _VodPosterCardState extends State<VodPosterCard> {
     }
   }
 
+  void _syncActiveState(bool active, {required bool isKeyboardFocus}) {
+    if (active == _isActive) return;
+    _isActive = active;
+    if (active) {
+      _dwellTimer?.cancel();
+      _dwellTimer = Timer(_expandDwellDelay, () {
+        if (!mounted || !_isActive) return;
+        _triggerLazyEnrichment();
+        setState(() => _dwellExpanded = true);
+        if (isKeyboardFocus) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_dwellExpanded) return;
+            Scrollable.ensureVisible(
+              context,
+              alignment: 0.45,
+              duration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 240),
+              ),
+              curve: Curves.easeOutCubic,
+            );
+          });
+        }
+      });
+    } else {
+      _cancelDwell(resetExpanded: true);
+    }
+  }
+
+  void _cancelDwell({required bool resetExpanded}) {
+    _dwellTimer?.cancel();
+    _dwellTimer = null;
+    if (resetExpanded && _dwellExpanded && mounted) {
+      setState(() => _dwellExpanded = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final score = widget.rating;
-    final hasRank = widget.rankNumber != null;
     final isAndroid = PlatformCapabilities.isAndroid;
+    final canMorphWidth =
+        widget.collapsedWidth != null && widget.expandedWidth != null;
 
     return RepaintBoundary(
       child: TvFocusable(
-        onTap: widget.onTap,
+        onTap: () {
+          _cancelDwell(resetExpanded: true);
+          widget.onTap();
+        },
         builder: (context, highlighted, focused) {
+          final active = highlighted || focused;
           if (isAndroid && focused) {
             _triggerLazyEnrichment();
           }
+          if (active != _isActive) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                _syncActiveState(active, isKeyboardFocus: focused);
+              }
+            });
+          }
 
-          final canExpand = widget.collapsedWidth != null &&
-              widget.expandedWidth != null;
-          final isExpanded = canExpand && highlighted;
+          final isExpanded = _dwellExpanded && active;
+          final showWideShowcase = isExpanded && canMorphWidth;
           final hasBackdrop = widget.backdropUrl != null &&
               widget.backdropUrl!.startsWith('http');
-          final activeImageUrl = isExpanded && hasBackdrop
-              ? widget.backdropUrl
-              : widget.posterUrl;
-          final expandedMeta = isExpanded ? _buildExpandedMetaLine() : '';
-          final cleanPlot = isExpanded ? widget.plot?.trim() : null;
-          final cacheW = isExpanded
-              ? (isAndroid ? 480 : 640)
-              : (isAndroid ? 200 : 300);
+          final hasLogo =
+              widget.logoUrl != null && widget.logoUrl!.startsWith('http');
+          final posterCacheW = isAndroid ? 220 : 320;
+          final backdropCacheW = isAndroid ? 480 : 680;
+          final collapsedW = widget.collapsedWidth;
+          final expandedW = widget.expandedWidth ??
+              ((collapsedW ?? 196.0) * 2.02).clamp(340.0, 412.0);
 
-          final cardContent = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: AnimatedContainer(
-                  duration: AppMotion.duration(
-                    context,
-                    const Duration(milliseconds: 160),
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(isExpanded ? 11 : 8),
-                    border: Border.all(
-                      color: highlighted
-                          ? Colors.white
-                          : Colors.white.withValues(alpha: 0.06),
-                      width: highlighted ? 2.4 : 1.0,
-                    ),
-                    boxShadow: (!isAndroid && highlighted)
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.65),
-                              blurRadius: 20,
-                              offset: const Offset(0, 8),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(
-                      isExpanded ? 8.8 : (highlighted ? 6.0 : 7.0),
-                    ),
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (activeImageUrl != null &&
-                            activeImageUrl.startsWith('http'))
-                          CachedNetworkImage(
-                            imageUrl: activeImageUrl,
-                            fit: BoxFit.cover,
-                            alignment: isExpanded
-                                ? const Alignment(0, -0.2)
-                                : Alignment.center,
-                            memCacheWidth: cacheW,
-                            maxWidthDiskCache: cacheW,
-                            filterQuality: isAndroid
-                                ? FilterQuality.low
-                                : FilterQuality.medium,
-                            fadeInDuration: isAndroid
-                                ? Duration.zero
-                                : const Duration(milliseconds: 140),
-                            fadeOutDuration: Duration.zero,
-                            placeholder: (_, _) =>
-                                _PosterFallback(title: widget.title),
-                            errorWidget: (_, _, _) =>
-                                _PosterFallback(title: widget.title),
-                          )
-                        else
-                          _PosterFallback(title: widget.title),
-
-                        // Bottom vignette for title / rating / rank legibility
-                        Positioned.fill(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                stops: isExpanded
-                                    ? const [0.0, 0.35, 1.0]
-                                    : const [0.0, 0.58, 1.0],
-                                colors: [
-                                  Colors.transparent,
-                                  Colors.transparent,
-                                  Colors.black.withValues(
-                                    alpha: isExpanded ? 0.90 : 0.86,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-
-                        // Subtle favorite button only on hover/focus or if saved
-                        if (highlighted || widget.isFavorite)
-                          Positioned(
-                            right: 7,
-                            top: 7,
-                            child: GestureDetector(
-                              onTap: widget.onToggleFavorite,
-                              child: Container(
-                                padding: const EdgeInsets.all(5),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.62),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.16),
-                                  ),
-                                ),
-                                child: Icon(
-                                  widget.isFavorite
-                                      ? Icons.favorite_rounded
-                                      : Icons.favorite_border_rounded,
-                                  size: 14,
-                                  color: widget.isFavorite
-                                      ? AppColors.onAirRed
-                                      : AppColors.ink,
-                                ),
-                              ),
-                            ),
-                          ),
-
-                        // Expanded showcase title + rating inside bottom of card (Netflix TV style)
-                        if (isExpanded)
-                          Positioned(
-                            left: 12,
-                            right: 12,
-                            bottom: widget.watchProgress > 0 ? 11 : 10,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                if (hasRank) ...[
-                                  Text(
-                                    '#${widget.rankNumber}',
-                                    style: TextStyle(
-                                      fontFamily: AppFonts.display,
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w700,
-                                      height: 0.95,
-                                      color: widget.rankNumber! <= 3
-                                          ? AppColors.signalAmber
-                                          : AppColors.ink,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                ],
-                                Expanded(
-                                  child: Text(
-                                    widget.title,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontFamily: AppFonts.display,
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.3,
-                                      height: 1.0,
-                                      color: Colors.white,
-                                      shadows: [
-                                        Shadow(
-                                          color: Colors.black87,
-                                          blurRadius: 10,
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                                if (score != null) ...[
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.65),
-                                      borderRadius: BorderRadius.circular(5),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(alpha: 0.16),
-                                      ),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(
-                                          Icons.star_rounded,
-                                          size: 11.5,
-                                          color: AppColors.signalAmber,
-                                        ),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          score.toStringAsFixed(1),
-                                          style: const TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                            color: Colors.white,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          )
-                        else if (hasRank ||
-                            score != null ||
-                            !widget.metadataFetched)
-                          Positioned(
-                            left: 8,
-                            right: 8,
-                            bottom: widget.watchProgress > 0 ? 8 : 6,
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                if (hasRank)
-                                  Text(
-                                    '${widget.rankNumber}',
-                                    style: TextStyle(
-                                      fontFamily: AppFonts.display,
-                                      fontSize: 23,
-                                      fontWeight: FontWeight.w700,
-                                      height: 0.88,
-                                      fontFeatures: const [
-                                        FontFeature.tabularFigures(),
-                                      ],
-                                      color: widget.rankNumber! <= 3
-                                          ? AppColors.signalAmber
-                                          : AppColors.ink,
-                                      shadows: isAndroid
-                                          ? null
-                                          : const [
-                                              Shadow(
-                                                color: Colors.black87,
-                                                blurRadius: 6,
-                                              ),
-                                            ],
-                                    ),
-                                  ),
-                                const Spacer(),
-                                if (score != null || !widget.metadataFetched)
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        Icons.star_rounded,
-                                        size: 11.5,
-                                        color: score != null
-                                            ? AppColors.signalAmber
-                                            : AppColors.inkMuted,
-                                      ),
-                                      const SizedBox(width: 2.5),
-                                      Text(
-                                        score != null
-                                            ? score.toStringAsFixed(1)
-                                            : '…',
-                                        style: TextStyle(
-                                          fontSize: 11.2,
-                                          fontWeight: FontWeight.w700,
-                                          fontFeatures: const [
-                                            FontFeature.tabularFigures(),
-                                          ],
-                                          color: score != null
-                                              ? AppColors.ink
-                                              : AppColors.inkMuted,
-                                          shadows: isAndroid
-                                              ? null
-                                              : const [
-                                                  Shadow(
-                                                    color: Colors.black,
-                                                    blurRadius: 5,
-                                                  ),
-                                                ],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                              ],
-                            ),
-                          ),
-
-                        if (widget.watchProgress > 0)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: LinearProgressIndicator(
-                              value: widget.watchProgress,
-                              minHeight: 3,
-                              backgroundColor: Colors.white24,
-                              valueColor: const AlwaysStoppedAnimation<Color>(
-                                AppColors.signalAmber,
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              if (isExpanded)
-                SizedBox(
-                  height: 46,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        expandedMeta.isNotEmpty ? expandedMeta : widget.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                          color: Colors.white,
-                        ),
-                      ),
-                      const SizedBox(height: 2.5),
-                      Text(
-                        (cleanPlot != null && cleanPlot.isNotEmpty)
-                            ? cleanPlot
-                            : _buildSubline(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 10.8,
-                          height: 1.25,
-                          color: AppColors.inkSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                )
-              else
-                SizedBox(
-                  height: canExpand ? 46 : null,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.2,
-                          fontWeight:
-                              highlighted ? FontWeight.w600 : FontWeight.w500,
-                          color: highlighted
-                              ? AppColors.ink
-                              : AppColors.ink.withValues(alpha: 0.9),
-                        ),
-                      ),
-                      const SizedBox(height: 1.5),
-                      Text(
-                        _buildSubline(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 10.6,
-                          fontFeatures: [FontFeature.tabularFigures()],
-                          color: AppColors.inkMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          );
-
-          if (canExpand) {
-            return AnimatedContainer(
+          if (!canMorphWidth) {
+            final box = AnimatedContainer(
               duration: AppMotion.duration(
                 context,
-                Duration(milliseconds: isAndroid ? 180 : 230),
+                const Duration(milliseconds: 220),
               ),
               curve: Curves.easeOutCubic,
-              width: isExpanded ? widget.expandedWidth! : widget.collapsedWidth!,
-              child: cardContent,
+              width: collapsedW,
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: active
+                      ? Colors.white.withValues(alpha: 0.92)
+                      : Colors.white.withValues(alpha: 0.06),
+                  width: active ? 2.0 : 1.0,
+                ),
+                boxShadow: (!isAndroid && active)
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.56),
+                          blurRadius: 18,
+                          offset: const Offset(0, 8),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8.5),
+                child: _buildPurePoster(
+                  active: active,
+                  showInlineOverlay: isExpanded,
+                  posterCacheW: posterCacheW,
+                  isAndroid: isAndroid,
+                ),
+              ),
+            );
+            if (isAndroid) return box;
+            return AnimatedScale(
+              scale: active ? 1.03 : 1.0,
+              duration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 180),
+              ),
+              curve: Curves.easeOutCubic,
+              child: box,
             );
           }
 
-          if (isAndroid) return cardContent;
-          return AnimatedScale(
-            scale: highlighted ? 1.03 : 1.0,
+          return TweenAnimationBuilder<double>(
+            tween: Tween<double>(end: showWideShowcase ? 1.0 : 0.0),
             duration: AppMotion.duration(
               context,
-              const Duration(milliseconds: 130),
+              Duration(milliseconds: showWideShowcase ? 420 : 300),
             ),
-            curve: Curves.easeOutCubic,
-            child: cardContent,
+            curve: showWideShowcase
+                ? Curves.easeOutQuart
+                : Curves.easeInOutCubic,
+            builder: (context, t, _) {
+              final curWidth = lerpDouble(collapsedW!, expandedW, t)!;
+              final outerRadius = lerpDouble(10.0, 14.0, t)!;
+              final innerRadius = (outerRadius - 1.5).clamp(4.0, 14.0);
+              final posterOpacity = (1.0 - t * 1.45).clamp(0.0, 1.0);
+              final showcaseOpacity = ((t - 0.15) / 0.85).clamp(0.0, 1.0);
+              final infoOpacity = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
+              final hoverScale =
+                  (!isAndroid && active) ? (1.0 + 0.028 * (1.0 - t)) : 1.0;
+
+              final card = Container(
+                width: curWidth,
+                decoration: BoxDecoration(
+                  color: Color.lerp(
+                    AppColors.surface,
+                    AppColors.surfaceElevated,
+                    t,
+                  ),
+                  borderRadius: BorderRadius.circular(outerRadius),
+                  border: Border.all(
+                    color: active
+                        ? Colors.white.withValues(alpha: lerpDouble(0.92, 0.82, t)!)
+                        : Colors.white.withValues(alpha: 0.06),
+                    width: active ? 2.0 : 1.0,
+                  ),
+                  boxShadow: (!isAndroid && (active || t > 0.02))
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: lerpDouble(0.54, 0.74, t)!,
+                            ),
+                            blurRadius: lerpDouble(18.0, 30.0, t)!,
+                            offset: Offset(0, lerpDouble(8.0, 14.0, t)!),
+                          ),
+                        ]
+                      : null,
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(innerRadius),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Layer 1: Pure poster (fades out smoothly during expansion)
+                      if (posterOpacity > 0.01)
+                        Opacity(
+                          opacity: posterOpacity,
+                          child: _buildPurePoster(
+                            active: active,
+                            showInlineOverlay: false,
+                            posterCacheW: posterCacheW,
+                            isAndroid: isAndroid,
+                          ),
+                        ),
+
+                      // Layer 2: Widescreen backdrop + metadata (rendered at full expanded
+                      // width inside Fitted/OverflowBox so text NEVER squishes/reflows mid-animation)
+                      if (showcaseOpacity > 0.01)
+                        Opacity(
+                          opacity: showcaseOpacity,
+                          child: OverflowBox(
+                            alignment: Alignment.topLeft,
+                            minWidth: expandedW - 4,
+                            maxWidth: expandedW - 4,
+                            child: _buildExpandedShowcase(
+                              hasBackdrop: hasBackdrop,
+                              hasLogo: hasLogo,
+                              backdropCacheW: backdropCacheW,
+                              isAndroid: isAndroid,
+                              infoRevealT: infoOpacity,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              );
+
+              if (isAndroid) return card;
+              return Transform.scale(scale: hoverScale, child: card);
+            },
           );
         },
       ),
     );
   }
 
-  String _buildExpandedMetaLine() {
-    final parts = <String>[];
-    if (widget.genres != null && widget.genres!.isNotEmpty) {
-      parts.add(
-        widget.genres!.split(',').take(2).map((e) => e.trim()).join(', '),
-      );
-    }
-    if (widget.year != null) parts.add('${widget.year}');
-    if (widget.topCenterPill != null && widget.topCenterPill!.isNotEmpty) {
-      parts.add(widget.topCenterPill!);
-    }
-    if (widget.subtitleExtra != null && widget.subtitleExtra!.isNotEmpty) {
-      parts.add(widget.subtitleExtra!);
-    }
-    return parts.join('  •  ');
+  Widget _buildPurePoster({
+    required bool active,
+    required bool showInlineOverlay,
+    required int posterCacheW,
+    required bool isAndroid,
+  }) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (widget.posterUrl != null && widget.posterUrl!.startsWith('http'))
+          CachedNetworkImage(
+            imageUrl: widget.posterUrl!,
+            fit: BoxFit.cover,
+            alignment: Alignment.center,
+            memCacheWidth: posterCacheW,
+            maxWidthDiskCache: posterCacheW,
+            filterQuality: isAndroid ? FilterQuality.low : FilterQuality.medium,
+            fadeInDuration: isAndroid
+                ? Duration.zero
+                : const Duration(milliseconds: 140),
+            fadeOutDuration: Duration.zero,
+            placeholder: (_, _) => _PosterFallback(title: widget.title),
+            errorWidget: (_, _, _) => _PosterFallback(title: widget.title),
+          )
+        else
+          _PosterFallback(title: widget.title),
+
+        // Subtle favorite button only on hover/focus or if saved
+        if (active || widget.isFavorite)
+          Positioned(
+            right: 7,
+            top: 7,
+            child: GestureDetector(
+              onTap: widget.onToggleFavorite,
+              child: Container(
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.62),
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.16),
+                  ),
+                ),
+                child: Icon(
+                  widget.isFavorite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                  size: 14,
+                  color: widget.isFavorite ? AppColors.onAirRed : AppColors.ink,
+                ),
+              ),
+            ),
+          ),
+
+        // In fixed-width Explorer grid, smoothly slide info inside the card on dwell
+        if (showInlineOverlay)
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.0, 0.30, 0.65, 1.0],
+                  colors: [
+                    Colors.transparent,
+                    AppColors.canvas.withValues(alpha: 0.45),
+                    AppColors.canvas.withValues(alpha: 0.90),
+                    AppColors.canvas.withValues(alpha: 0.97),
+                  ],
+                ),
+              ),
+              child: Align(
+                alignment: Alignment.bottomLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(11, 10, 11, 11),
+                  child: _CardMetadataFooter(
+                    title: widget.title,
+                    showTitle: true,
+                    year: widget.year,
+                    rating: widget.rating,
+                    genres: widget.genres,
+                    subtitleExtra: widget.subtitleExtra,
+                    extraTag: widget.topCenterPill,
+                    plot: widget.plot,
+                    maxPlotLines: 2,
+                    compact: true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        if (widget.watchProgress > 0)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: LinearProgressIndicator(
+              value: widget.watchProgress,
+              minHeight: 3,
+              backgroundColor: Colors.white24,
+              valueColor: const AlwaysStoppedAnimation<Color>(AppColors.ink),
+            ),
+          ),
+      ],
+    );
   }
 
-  String _buildSubline() {
-    final parts = <String>[];
-    if (widget.year != null) parts.add('${widget.year}');
-    if (widget.subtitleExtra != null && widget.subtitleExtra!.isNotEmpty) {
-      parts.add(widget.subtitleExtra!);
-    }
-    if (widget.rankNumber == null &&
-        widget.topCenterPill != null &&
-        widget.topCenterPill!.isNotEmpty) {
-      parts.add(widget.topCenterPill!);
-    }
-    return parts.isEmpty ? ' ' : parts.join('   ');
+  Widget _buildExpandedShowcase({
+    required bool hasBackdrop,
+    required bool hasLogo,
+    required int backdropCacheW,
+    required bool isAndroid,
+    double infoRevealT = 1.0,
+  }) {
+    final artUrl = hasBackdrop ? widget.backdropUrl : widget.posterUrl;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Top cinema backdrop (melts seamlessly into AppColors.surfaceElevated)
+        Expanded(
+          flex: 11,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (artUrl != null && artUrl.startsWith('http'))
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 2,
+                  child: CachedNetworkImage(
+                    imageUrl: artUrl,
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.35),
+                    memCacheWidth: backdropCacheW,
+                    filterQuality:
+                        isAndroid ? FilterQuality.low : FilterQuality.medium,
+                    fadeInDuration: Duration.zero,
+                    fadeOutDuration: Duration.zero,
+                    placeholder: (_, _) =>
+                        const ColoredBox(color: AppColors.surfaceElevated),
+                    errorWidget: (_, _, _) =>
+                        const ColoredBox(color: AppColors.surfaceElevated),
+                  ),
+                )
+              else
+                const ColoredBox(color: AppColors.surfaceElevated),
+
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.42, 0.84, 1.0],
+                    colors: [
+                      Colors.black.withValues(alpha: 0.12),
+                      Colors.transparent,
+                      AppColors.surfaceElevated.withValues(alpha: 0.90),
+                      AppColors.surfaceElevated,
+                    ],
+                  ),
+                ),
+              ),
+
+              // Favorite button top-right
+              Positioned(
+                right: 10,
+                top: 10,
+                child: GestureDetector(
+                  onTap: widget.onToggleFavorite,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.56),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.18),
+                      ),
+                    ),
+                    child: Icon(
+                      widget.isFavorite
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      size: 15,
+                      color:
+                          widget.isFavorite ? AppColors.onAirRed : AppColors.ink,
+                    ),
+                  ),
+                ),
+              ),
+
+              if (hasLogo)
+                Positioned(
+                  left: 14,
+                  right: 52,
+                  bottom: 6,
+                  child: Opacity(
+                    opacity: infoRevealT,
+                    child: Transform.translate(
+                      offset: Offset(0, (1.0 - infoRevealT) * 6),
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 40,
+                            maxWidth: 230,
+                          ),
+                          child: CachedNetworkImage(
+                            imageUrl: widget.logoUrl!,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.bottomLeft,
+                            memCacheHeight: 110,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            placeholder: (_, _) => const SizedBox.shrink(),
+                            errorWidget: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // Bottom info area (bounded via Expanded so RenderFlex overflow is impossible)
+        Expanded(
+          flex: 9,
+          child: Opacity(
+            opacity: infoRevealT,
+            child: Transform.translate(
+              offset: Offset(0, (1.0 - infoRevealT) * 8),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+                child: ClipRect(
+                  child: _CardMetadataFooter(
+                    title: widget.title,
+                    showTitle: !hasLogo,
+                    year: widget.year,
+                    rating: widget.rating,
+                    genres: widget.genres,
+                    subtitleExtra: widget.subtitleExtra,
+                    extraTag: widget.topCenterPill,
+                    plot: widget.plot,
+                    maxPlotLines: hasLogo ? 3 : 2,
+                    compact: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+
+        if (widget.watchProgress > 0)
+          LinearProgressIndicator(
+            value: widget.watchProgress,
+            minHeight: 3,
+            backgroundColor: Colors.white12,
+            valueColor: const AlwaysStoppedAnimation<Color>(AppColors.ink),
+          ),
+      ],
+    );
+  }
+}
+
+/// Reusable editorial metadata block displayed inside an expanded poster or
+/// landscape card (never as a separate floating bubble).
+class _CardMetadataFooter extends StatelessWidget {
+  final String title;
+  final bool showTitle;
+  final int? year;
+  final double? rating;
+  final String? genres;
+  final String? subtitleExtra;
+  final String? extraTag;
+  final String? plot;
+  final int maxPlotLines;
+  final bool compact;
+
+  const _CardMetadataFooter({
+    required this.title,
+    required this.showTitle,
+    this.year,
+    this.rating,
+    this.genres,
+    this.subtitleExtra,
+    this.extraTag,
+    this.plot,
+    this.maxPlotLines = 2,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final localizedGenres = MediaMetadataService.localizeGenresToSpanish(genres);
+    final cleanGenres = (localizedGenres != null && localizedGenres.trim().isNotEmpty)
+        ? localizedGenres
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .take(3)
+            .join(', ')
+        : null;
+    final cleanPlot = plot?.trim();
+    final cleanTag = extraTag?.trim();
+    final cleanPlatform = subtitleExtra?.trim();
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showTitle) ...[
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: compact ? 13 : 15,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
+              color: AppColors.ink,
+              height: 1.15,
+            ),
+          ),
+          const SizedBox(height: 5),
+        ],
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (rating != null)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.star_rounded,
+                    size: 13,
+                    color: AppColors.signalAmber,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    rating!.toStringAsFixed(1),
+                    style: const TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                      color: AppColors.ink,
+                    ),
+                  ),
+                ],
+              ),
+            if (year != null)
+              Text(
+                '$year',
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                  color: AppColors.inkSecondary,
+                ),
+              ),
+            if (cleanTag != null && cleanTag.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.11),
+                  borderRadius: BorderRadius.circular(AppRadii.xs),
+                ),
+                child: Text(
+                  cleanTag,
+                  style: const TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                    color: AppColors.ink,
+                  ),
+                ),
+              ),
+            if (!compact && cleanPlatform != null && cleanPlatform.isNotEmpty)
+              Text(
+                cleanPlatform,
+                style: const TextStyle(
+                  fontFamily: AppFonts.sans,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.inkSecondary,
+                ),
+              ),
+          ],
+        ),
+        if (cleanGenres != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            cleanGenres,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: AppColors.inkMuted,
+            ),
+          ),
+        ],
+        if (cleanPlot != null && cleanPlot.isNotEmpty) ...[
+          const SizedBox(height: 5),
+          Text(
+            cleanPlot,
+            maxLines: maxPlotLines,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 12,
+              height: 1.35,
+              color: AppColors.inkSecondary,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Public wrapper so [LandscapeShowcaseCard] and [VodSimilarPoster] can share
+/// the exact same inline metadata typography without floating overlays.
+class VodInlineMetadataFooter extends StatelessWidget {
+  final String title;
+  final bool showTitle;
+  final int? year;
+  final double? rating;
+  final String? genres;
+  final String? subtitleExtra;
+  final String? extraTag;
+  final String? plot;
+  final int maxPlotLines;
+  final bool compact;
+
+  const VodInlineMetadataFooter({
+    super.key,
+    required this.title,
+    required this.showTitle,
+    this.year,
+    this.rating,
+    this.genres,
+    this.subtitleExtra,
+    this.extraTag,
+    this.plot,
+    this.maxPlotLines = 2,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return _CardMetadataFooter(
+      title: title,
+      showTitle: showTitle,
+      year: year,
+      rating: rating,
+      genres: genres,
+      subtitleExtra: subtitleExtra,
+      extraTag: extraTag,
+      plot: plot,
+      maxPlotLines: maxPlotLines,
+      compact: compact,
+    );
   }
 }
 

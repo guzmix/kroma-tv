@@ -669,7 +669,10 @@ try {
     // (launching powershell.exe directly with ProcessStartMode.detached crashes on startup).
     return Process.start(
       'cmd.exe',
-      ['/d', '/c', cmdFileName],
+      // Prefix with `.\` so cmd.exe resolves the batch file relative to its
+      // working directory even when that path contains non-ASCII characters
+      // (e.g. `C:\Users\Adrián\...`), where a bare filename lookup fails.
+      ['/d', '/c', '.\\$cmdFileName'],
       workingDirectory: workDir,
       mode: ProcessStartMode.detached,
     );

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import '../../core/utils/channel_name_normalizer.dart';
+import '../models/vod_item.dart';
 
 /// Minimal popularity signal contract consumed by [VodTaxonomy.selectLatestQuality].
 /// Implemented by `PopularReleaseEntry` so callers can pass entries directly.
@@ -58,6 +59,178 @@ class VodTaxonomy {
   static const double latestSeriesMinRating = 7.0;
   static const double latestSeriesFallbackMinRating = 6.5;
   static const int latestPrimaryLookbackYears = 2;
+
+  static final RegExp _imdbIdValidRe = RegExp(r'^tt\d+$', caseSensitive: false);
+  static final RegExp _movieVariantNoiseRe = RegExp(
+    r'(?:^|[\s\[\(\|\-–—_:/·•])(?:'
+    r'4k|uhd|2160p?|fhd|1080[pi]?|full\s*hd|hd|720p?|sd|480p?|'
+    r'hdr10\+?|hdr|dolby\s*vision|dv|hevc|h\.?265|x265|h\.?264|x264|av1|'
+    r'remux|bluray|blu[\s\-]?ray|bdrip|brrip|web[\s\-]?dl|webrip|dvdrip|'
+    r'cam|hdcam|ts|hdts|telesync|tc|screener|scr|r5|'
+    r'dual|multi|castellano|cast|esp|es|latino|lat|vose|sub|subtitulada|vo|ing|eng|fr|it|de|'
+    r'3d|imax|extended|extendida|unrated|directors?\s*cut|atmos|dts'
+    r')(?=$|[\s\]\)\|\-–—_:/·•])',
+    caseSensitive: false,
+  );
+  static final RegExp _movieYearTokenRe = RegExp(
+    r'[\(\[\s]*(?:19|20)\d{2}[\)\]\s]*$',
+  );
+  static final RegExp _tier4kRe = RegExp(
+    r'(?<![a-z0-9])(4k|uhd|2160p?|remux)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierHdrRe = RegExp(
+    r'(?<![a-z0-9])(hdr|hdr10|dolby\s*vision|dv)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierFhdRe = RegExp(
+    r'(?<![a-z0-9])(fhd|1080[pi]?|full\s*hd|bluray|blu[\s\-]?ray|bdrip|brrip)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierHevcRe = RegExp(
+    r'(?<![a-z0-9])(hevc|h\.?265|x265)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierHdRe = RegExp(
+    r'(?<![a-z0-9])(hd|720p?|web[\s\-]?dl|webrip)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierSdRe = RegExp(
+    r'(?<![a-z0-9])(sd|480p?|dvdrip)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _tierCamRe = RegExp(
+    r'(?<![a-z0-9])(cam|hdcam|ts|hdts|telesync|tc|screener|scr)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _langCastRe = RegExp(
+    r'(?<![a-z0-9])(dual|castellano|cast|esp|es)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _langVoseRe = RegExp(
+    r'(?<![a-z0-9])(vose|sub|subtitulada)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+  static final RegExp _langLatRe = RegExp(
+    r'(?<![a-z0-9])(latino|lat)(?![a-z0-9])',
+    caseSensitive: false,
+  );
+
+  /// Canonical deduplication key for a movie that collapses duplicate Xtream
+  /// quality/language copies (e.g. `4K`, `FHD`, `VOSE`, `ES | ...`) into one
+  /// logical film entry.
+  static String canonicalMovieDedupeKey(VodItem item) {
+    final imdb = item.imdbId?.trim().toLowerCase() ?? '';
+    if (imdb.isNotEmpty && _imdbIdValidRe.hasMatch(imdb)) {
+      return 'imdb:$imdb';
+    }
+    var base = item.cleanTitle.isNotEmpty ? item.cleanTitle : item.title;
+    base = base
+        .replaceAll(_movieVariantNoiseRe, ' ')
+        .replaceAll(_movieYearTokenRe, ' ')
+        .trim();
+    final norm = ChannelNameNormalizer.normalize(base);
+    if (norm.isNotEmpty) {
+      return 'title:$norm|${item.year ?? ""}';
+    }
+    if (item.normalizedTitle.isNotEmpty) {
+      return 'norm:${item.normalizedTitle}|${item.year ?? ""}';
+    }
+    return 'id:${item.id ?? item.streamUrl}';
+  }
+
+  /// Scores an Xtream movie variant by stream quality so deduplication always
+  /// picks the best available copy (`4K/UHD > FHD/1080p > HD/720p > SD > CAM`).
+  static int movieQualityPriority(VodItem item) {
+    final text = '${item.title} ${item.groupName}';
+    var score = 0;
+
+    if (_tierCamRe.hasMatch(text)) {
+      score -= 320;
+    } else if (_tier4kRe.hasMatch(text)) {
+      score += 420;
+    } else if (_tierFhdRe.hasMatch(text)) {
+      score += 310;
+    } else if (_tierSdRe.hasMatch(text)) {
+      score += 110;
+    } else if (_tierHdRe.hasMatch(text)) {
+      score += 210;
+    } else {
+      // Untagged Xtream entries are usually standard 1080p/720p releases.
+      score += 230;
+    }
+
+    if (_tierHdrRe.hasMatch(text)) score += 30;
+    if (_tierHevcRe.hasMatch(text)) score += 25;
+
+    if (_langCastRe.hasMatch(text)) {
+      score += 20;
+    } else if (_langVoseRe.hasMatch(text)) {
+      score -= 25;
+    } else if (_langLatRe.hasMatch(text)) {
+      score -= 15;
+    }
+
+    if (item.streamUrl.toLowerCase().endsWith('.mkv')) score += 10;
+
+    if (item.watchProgress > 0 || item.isFavorite) score += 12;
+    if (item.posterUrl != null && item.posterUrl!.startsWith('http')) {
+      score += 6;
+    }
+    if (item.backdropUrl != null && item.backdropUrl!.startsWith('http')) {
+      score += 6;
+    }
+    if (item.rating != null && item.rating! > 0) score += 4;
+    return score;
+  }
+
+  /// Deduplicates [items] by [canonicalMovieDedupeKey], keeping the highest
+  /// quality variant for each movie while preserving the first-seen ordering
+  /// of logical movies.
+  static List<VodItem> dedupeMoviesBestQuality(List<VodItem> items) {
+    if (items.length <= 1) return items;
+    final bestByKey = <String, ({int index, int quality, VodItem item})>{};
+    final order = <String>[];
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final key = canonicalMovieDedupeKey(item);
+      final quality = movieQualityPriority(item);
+      final existing = bestByKey[key];
+      if (existing == null) {
+        order.add(key);
+        bestByKey[key] = (index: i, quality: quality, item: item);
+      } else {
+        final replace = quality > existing.quality ||
+            (quality == existing.quality &&
+                item.rankScore > existing.item.rankScore);
+        if (replace) {
+          // Preserve rich metadata/resume/favorite if the lower-quality copy had it.
+          final merged = item.copyWith(
+            imdbId: (item.imdbId != null && item.imdbId!.isNotEmpty)
+                ? item.imdbId
+                : existing.item.imdbId,
+            posterUrl: (item.posterUrl != null && item.posterUrl!.isNotEmpty)
+                ? item.posterUrl
+                : existing.item.posterUrl,
+            backdropUrl:
+                (item.backdropUrl != null && item.backdropUrl!.isNotEmpty)
+                    ? item.backdropUrl
+                    : existing.item.backdropUrl,
+            rating: item.rating ?? existing.item.rating,
+            imdbRating: item.imdbRating ?? existing.item.imdbRating,
+            tmdbRating: item.tmdbRating ?? existing.item.tmdbRating,
+            plot: (item.plot != null && item.plot!.isNotEmpty)
+                ? item.plot
+                : existing.item.plot,
+          );
+          bestByKey[key] = (index: existing.index, quality: quality, item: merged);
+        }
+      }
+    }
+
+    return [for (final key in order) bestByKey[key]!.item];
+  }
   static const int latestFallbackLookbackYears = 4;
   static const int latestMinDesiredCount = 6;
   static const int latestMaxAnimationCount = 2;

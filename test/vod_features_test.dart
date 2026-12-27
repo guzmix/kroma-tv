@@ -920,7 +920,7 @@ void main() {
 
         // 1. Right-click on episode 1 -> mark as watched
         await tester.tap(
-          find.text('T01 · E01'),
+          find.text('T1 E1'),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettle();
@@ -947,7 +947,7 @@ void main() {
 
         // 2. Focus episode 1 and hold Select/Enter (~500ms) -> unmark as watched
         //    Releasing Select must NOT trigger playback!
-        final ep1El = tester.element(find.text('T01 · E01'));
+        final ep1El = tester.element(find.text('T1 E1'));
         Focus.of(ep1El).requestFocus();
         await tester.pumpAndSettle();
 
@@ -1059,7 +1059,7 @@ void main() {
         await tester.tap(find.text('Temporada 2'));
         await tester.pumpAndSettle();
         await tester.tap(
-          find.text('T02 · E01'),
+          find.text('T2 E1'),
           buttons: kSecondaryMouseButton,
         );
         await tester.pumpAndSettle();
@@ -1392,7 +1392,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefPreset,
-            isExternalMovie: false,
             tracks: emptySubTracks,
             selection: selEmpty,
           ),
@@ -1406,7 +1405,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefPreset,
-            isExternalMovie: false,
             tracks: onlyEnglishSubTracks,
             selection: selPartial,
           ),
@@ -1420,7 +1418,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefPreset,
-            isExternalMovie: false,
             tracks: fullTracks,
             selection: selFull,
           ),
@@ -1433,7 +1430,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefManual,
-            isExternalMovie: false,
             tracks: emptySubTracks,
             selection: selManualEmpty,
           ),
@@ -1445,7 +1441,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefManual,
-            isExternalMovie: false,
             tracks: fullTracks,
             selection: selManualFull,
           ),
@@ -1458,7 +1453,6 @@ void main() {
         expect(
           VodTrackMatcher.canLockAutoSubtitleSelection(
             seriesPref: prefNoSubs,
-            isExternalMovie: false,
             tracks: emptySubTracks,
             selection: selNoSubs,
           ),
@@ -1570,6 +1564,201 @@ void main() {
           [epMisaligned2, epMisaligned3, epMisaligned3Dup, epMisaligned4],
         );
         expect(nextSkippingDup?.id, epMisaligned4.id);
+      },
+    );
+
+    test(
+      'resolveSeriesContinueItem & replaceSeries propagate series imdbId, backdrop, and Spanish metadata to Continue Watching',
+      () {
+        const ep1Watched = VodItem(
+          id: 1,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Mindhunter S01E01',
+          cleanTitle: 'Mindhunter',
+          normalizedTitle: 'mindhunter',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/mh/s1e1.mkv',
+          seriesName: 'Mindhunter',
+          seasonNumber: 1,
+          episodeNumber: 1,
+          isWatched: true,
+          lastWatchedMs: 9000,
+          imdbId: 'tt5290382',
+          backdropUrl: 'https://img.example/mindhunter-bg.jpg',
+          year: 2017,
+          rating: 8.6,
+          genres: 'Crime, Drama',
+          plot: 'Dos agentes del FBI entrevistan a asesinos en serie.',
+          metadataFetched: true,
+        );
+        const ep2Next = VodItem(
+          id: 2,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'Mindhunter S01E02',
+          cleanTitle: 'Mindhunter',
+          normalizedTitle: 'mindhunter',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/mh/s1e2.mkv',
+          seriesName: 'Mindhunter',
+          seasonNumber: 1,
+          episodeNumber: 2,
+          resumePositionSec: 0,
+          isWatched: false,
+        );
+
+        final resolved = VodSeriesProgressHelper.resolveSeriesContinueItem([
+          ep1Watched,
+          ep2Next,
+        ]);
+        expect(resolved, isNotNull);
+        expect(resolved!.id, ep2Next.id);
+        expect(resolved.imdbId, 'tt5290382');
+        expect(resolved.backdropUrl, 'https://img.example/mindhunter-bg.jpg');
+        expect(resolved.rating, 8.6);
+        expect(resolved.year, 2017);
+        expect(resolved.genres, 'Crime, Drama');
+        expect(resolved.metadataFetched, isTrue);
+
+        // Also verify VodHomeData.replaceSeries hydrates an unenriched continueWatching item
+        const bareEp = VodItem(
+          id: 3,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'El mentalista S06E09',
+          cleanTitle: 'El mentalista',
+          normalizedTitle: 'elmentalista',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/mentalist/s6e9.mkv',
+          seriesName: 'El mentalista',
+          seasonNumber: 6,
+          episodeNumber: 9,
+          resumePositionSec: 600,
+          durationSec: 2700,
+          lastWatchedMs: 12000,
+        );
+        const home = VodHomeData(continueWatching: [bareEp]);
+        const enrichedSummary = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'El mentalista',
+          normalizedTitle: 'elmentalista',
+          groupName: 'Series',
+          imdbId: 'tt1196946',
+          backdropUrl: 'https://img.example/mentalist-bg.jpg',
+          year: 2008,
+          rating: 8.2,
+          genres: 'Crime, Mystery',
+          plot: 'Patrick Jane colabora con el CBI.',
+          metadataFetched: true,
+          seasonCount: 7,
+          episodeCount: 151,
+        );
+
+        final updatedHome = home.replaceSeries(enrichedSummary);
+        expect(updatedHome.continueWatching, hasLength(1));
+        final patched = updatedHome.continueWatching.single;
+        expect(patched.imdbId, 'tt1196946');
+        expect(patched.backdropUrl, 'https://img.example/mentalist-bg.jpg');
+        expect(patched.rating, 8.2);
+        expect(patched.year, 2008);
+        expect(patched.genres, 'Crime, Mystery');
+        expect(patched.plot, 'Patrick Jane colabora con el CBI.');
+        // Episode playback progress is preserved untouched
+        expect(patched.seasonNumber, 6);
+        expect(patched.episodeNumber, 9);
+        expect(patched.resumePositionSec, 600);
+        expect(patched.lastWatchedMs, 12000);
+      },
+    );
+
+    testWidgets(
+      'ContinueWatchingCard uses official logo without UI-font overlay and reveals localized metadata after 3s keyboard dwell',
+      (tester) async {
+        tester.view.physicalSize = const Size(1440, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        const withLogo = VodItem(
+          id: 10,
+          playlistId: 1,
+          contentType: MediaContentType.series,
+          title: 'MINDHUNTER S02E01',
+          cleanTitle: 'MINDHUNTER',
+          normalizedTitle: 'mindhunter',
+          groupName: 'Series',
+          streamUrl: 'https://vod.example/mh/s2e1.mkv',
+          seriesName: 'MINDHUNTER',
+          seasonNumber: 2,
+          episodeNumber: 1,
+          resumePositionSec: 0,
+          isWatched: false,
+          lastWatchedMs: 5000,
+          imdbId: 'tt5290382',
+          year: 2017,
+          rating: 8.6,
+          genres: 'Crime, Drama',
+          plot: 'Dos agentes del FBI estudian la mente criminal.',
+          metadataFetched: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                height: 236,
+                child: ContinueWatchingCard(
+                  item: withLogo,
+                  onTap: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // With an official imdbId logo, UI-font title is NOT stamped over the artwork or duplicated
+        expect(find.text('MINDHUNTER'), findsNothing);
+        expect(find.text('T02 · E01'), findsOneWidget);
+        expect(find.text('Siguiente · 0:00'), findsOneWidget);
+        // Dwell metadata is NOT visible before 3s
+        expect(
+          find.text('Dos agentes del FBI estudian la mente criminal.'),
+          findsNothing,
+        );
+
+        // Focus via keyboard/D-Pad (Tab) and wait 3 seconds for dwell reveal
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 2500));
+        expect(
+          find.text('Dos agentes del FBI estudian la mente criminal.'),
+          findsNothing,
+        );
+
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump(const Duration(milliseconds: 450));
+        expect(find.text('8.6'), findsOneWidget);
+        expect(find.text('2017'), findsOneWidget);
+        expect(find.text('Crimen, Drama'), findsOneWidget);
+        expect(
+          find.text('Dos agentes del FBI estudian la mente criminal.'),
+          findsOneWidget,
+        );
+        // Still no duplicate UI-font title when official logo is present
+        expect(find.text('MINDHUNTER'), findsNothing);
+
+        // Unfocus cleanly collapses the dwell details
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(
+          find.text('Dos agentes del FBI estudian la mente criminal.'),
+          findsNothing,
+        );
       },
     );
   });

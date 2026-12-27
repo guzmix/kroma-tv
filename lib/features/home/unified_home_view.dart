@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show lerpDouble;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
@@ -15,11 +16,16 @@ import '../../data/models/epg_program.dart';
 import '../../data/models/sport_event.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/live_movies_epg_service.dart';
+import '../../data/services/vod_taxonomy.dart';
 import '../../player/iptv_player_controller.dart';
 import '../mobile/mobile_theme.dart';
 import '../sports/sports_provider.dart';
 import '../sports/sports_tab_view.dart';
 import '../sports/widgets/sports_visual_widgets.dart';
+import '../vod/vod_detail_logic.dart';
+import '../vod/widgets/vod_detail_widgets.dart';
+import '../vod/widgets/vod_nuvio_shelves.dart';
+import '../vod/widgets/vod_poster_card.dart';
 import 'home_live_movies_provider.dart';
 
 class _HomePalette {
@@ -272,8 +278,11 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
         SliverToBoxAdapter(
           child: _HomeContinueWatchingSection(
             isMobile: widget.isMobile,
+            autoLoad: widget.autoLoad,
             palette: palette,
             onResumeVod: widget.onResumeVod,
+            onSelectMovie: widget.onSelectMovie,
+            onSelectSeries: widget.onSelectSeries,
           ),
         ),
 
@@ -307,20 +316,34 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
           ),
         ),
 
-        // 5. Películas en Xtream (isolated rebuilds)
+        // 5. Últimas novedades curadas (películas + series de calidad)
+        SliverToBoxAdapter(
+          child: _HomeLatestQualitySection(
+            isMobile: widget.isMobile,
+            autoLoad: widget.autoLoad,
+            palette: palette,
+            onSelectMovie: widget.onSelectMovie,
+            onSelectSeries: widget.onSelectSeries,
+            onSeeAllMovies: widget.onSeeAllMovies,
+          ),
+        ),
+
+        // 6. Películas en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
           child: _HomeTopMoviesSection(
             isMobile: widget.isMobile,
+            autoLoad: widget.autoLoad,
             palette: palette,
             onSelectMovie: widget.onSelectMovie,
             onSeeAllMovies: widget.onSeeAllMovies,
           ),
         ),
 
-        // 6. Series en Xtream (isolated rebuilds)
+        // 7. Series en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
           child: _HomeTopSeriesSection(
             isMobile: widget.isMobile,
+            autoLoad: widget.autoLoad,
             palette: palette,
             onSelectSeries: widget.onSelectSeries,
             onSeeAllSeries: widget.onSeeAllSeries,
@@ -416,7 +439,7 @@ class _HomeHeroSection extends ConsumerWidget {
     }
 
     return Padding(
-      padding: EdgeInsets.only(bottom: isMobile ? 18 : 24),
+      padding: EdgeInsets.only(bottom: isMobile ? 18 : 22),
       child: _HomeFocusUpGuard(
         onMoveUp: isMobile ? null : onFocusHeader,
         child: _HomeHeroCarousel(
@@ -428,6 +451,15 @@ class _HomeHeroSection extends ConsumerWidget {
           onSelectMovie: onSelectMovie,
           onSelectSeries: onSelectSeries,
           onResumeVod: onResumeVod,
+          onOpenContinueInfo: (vod) async {
+            if (vod.contentType == MediaContentType.series) {
+              final ctrl = ref.read(kromaControllerProvider.notifier);
+              final summary = await ctrl.resolveSeriesForVodItem(vod);
+              onSelectSeries(summary);
+            } else {
+              onSelectMovie(vod);
+            }
+          },
         ),
       ),
     );
@@ -436,13 +468,19 @@ class _HomeHeroSection extends ConsumerWidget {
 
 class _HomeContinueWatchingSection extends ConsumerWidget {
   final bool isMobile;
+  final bool autoLoad;
   final _HomePalette palette;
   final ValueChanged<VodItem> onResumeVod;
+  final ValueChanged<VodItem> onSelectMovie;
+  final ValueChanged<SeriesSummary> onSelectSeries;
 
   const _HomeContinueWatchingSection({
     required this.isMobile,
+    required this.autoLoad,
     required this.palette,
     required this.onResumeVod,
+    required this.onSelectMovie,
+    required this.onSelectSeries,
   });
 
   @override
@@ -462,9 +500,13 @@ class _HomeContinueWatchingSection extends ConsumerWidget {
 
     if (continueWatching.isEmpty) return const SizedBox.shrink();
 
+    final ctrl = ref.read(kromaControllerProvider.notifier);
     final visible = continueWatching
         .take(PlatformCapabilities.isAndroidTv ? 10 : 12)
         .toList(growable: false);
+    final railHeight = isMobile
+        ? 166.0
+        : (PlatformCapabilities.isAndroid ? 220.0 : 252.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -475,22 +517,46 @@ class _HomeContinueWatchingSection extends ConsumerWidget {
           ink: palette.ink,
           inkSecondary: palette.inkSecondary,
         ),
-        SizedBox(
-          height: isMobile ? 162 : 182,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-            itemCount: visible.length,
-            separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
-            itemBuilder: (_, index) => _HomeContinueCard(
-              item: visible[index],
-              isMobile: isMobile,
+        _HomeHorizontalRail(
+          height: railHeight,
+          isMobile: isMobile,
+          horizontalPadding: palette.horizontalPad,
+          itemSpacing: isMobile ? 12 : 16,
+          itemScrollStep: 640,
+          itemCount: visible.length,
+          itemBuilder: (_, index) {
+            final item = visible[index];
+            if (!isMobile) {
+              return ContinueWatchingCard(
+                item: item,
+                onTap: () => onResumeVod(item),
+                onPlayFromStart: () =>
+                    ctrl.playVod(item, startFromBeginning: true),
+                onMoreInfo: () async {
+                  if (item.contentType == MediaContentType.series) {
+                    final summary = await ctrl.resolveSeriesForVodItem(item);
+                    onSelectSeries(summary);
+                  } else {
+                    onSelectMovie(item);
+                  }
+                },
+                onRemove: () => ctrl.removeFromContinueWatching(item),
+                onNeedMetadata: autoLoad
+                    ? () => ctrl.enrichContinueWatchingItemIfNeeded(item)
+                    : null,
+              );
+            }
+            return _HomeContinueCard(
+              item: item,
               ink: palette.ink,
               inkSecondary: palette.inkSecondary,
               accent: palette.accent,
-              onTap: () => onResumeVod(visible[index]),
-            ),
-          ),
+              onTap: () => onResumeVod(item),
+              onNeedMetadata: autoLoad
+                  ? () => ctrl.enrichContinueWatchingItemIfNeeded(item)
+                  : null,
+            );
+          },
         ),
         SizedBox(height: isMobile ? 22 : 28),
       ],
@@ -540,6 +606,10 @@ class _HomeSportsSection extends ConsumerWidget {
     ].take(PlatformCapabilities.isAndroidTv ? 12 : 14).toList(growable: false);
     if (railSports.isEmpty) return const SizedBox.shrink();
 
+    final railHeight = isMobile
+        ? 198.0
+        : (PlatformCapabilities.isAndroid ? 240.0 : 256.0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -555,25 +625,23 @@ class _HomeSportsSection extends ConsumerWidget {
           inkSecondary: palette.inkSecondary,
           onTapMore: onSeeAllSports,
         ),
-        SizedBox(
-          height: isMobile ? 236 : 254,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-            itemCount: railSports.length,
-            separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
-            itemBuilder: (_, index) => _HomeSportRailCard(
-              event: railSports[index],
-              isMobile: isMobile,
-              nowLocal: nowLocal,
-              surface: palette.surface,
-              hairline: palette.hairline,
-              ink: palette.ink,
-              inkSecondary: palette.inkSecondary,
-              inkMuted: palette.inkMuted,
-              accent: palette.accent,
-              onTap: () => onPlaySport(railSports[index]),
-            ),
+        _HomeHorizontalRail(
+          height: railHeight,
+          isMobile: isMobile,
+          horizontalPadding: palette.horizontalPad,
+          itemSpacing: isMobile ? 12 : 16,
+          itemScrollStep: 640,
+          itemCount: railSports.length,
+          itemBuilder: (_, index) => _HomeSportRailCard(
+            event: railSports[index],
+            isMobile: isMobile,
+            nowLocal: nowLocal,
+            hairline: palette.hairline,
+            hairlineStrong: palette.hairlineStrong,
+            ink: palette.ink,
+            inkMuted: palette.inkMuted,
+            accent: palette.accent,
+            onTap: () => onPlaySport(railSports[index]),
           ),
         ),
         SizedBox(height: isMobile ? 22 : 28),
@@ -603,6 +671,10 @@ class _HomeLiveMoviesSection extends ConsumerWidget {
     if (liveTvMovies.isEmpty) return const SizedBox.shrink();
 
     final nowLocal = DateTime.now();
+    final railHeight = isMobile
+        ? 178.0
+        : (PlatformCapabilities.isAndroid ? 222.0 : 254.0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -614,26 +686,25 @@ class _HomeLiveMoviesSection extends ConsumerWidget {
           inkSecondary: palette.inkSecondary,
           onTapMore: onSeeAllTv,
         ),
-        SizedBox(
-          height: isMobile ? 186 : 206,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-            itemCount: liveTvMovies.length,
-            separatorBuilder: (_, _) => SizedBox(width: isMobile ? 12 : 16),
-            itemBuilder: (_, index) => _HomeLiveMovieCard(
-              movie: liveTvMovies[index],
-              nowLocal: nowLocal,
-              isMobile: isMobile,
-              canvas: palette.canvas,
-              surface: palette.surface,
-              surfaceRaised: palette.surfaceRaised,
-              hairline: palette.hairline,
-              ink: palette.ink,
-              inkSecondary: palette.inkSecondary,
-              accent: palette.accent,
-              onTap: () => onPlayChannel(liveTvMovies[index].channel),
-            ),
+        _HomeHorizontalRail(
+          height: railHeight,
+          isMobile: isMobile,
+          horizontalPadding: palette.horizontalPad,
+          itemSpacing: isMobile ? 12 : 16,
+          itemScrollStep: 640,
+          itemCount: liveTvMovies.length,
+          itemBuilder: (_, index) => _HomeLiveMovieCard(
+            movie: liveTvMovies[index],
+            nowLocal: nowLocal,
+            isMobile: isMobile,
+            canvas: palette.canvas,
+            surface: palette.surface,
+            surfaceRaised: palette.surfaceRaised,
+            hairline: palette.hairline,
+            ink: palette.ink,
+            inkSecondary: palette.inkSecondary,
+            accent: palette.accent,
+            onTap: () => onPlayChannel(liveTvMovies[index].channel),
           ),
         ),
         SizedBox(height: isMobile ? 22 : 28),
@@ -699,35 +770,34 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
           onTapMore: onSeeAllTv,
         ),
         if (liveChannels.isNotEmpty)
-          SizedBox(
-            height: isMobile ? 132 : 144,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-              itemCount: liveChannels.length,
-              separatorBuilder: (_, _) => SizedBox(width: isMobile ? 10 : 14),
-              itemBuilder: (_, index) {
-                final ch = liveChannels[index];
-                final prog = AppDatabase.lookupLiveProgram(
-                  ch,
-                  channelState.nowPlayingEpg,
-                );
-                return _HomeLiveChannelCard(
-                  key: Key('home_live_channel_card_${ch.id ?? index}'),
-                  channel: ch,
-                  program: prog,
-                  nowLocal: nowLocal,
-                  isPlaying: channelState.playingChannelId == ch.id,
-                  isMobile: isMobile,
-                  canvas: palette.canvas,
-                  hairlineStrong: palette.hairlineStrong,
-                  ink: palette.ink,
-                  inkSecondary: palette.inkSecondary,
-                  accent: palette.accent,
-                  onTap: () => onPlayChannel(ch),
-                );
-              },
-            ),
+          _HomeHorizontalRail(
+            height: isMobile ? 136.0 : 164.0,
+            isMobile: isMobile,
+            horizontalPadding: palette.horizontalPad,
+            itemSpacing: isMobile ? 10 : 14,
+            itemScrollStep: 560,
+            itemCount: liveChannels.length,
+            itemBuilder: (_, index) {
+              final ch = liveChannels[index];
+              final prog = AppDatabase.lookupLiveProgram(
+                ch,
+                channelState.nowPlayingEpg,
+              );
+              return _HomeLiveChannelCard(
+                key: Key('home_live_channel_card_${ch.id ?? index}'),
+                channel: ch,
+                program: prog,
+                nowLocal: nowLocal,
+                isPlaying: channelState.playingChannelId == ch.id,
+                isMobile: isMobile,
+                canvas: palette.canvas,
+                hairlineStrong: palette.hairlineStrong,
+                ink: palette.ink,
+                inkSecondary: palette.inkSecondary,
+                accent: palette.accent,
+                onTap: () => onPlayChannel(ch),
+              );
+            },
           )
         else
           Padding(
@@ -750,14 +820,210 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
   }
 }
 
+sealed class _HomeLatestEntry {
+  const _HomeLatestEntry();
+}
+
+final class _HomeLatestMovieEntry extends _HomeLatestEntry {
+  final VodItem movie;
+  const _HomeLatestMovieEntry(this.movie);
+}
+
+final class _HomeLatestSeriesEntry extends _HomeLatestEntry {
+  final SeriesSummary series;
+  const _HomeLatestSeriesEntry(this.series);
+}
+
+class _HomeLatestQualitySection extends ConsumerWidget {
+  final bool isMobile;
+  final bool autoLoad;
+  final _HomePalette palette;
+  final ValueChanged<VodItem> onSelectMovie;
+  final ValueChanged<SeriesSummary> onSelectSeries;
+  final VoidCallback onSeeAllMovies;
+
+  const _HomeLatestQualitySection({
+    required this.isMobile,
+    required this.autoLoad,
+    required this.palette,
+    required this.onSelectMovie,
+    required this.onSelectSeries,
+    required this.onSeeAllMovies,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final data = ref.watch(
+      kromaControllerProvider.select(
+        (s) => (
+          latestMovies: s.movieHomeData.latestQualityMovies,
+          latestSeries: s.seriesHomeData.latestQualitySeries,
+        ),
+      ),
+    );
+    if (data.latestMovies.isEmpty && data.latestSeries.isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    final maxItems = PlatformCapabilities.isAndroidTv ? 12 : 18;
+    final entries = <_HomeLatestEntry>[];
+    final seen = <String>{};
+    var mi = 0;
+    var si = 0;
+    while (entries.length < maxItems &&
+        (mi < data.latestMovies.length || si < data.latestSeries.length)) {
+      if (mi < data.latestMovies.length) {
+        final m = data.latestMovies[mi++];
+        final k = 'm:${ChannelNameNormalizer.normalize(m.cleanTitle)}';
+        if (seen.add(k)) {
+          entries.add(_HomeLatestMovieEntry(m));
+          if (entries.length >= maxItems) break;
+        }
+      }
+      if (si < data.latestSeries.length) {
+        final s = data.latestSeries[si++];
+        final k = 's:${ChannelNameNormalizer.normalize(s.seriesName)}';
+        if (seen.add(k)) {
+          entries.add(_HomeLatestSeriesEntry(s));
+        }
+      }
+    }
+    if (entries.isEmpty) return const SizedBox.shrink();
+
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    final viewportW = MediaQuery.sizeOf(context).width;
+    final compact = PlatformCapabilities.isAndroid || viewportW <= 1080;
+    final posterW = isMobile ? 136.0 : (compact ? 162.0 : 196.0);
+    final posterH = isMobile ? 204.0 : (compact ? 242.0 : 294.0);
+    final expandedW = (posterW * 2.02).clamp(310.0, 360.0);
+
+    return Column(
+      key: const Key('home_latest_quality_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _HomeSectionHeader(
+          title: 'Últimas novedades',
+          isMobile: isMobile,
+          horizontalPadding: palette.horizontalPad,
+          ink: palette.ink,
+          inkSecondary: palette.inkSecondary,
+          onTapMore: onSeeAllMovies,
+        ),
+        _HomeHorizontalRail(
+          height: isMobile ? posterH + 4 : posterH + 16,
+          isMobile: isMobile,
+          horizontalPadding: palette.horizontalPad,
+          itemSpacing: isMobile ? 10 : 14,
+          itemScrollStep: posterW * 3.2,
+          itemCount: entries.length,
+          itemBuilder: (_, index) {
+            final entry = entries[index];
+            if (isMobile) {
+              return switch (entry) {
+                _HomeLatestMovieEntry(:final movie) => _HomeMobilePosterCard(
+                    title: movie.cleanTitle,
+                    imageUrl: movie.posterUrl ?? movie.backdropUrl,
+                    width: posterW,
+                    height: posterH,
+                    onTap: () => onSelectMovie(movie),
+                  ),
+                _HomeLatestSeriesEntry(:final series) => _HomeMobilePosterCard(
+                    title: series.seriesName,
+                    imageUrl: series.posterUrl ?? series.backdropUrl,
+                    width: posterW,
+                    height: posterH,
+                    onTap: () => onSelectSeries(series),
+                  ),
+              };
+            }
+            return switch (entry) {
+              _HomeLatestMovieEntry(:final movie) => VodPosterCard(
+                  title: movie.cleanTitle,
+                  logoUrl: VodDetailLogic.titleLogoUrl(movie.imdbId),
+                  posterUrl: movie.posterUrl,
+                  backdropUrl: movie.backdropUrl,
+                  plot: movie.plot,
+                  genres: movie.genres ??
+                      (movie.canonicalGenre != 'Otros'
+                          ? movie.canonicalGenre
+                          : null),
+                  year: movie.year,
+                  rating: VodTaxonomy.effectiveQualityRating(
+                    movie.rating,
+                    movie.imdbRating,
+                    movie.tmdbRating,
+                  ),
+                  metadataFetched: movie.metadataFetched &&
+                      (movie.castNames != null && movie.castNames!.isNotEmpty),
+                  topCenterPill:
+                      ChannelNameNormalizer.extractBadgeFromName(movie.title),
+                  subtitleExtra:
+                      movie.platform != 'Otros' ? movie.platform : null,
+                  watchProgress: movie.watchProgress,
+                  isFavorite: movie.isFavorite,
+                  collapsedWidth: posterW,
+                  expandedWidth: expandedW,
+                  onTap: () => onSelectMovie(movie),
+                  onToggleFavorite: () => ctrl.toggleVodFavorite(movie),
+                  onNeedMetadata: autoLoad
+                      ? () => ctrl.enrichMovieIfNeeded(movie)
+                      : null,
+                ),
+              _HomeLatestSeriesEntry(:final series) => VodPosterCard(
+                  title: series.seriesName,
+                  logoUrl: VodDetailLogic.titleLogoUrl(series.imdbId),
+                  posterUrl: series.posterUrl,
+                  backdropUrl: series.backdropUrl,
+                  plot: series.plot,
+                  genres: series.genres ??
+                      (series.canonicalGenre != 'Otros'
+                          ? series.canonicalGenre
+                          : null),
+                  year: series.year,
+                  rating: VodTaxonomy.effectiveQualityRating(
+                    series.rating,
+                    series.imdbRating,
+                    series.tmdbRating,
+                  ),
+                  metadataFetched: series.metadataFetched &&
+                      (series.castNames != null &&
+                          series.castNames!.isNotEmpty),
+                  topCenterPill: series.seasonCount > 1
+                      ? '${series.seasonCount} temp.'
+                      : null,
+                  subtitleExtra:
+                      series.platform != 'Otros' ? series.platform : null,
+                  isFavorite: series.isFavorite,
+                  collapsedWidth: posterW,
+                  expandedWidth: expandedW,
+                  onTap: () => onSelectSeries(series),
+                  onToggleFavorite: () => ctrl.toggleSeriesFavorite(series),
+                  onNeedMetadata: autoLoad
+                      ? () => ctrl.enrichSeriesIfNeeded(
+                            series,
+                            fetchCastIfMissing: true,
+                          )
+                      : null,
+                ),
+            };
+          },
+        ),
+        SizedBox(height: isMobile ? 22 : 28),
+      ],
+    );
+  }
+}
+
 class _HomeTopMoviesSection extends ConsumerWidget {
   final bool isMobile;
+  final bool autoLoad;
   final _HomePalette palette;
   final ValueChanged<VodItem> onSelectMovie;
   final VoidCallback onSeeAllMovies;
 
   const _HomeTopMoviesSection({
     required this.isMobile,
+    required this.autoLoad,
     required this.palette,
     required this.onSelectMovie,
     required this.onSeeAllMovies,
@@ -776,6 +1042,12 @@ class _HomeTopMoviesSection extends ConsumerWidget {
     final topMovies = data.topMovies
         .take(PlatformCapabilities.isAndroidTv ? 12 : 20)
         .toList(growable: false);
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    final viewportW = MediaQuery.sizeOf(context).width;
+    final compact = PlatformCapabilities.isAndroid || viewportW <= 1080;
+    final posterW = compact ? 162.0 : 196.0;
+    final posterH = compact ? 242.0 : 294.0;
+    final expandedW = (posterW * 2.02).clamp(310.0, 360.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -789,22 +1061,56 @@ class _HomeTopMoviesSection extends ConsumerWidget {
           onTapMore: topMovies.isNotEmpty ? onSeeAllMovies : null,
         ),
         if (topMovies.isNotEmpty)
-          SizedBox(
-            height: isMobile ? 236 : 256,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-              itemCount: topMovies.length,
-              separatorBuilder: (_, _) => SizedBox(width: isMobile ? 10 : 14),
-              itemBuilder: (_, index) => _HomeRankedMovieCard(
+          _HomeHorizontalRail(
+            height: isMobile ? 212.0 : posterH + 16,
+            isMobile: isMobile,
+            horizontalPadding: palette.horizontalPad,
+            itemSpacing: isMobile ? 10 : 14,
+            itemScrollStep: posterW * 3.2,
+            itemCount: topMovies.length,
+            itemBuilder: (_, index) {
+              final m = topMovies[index];
+              if (isMobile) {
+                return _HomeRankedMobilePosterCard(
+                  rank: index + 1,
+                  title: m.cleanTitle,
+                  imageUrl: m.posterUrl ?? m.backdropUrl,
+                  onTap: () => onSelectMovie(m),
+                );
+              }
+              return RankedPosterCard(
                 rank: index + 1,
-                movie: topMovies[index],
-                isMobile: isMobile,
-                ink: palette.ink,
-                inkSecondary: palette.inkSecondary,
-                onTap: () => onSelectMovie(topMovies[index]),
-              ),
-            ),
+                posterCard: VodPosterCard(
+                  title: m.cleanTitle,
+                  logoUrl: VodDetailLogic.titleLogoUrl(m.imdbId),
+                  posterUrl: m.posterUrl,
+                  backdropUrl: m.backdropUrl,
+                  plot: m.plot,
+                  genres: m.genres ??
+                      (m.canonicalGenre != 'Otros' ? m.canonicalGenre : null),
+                  year: m.year,
+                  rating: VodTaxonomy.effectiveQualityRating(
+                    m.rating,
+                    m.imdbRating,
+                    m.tmdbRating,
+                  ),
+                  metadataFetched: m.metadataFetched &&
+                      (m.castNames != null && m.castNames!.isNotEmpty),
+                  topCenterPill:
+                      ChannelNameNormalizer.extractBadgeFromName(m.title),
+                  subtitleExtra: m.platform != 'Otros' ? m.platform : null,
+                  watchProgress: m.watchProgress,
+                  isFavorite: m.isFavorite,
+                  collapsedWidth: posterW,
+                  expandedWidth: expandedW,
+                  onTap: () => onSelectMovie(m),
+                  onToggleFavorite: () => ctrl.toggleVodFavorite(m),
+                  onNeedMetadata: autoLoad
+                      ? () => ctrl.enrichMovieIfNeeded(m)
+                      : null,
+                ),
+              );
+            },
           )
         else if (data.isLoading)
           SizedBox(
@@ -838,12 +1144,14 @@ class _HomeTopMoviesSection extends ConsumerWidget {
 
 class _HomeTopSeriesSection extends ConsumerWidget {
   final bool isMobile;
+  final bool autoLoad;
   final _HomePalette palette;
   final ValueChanged<SeriesSummary> onSelectSeries;
   final VoidCallback onSeeAllSeries;
 
   const _HomeTopSeriesSection({
     required this.isMobile,
+    required this.autoLoad,
     required this.palette,
     required this.onSelectSeries,
     required this.onSeeAllSeries,
@@ -862,6 +1170,12 @@ class _HomeTopSeriesSection extends ConsumerWidget {
     final topSeries = data.topSeries
         .take(PlatformCapabilities.isAndroidTv ? 12 : 20)
         .toList(growable: false);
+    final ctrl = ref.read(kromaControllerProvider.notifier);
+    final viewportW = MediaQuery.sizeOf(context).width;
+    final compact = PlatformCapabilities.isAndroid || viewportW <= 1080;
+    final posterW = compact ? 162.0 : 196.0;
+    final posterH = compact ? 242.0 : 294.0;
+    final expandedW = (posterW * 2.02).clamp(310.0, 360.0);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -875,22 +1189,61 @@ class _HomeTopSeriesSection extends ConsumerWidget {
           onTapMore: topSeries.isNotEmpty ? onSeeAllSeries : null,
         ),
         if (topSeries.isNotEmpty)
-          SizedBox(
-            height: isMobile ? 236 : 256,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.symmetric(horizontal: palette.horizontalPad),
-              itemCount: topSeries.length,
-              separatorBuilder: (_, _) => SizedBox(width: isMobile ? 10 : 14),
-              itemBuilder: (_, index) => _HomeRankedSeriesCard(
+          _HomeHorizontalRail(
+            height: isMobile ? 212.0 : posterH + 16,
+            isMobile: isMobile,
+            horizontalPadding: palette.horizontalPad,
+            itemSpacing: isMobile ? 10 : 14,
+            itemScrollStep: posterW * 3.2,
+            itemCount: topSeries.length,
+            itemBuilder: (_, index) {
+              final s = topSeries[index];
+              if (isMobile) {
+                return _HomeRankedMobilePosterCard(
+                  rank: index + 1,
+                  title: s.seriesName,
+                  imageUrl: (s.posterUrl?.trim().isNotEmpty ?? false)
+                      ? s.posterUrl
+                      : s.backdropUrl,
+                  onTap: () => onSelectSeries(s),
+                );
+              }
+              return RankedPosterCard(
                 rank: index + 1,
-                series: topSeries[index],
-                isMobile: isMobile,
-                ink: palette.ink,
-                inkSecondary: palette.inkSecondary,
-                onTap: () => onSelectSeries(topSeries[index]),
-              ),
-            ),
+                posterCard: VodPosterCard(
+                  title: s.seriesName,
+                  logoUrl: VodDetailLogic.titleLogoUrl(s.imdbId),
+                  posterUrl: s.posterUrl,
+                  backdropUrl: s.backdropUrl,
+                  plot: s.plot,
+                  genres: s.genres ??
+                      (s.canonicalGenre != 'Otros' ? s.canonicalGenre : null),
+                  year: s.year,
+                  rating: VodTaxonomy.effectiveQualityRating(
+                    s.rating,
+                    s.imdbRating,
+                    s.tmdbRating,
+                  ),
+                  metadataFetched: s.metadataFetched &&
+                      (s.castNames != null && s.castNames!.isNotEmpty),
+                  topCenterPill: s.seasonCount > 1
+                      ? '${s.seasonCount} temp.'
+                      : null,
+                  subtitleExtra: s.platform != 'Otros' ? s.platform : null,
+                  isFavorite: s.isFavorite,
+                  collapsedWidth: posterW,
+                  expandedWidth: expandedW,
+                  onTap: () => onSelectSeries(s),
+                  onToggleFavorite: () => ctrl.toggleSeriesFavorite(s),
+                  onNeedMetadata: autoLoad
+                      ? () => ctrl.enrichSeriesIfNeeded(
+                            s,
+                            fetchCastIfMissing: true,
+                          )
+                      : null,
+                ),
+              );
+            },
           )
         else if (data.isLoading)
           SizedBox(
@@ -934,6 +1287,7 @@ class _HomeHeroCarousel extends StatefulWidget {
   final ValueChanged<VodItem> onSelectMovie;
   final ValueChanged<SeriesSummary> onSelectSeries;
   final ValueChanged<VodItem> onResumeVod;
+  final ValueChanged<VodItem>? onOpenContinueInfo;
 
   const _HomeHeroCarousel({
     required this.slides,
@@ -944,6 +1298,7 @@ class _HomeHeroCarousel extends StatefulWidget {
     required this.onSelectMovie,
     required this.onSelectSeries,
     required this.onResumeVod,
+    this.onOpenContinueInfo,
   });
 
   @override
@@ -957,6 +1312,7 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   int _currentIndex = 0;
   Timer? _autoTimer;
   bool _disableAnimations = false;
+  bool _hovered = false;
 
   @override
   void didChangeDependencies() {
@@ -995,7 +1351,9 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     _autoTimer = null;
     if (_disableAnimations || widget.slides.length <= 1) return;
     _autoTimer = Timer.periodic(_autoRotateInterval, (_) {
-      if (!mounted || widget.slides.length <= 1) return;
+      if (!mounted || _hovered || widget.slides.length <= 1) return;
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) return;
       _goToIndex((_currentIndex + 1) % widget.slides.length, fromAuto: true);
     });
   }
@@ -1028,7 +1386,7 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         unawaited(
           _pageController.animateToPage(
             index,
-            duration: const Duration(milliseconds: 320),
+            duration: const Duration(milliseconds: 360),
             curve: Curves.easeOutCubic,
           ),
         );
@@ -1036,66 +1394,62 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     }
   }
 
-  Widget _buildCarouselControls() {
+  Widget _buildCarouselControls({bool showCounter = false}) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        _HeroNavArrowButton(
-          key: const Key('unified_home_hero_prev'),
-          icon: Icons.chevron_left_rounded,
-          tooltip: 'Slide anterior',
-          isMobile: widget.isMobile,
-          palette: widget.palette,
-          onTap: _goPrev,
-        ),
-        const SizedBox(width: 8),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < widget.slides.length; i++) ...[
-              if (i > 0) const SizedBox(width: 6),
-              GestureDetector(
-                key: Key('unified_home_hero_dot_$i'),
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _goToIndex(i),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 6),
-                  child: AnimatedContainer(
-                    duration: AppMotion.duration(
-                      context,
-                      const Duration(milliseconds: 220),
-                    ),
-                    curve: Curves.easeOutCubic,
-                    width: i == _currentIndex ? 20 : 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: i == _currentIndex
-                          ? widget.palette.accent
-                          : widget.palette.ink.withValues(alpha: 0.34),
-                      borderRadius: BorderRadius.circular(AppRadii.pill),
-                    ),
+        if (showCounter) ...[
+          Text(
+            '${_currentIndex + 1}/${widget.slides.length}',
+            style: TextStyle(
+              fontFamily: AppFonts.sans,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: widget.palette.inkSecondary,
+            ),
+          ),
+          const SizedBox(width: 10),
+        ],
+        for (var i = 0; i < widget.slides.length; i++) ...[
+          if (i > 0) const SizedBox(width: 6),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              key: Key('unified_home_hero_dot_$i'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _goToIndex(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: AnimatedContainer(
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 220),
+                  ),
+                  curve: Curves.easeOutCubic,
+                  width: i == _currentIndex ? 20 : 6,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    color: i == _currentIndex
+                        ? widget.palette.ink
+                        : widget.palette.ink.withValues(alpha: 0.30),
+                    borderRadius: BorderRadius.circular(AppRadii.pill),
                   ),
                 ),
               ),
-            ],
-          ],
-        ),
-        const SizedBox(width: 8),
-        _HeroNavArrowButton(
-          key: const Key('unified_home_hero_next'),
-          icon: Icons.chevron_right_rounded,
-          tooltip: 'Siguiente slide',
-          isMobile: widget.isMobile,
-          palette: widget.palette,
-          onTap: _goNext,
-        ),
+            ),
+          ),
+        ],
       ],
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final heroHeight = widget.isMobile ? 296.0 : 362.0;
+    final viewportH = MediaQuery.sizeOf(context).height;
+    final heroHeight = widget.isMobile
+        ? 304.0
+        : (viewportH * 0.50).clamp(356.0, 464.0).roundToDouble();
     final hasMultiple = widget.slides.length > 1;
     final nowLocal = DateTime.now();
 
@@ -1118,6 +1472,7 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         isActive: idx == _currentIndex,
         hasMultipleSlides: hasMultiple,
         isMobile: widget.isMobile,
+        compactHeight: !widget.isMobile && viewportH < 700,
         nowLocal: nowLocal,
         palette: widget.palette,
         onPrevSlide: hasMultiple ? _goPrev : null,
@@ -1127,12 +1482,13 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         onSelectMovie: widget.onSelectMovie,
         onSelectSeries: widget.onSelectSeries,
         onResumeVod: widget.onResumeVod,
+        onOpenContinueInfo: widget.onOpenContinueInfo,
       ),
     );
 
     if (widget.isMobile) {
-      // On mobile, place carousel arrows + indicators in a dedicated row
-      // directly below the Hero so dual-CTA slides never collide with controls.
+      // On mobile, place indicators in a dedicated row directly below the Hero
+      // so dual-CTA slides never collide with controls.
       return RepaintBoundary(
         child: Column(
           key: const Key('unified_home_hero'),
@@ -1154,84 +1510,37 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     }
 
     return RepaintBoundary(
-      child: SizedBox(
-        key: const Key('unified_home_hero'),
-        height: heroHeight,
-        width: double.infinity,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            pager,
-            if (hasMultiple)
+      child: MouseRegion(
+        onEnter: (_) => _hovered = true,
+        onExit: (_) => _hovered = false,
+        child: SizedBox(
+          key: const Key('unified_home_hero'),
+          height: heroHeight,
+          width: double.infinity,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              pager,
+              // Seal any 1px subpixel anti-aliasing seam along the PageView bottom edge.
               Positioned(
-                right: 32,
-                bottom: 14,
-                child: _buildCarouselControls(),
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: 2,
+                child: IgnorePointer(
+                  child: ColoredBox(color: widget.palette.canvas),
+                ),
               ),
-          ],
+              if (hasMultiple)
+                Positioned(
+                  right: 32,
+                  bottom: 18,
+                  child: _buildCarouselControls(showCounter: true),
+                ),
+            ],
+          ),
         ),
       ),
-    );
-  }
-}
-
-class _HeroNavArrowButton extends StatelessWidget {
-  final IconData icon;
-  final String tooltip;
-  final bool isMobile;
-  final _HomePalette palette;
-  final VoidCallback onTap;
-
-  const _HeroNavArrowButton({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.isMobile,
-    required this.palette,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final dim = isMobile ? 30.0 : 34.0;
-
-    Widget buildBtn(bool highlighted, bool focused) => AnimatedContainer(
-          duration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 120),
-          ),
-          width: dim,
-          height: dim,
-          decoration: BoxDecoration(
-            color: focused
-                ? AppColors.surfaceLift
-                : palette.canvas.withValues(alpha: highlighted ? 0.88 : 0.72),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: focused ? AppColors.focusRing : palette.hairlineStrong,
-              width: focused ? 1.8 : 1.0,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: isMobile ? 18 : 20, color: palette.ink),
-        );
-
-    return Tooltip(
-      message: tooltip,
-      child: isMobile
-          ? Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: onTap,
-                customBorder: const CircleBorder(),
-                child: buildBtn(false, false),
-              ),
-            )
-          : TvFocusable(
-              onTap: onTap,
-              builder: (_, highlighted, focused) =>
-                  buildBtn(highlighted, focused),
-            ),
     );
   }
 }
@@ -1241,6 +1550,7 @@ class _HomeHeroSlide extends StatelessWidget {
   final bool isActive;
   final bool hasMultipleSlides;
   final bool isMobile;
+  final bool compactHeight;
   final DateTime nowLocal;
   final _HomePalette palette;
   final VoidCallback? onPrevSlide;
@@ -1250,12 +1560,14 @@ class _HomeHeroSlide extends StatelessWidget {
   final ValueChanged<VodItem> onSelectMovie;
   final ValueChanged<SeriesSummary> onSelectSeries;
   final ValueChanged<VodItem> onResumeVod;
+  final ValueChanged<VodItem>? onOpenContinueInfo;
 
   const _HomeHeroSlide({
     required this.item,
     required this.isActive,
     required this.hasMultipleSlides,
     required this.isMobile,
+    this.compactHeight = false,
     required this.nowLocal,
     required this.palette,
     required this.onPrevSlide,
@@ -1265,6 +1577,7 @@ class _HomeHeroSlide extends StatelessWidget {
     required this.onSelectMovie,
     required this.onSelectSeries,
     required this.onResumeVod,
+    this.onOpenContinueInfo,
   });
 
   @override
@@ -1304,7 +1617,7 @@ class _HomeHeroSlide extends StatelessWidget {
           fontWeight: FontWeight.w700,
           letterSpacing: 0.5,
           fontFeatures: const [FontFeature.tabularFigures()],
-          color: isLive ? palette.canvas : palette.accent,
+          color: isLive ? palette.canvas : palette.ink,
         ),
       ),
     );
@@ -1319,15 +1632,16 @@ class _HomeHeroSlide extends StatelessWidget {
           )
         : (
             left: resolveCompetitionAccentColor(event.competition, event.sport)
-                .withValues(alpha: 0.34),
+                .withValues(alpha: 0.56),
             right: palette.surface,
           );
     final compLogo = resolveCompetitionLogoUrl(event);
     final headline = formatSportCardHeadline(event);
     final channelGroup = event.hasChannels ? event.matchedChannels.first : null;
     final channelLabel = channelGroup != null
-        ? sanitizeSportChannelName(channelGroup.displayName)
+        ? formatCleanChannelTitle(channelGroup.displayName)
         : null;
+    final channelLogo = channelGroup?.primaryChannel.logoUrl?.trim();
     final variantCount = event.allChannelVariants.length;
     final detail = event.statusDetail?.trim();
     final hasClock = detail != null &&
@@ -1338,17 +1652,24 @@ class _HomeHeroSlide extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                colors.left.withValues(alpha: 0.85),
-                colors.right.withValues(alpha: 0.72),
-                palette.canvas,
-              ],
-              stops: const [0.0, 0.56, 1.0],
+        // Vivid DAZN-style team gradient fading smoothly into canvas before edge
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 2,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  colors.left,
+                  colors.right,
+                  palette.canvas,
+                ],
+                stops: const [0.0, 0.58, 1.0],
+              ),
             ),
           ),
         ),
@@ -1358,15 +1679,31 @@ class _HomeHeroSlide extends StatelessWidget {
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                palette.canvas.withValues(alpha: 0.16),
-                palette.canvas.withValues(alpha: 0.55),
-                palette.canvas.withValues(alpha: 0.94),
+                palette.canvas.withValues(alpha: 0.24),
+                palette.canvas.withValues(alpha: 0.14),
+                palette.canvas.withValues(alpha: 0.74),
+                palette.canvas,
                 palette.canvas,
               ],
-              stops: const [0.0, 0.45, 0.84, 1.0],
+              stops: const [0.0, 0.34, 0.68, 0.88, 1.0],
             ),
           ),
         ),
+        if (!isMobile)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  palette.canvas.withValues(alpha: 0.72),
+                  palette.canvas.withValues(alpha: 0.22),
+                  Colors.transparent,
+                ],
+                stops: const [0.0, 0.45, 0.85],
+              ),
+            ),
+          ),
         Positioned(
           top: isMobile ? 18 : 26,
           left: isMobile ? 16 : 32,
@@ -1402,7 +1739,7 @@ class _HomeHeroSlide extends StatelessWidget {
                     fontFamily: AppFonts.sans,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
-                    color: palette.ink.withValues(alpha: 0.9),
+                    color: palette.ink.withValues(alpha: 0.92),
                   ),
                 ),
               ),
@@ -1410,7 +1747,7 @@ class _HomeHeroSlide extends StatelessWidget {
           ),
         ),
         Positioned(
-          top: isMobile ? 60 : 82,
+          top: isMobile ? 60 : (compactHeight ? 68 : 88),
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : 32,
           child: event.hasMatchup
@@ -1421,31 +1758,57 @@ class _HomeHeroSlide extends StatelessWidget {
                       teamName: event.homeTeam!,
                       logoUrl: event.homeLogoUrl,
                       abbr: event.homeAbbr,
-                      size: isMobile ? 54 : 68,
+                      size: isMobile ? 56 : (compactHeight ? 62 : 76),
                     ),
                     Padding(
                       padding: EdgeInsets.symmetric(
-                        horizontal: isMobile ? 16 : 24,
+                        horizontal: isMobile ? 14 : 22,
                       ),
-                      child: Text(
-                        event.hasScore
-                            ? '${event.homeScore} - ${event.awayScore}'
-                            : 'vs',
-                        style: TextStyle(
-                          fontFamily: AppFonts.display,
-                          fontSize: isMobile ? 30 : 38,
-                          fontWeight: FontWeight.w700,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: palette.ink,
-                          height: 1.0,
-                        ),
-                      ),
+                      child: event.hasScore
+                          ? Container(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: isMobile ? 12 : 16,
+                                vertical: isMobile ? 6 : 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: palette.canvas.withValues(alpha: 0.78),
+                                borderRadius:
+                                    BorderRadius.circular(AppRadii.md),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                              ),
+                              child: Text(
+                                '${event.homeScore} - ${event.awayScore}',
+                                style: TextStyle(
+                                  fontFamily: AppFonts.display,
+                                  fontSize: isMobile ? 28 : 36,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 1.0,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                  color: palette.ink,
+                                  height: 1.0,
+                                ),
+                              ),
+                            )
+                          : Text(
+                              'vs',
+                              style: TextStyle(
+                                fontFamily: AppFonts.display,
+                                fontSize: isMobile ? 26 : 32,
+                                fontWeight: FontWeight.w700,
+                                color: palette.ink.withValues(alpha: 0.85),
+                                height: 1.0,
+                              ),
+                            ),
                     ),
                     FlatTeamCrest(
                       teamName: event.awayTeam!,
                       logoUrl: event.awayLogoUrl,
                       abbr: event.awayAbbr,
-                      size: isMobile ? 54 : 68,
+                      size: isMobile ? 56 : (compactHeight ? 62 : 76),
                     ),
                   ],
                 )
@@ -1455,7 +1818,7 @@ class _HomeHeroSlide extends StatelessWidget {
                     logoUrl: compLogo,
                     sport: event.sport,
                     accentColor: palette.ink,
-                    size: isMobile ? 52 : 64,
+                    size: isMobile ? 54 : 68,
                     withWell: false,
                     isMobile: isMobile,
                   ),
@@ -1464,7 +1827,7 @@ class _HomeHeroSlide extends StatelessWidget {
         Positioned(
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
-          bottom: 12,
+          bottom: isMobile ? 14 : 18,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -1475,19 +1838,34 @@ class _HomeHeroSlide extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: AppFonts.sans,
-                  fontSize: isMobile ? 22 : 28,
+                  fontSize: isMobile ? 22 : (compactHeight ? 26 : 30),
                   fontWeight: FontWeight.w700,
                   color: palette.ink,
-                  height: 1.15,
+                  height: 1.14,
                   letterSpacing: -0.3,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
               if (channelLabel != null && channelLabel.isNotEmpty)
                 Row(
                   children: [
-                    Icon(Icons.live_tv_rounded, size: 14, color: palette.accent),
-                    const SizedBox(width: 6),
+                    if (channelLogo != null && channelLogo.isNotEmpty) ...[
+                      ChannelLogoTile(
+                        logoUrl: channelLogo,
+                        channelName: channelLabel,
+                        width: 30,
+                        height: 20,
+                        borderRadius: 4,
+                      ),
+                      const SizedBox(width: 8),
+                    ] else ...[
+                      Icon(
+                        Icons.live_tv_rounded,
+                        size: 14,
+                        color: palette.accent,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
                     Flexible(
                       child: Text(
                         variantCount > 1
@@ -1498,7 +1876,7 @@ class _HomeHeroSlide extends StatelessWidget {
                         style: TextStyle(
                           fontFamily: AppFonts.sans,
                           fontSize: 13,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                           fontFeatures: const [FontFeature.tabularFigures()],
                           color: palette.inkSecondary,
                         ),
@@ -1563,21 +1941,33 @@ class _HomeHeroSlide extends StatelessWidget {
     final artUrl = movie.preferredLandscapeArt;
     final progress = movie.progressAt(nowLocal);
     final status = movie.statusLabel(nowLocal);
-    final hasXtream = movie.matchedVodMovie != null;
+    final vod = movie.matchedVodMovie;
+    final hasXtream = vod != null;
+    final logoUrl = VodDetailLogic.titleLogoUrl(vod?.imdbId);
+    final rating = movie.effectiveRating;
+    final plot = (vod?.plot?.trim().isNotEmpty ?? false)
+        ? vod!.plot!.trim()
+        : movie.program.description?.trim();
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        _HeroBackdropLayer(
-          imageUrl: artUrl,
-          canvas: palette.canvas,
-          surface: palette.surface,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 2,
+          child: _HeroBackdropLayer(
+            imageUrl: artUrl,
+            canvas: palette.canvas,
+            surface: palette.surface,
+          ),
         ),
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
-          bottom: 12,
+          bottom: isMobile ? 14 : 18,
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: isMobile ? double.infinity : 640,
@@ -1624,20 +2014,73 @@ class _HomeHeroSlide extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  movie.cleanTitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: isMobile ? 22 : 30,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                    height: 1.12,
-                    letterSpacing: -0.3,
-                  ),
+                const SizedBox(height: 10),
+                VodDetailTitleMark(
+                  title: movie.cleanTitle,
+                  logoUrl: logoUrl,
+                  palette: isMobile
+                      ? VodDetailPalette.mobile
+                      : VodDetailPalette.tv,
+                  logoHeight: isMobile ? 42 : (compactHeight ? 52 : 66),
+                  titleSize: isMobile ? 22 : (compactHeight ? 28 : 34),
                 ),
+                if (rating != null || movie.year != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (rating != null) RatingBadge(rating: rating),
+                      if (movie.year != null)
+                        Text(
+                          '${movie.year}',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      if (vod != null &&
+                          vod.genres != null &&
+                          vod.genres!.trim().isNotEmpty)
+                        Text(
+                          vod.genres!
+                              .split(',')
+                              .take(2)
+                              .map((g) => g.trim())
+                              .join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (!isMobile &&
+                    !compactHeight &&
+                    plot != null &&
+                    plot.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    plot,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: 13,
+                      height: 1.42,
+                      color: palette.ink.withValues(alpha: 0.82),
+                    ),
+                  ),
+                ],
                 if (movie.isLive) ...[
                   const SizedBox(height: 10),
                   SizedBox(
@@ -1657,6 +2100,7 @@ class _HomeHeroSlide extends StatelessWidget {
                 Wrap(
                   spacing: 10,
                   runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     _HeroActionButton(
                       key: isActive
@@ -1683,7 +2127,7 @@ class _HomeHeroSlide extends StatelessWidget {
                         palette: palette,
                         onArrowLeft: null,
                         onArrowRight: onNextSlide,
-                        onTap: () => onSelectMovie(movie.matchedVodMovie!),
+                        onTap: () => onSelectMovie(vod),
                       ),
                   ],
                 ),
@@ -1706,30 +2150,51 @@ class _HomeHeroSlide extends StatelessWidget {
     final title = vod.contentType == MediaContentType.series
         ? '${vod.seriesName ?? vod.cleanTitle} · ${vod.episodeCode}'
         : vod.cleanTitle;
+    final apiGenres = vod.genres?.trim();
+    final genreLabel = (apiGenres != null && apiGenres.isNotEmpty)
+        ? apiGenres.split(',').take(2).map((g) => g.trim()).join(', ')
+        : (vod.canonicalGenre.isNotEmpty && vod.canonicalGenre != 'Otros'
+            ? vod.canonicalGenre
+            : null);
     final subtitleParts = <String>[
       if (isContinue && vod.remainingTimeLabel.isNotEmpty)
         vod.remainingTimeLabel,
+      if (!isContinue && genreLabel != null) genreLabel,
       if (!isContinue && vod.year != null) '${vod.year}',
-      if (!isContinue &&
-          vod.canonicalGenre.isNotEmpty &&
-          vod.canonicalGenre != 'Otros')
-        vod.canonicalGenre,
       if (vod.platform.isNotEmpty && vod.platform != 'Otros') vod.platform,
     ];
+
+    final logoUrl = VodDetailLogic.titleLogoUrl(vod.imdbId);
+    final episodeTag = vod.contentType == MediaContentType.series
+        ? vod.episodeCode
+        : null;
+    final unifiedRating = VodTaxonomy.effectiveQualityRating(
+      vod.rating,
+      vod.imdbRating,
+      vod.tmdbRating,
+    );
+    final plot = vod.plot?.trim();
+    final showInfoIcon = isContinue && onOpenContinueInfo != null;
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        _HeroBackdropLayer(
-          imageUrl: artUrl,
-          canvas: palette.canvas,
-          surface: palette.surface,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 2,
+          child: _HeroBackdropLayer(
+            imageUrl: artUrl,
+            canvas: palette.canvas,
+            surface: palette.surface,
+          ),
         ),
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
-          bottom: 12,
+          bottom: isMobile ? 14 : 18,
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: isMobile ? double.infinity : 640,
@@ -1739,32 +2204,64 @@ class _HomeHeroSlide extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _buildCategoryBadge(
-                  label: isContinue ? 'SEGUIR VIENDO' : 'PELÍCULA',
+                  label: isContinue
+                      ? (episodeTag != null
+                          ? 'SEGUIR VIENDO · $episodeTag'
+                          : 'SEGUIR VIENDO')
+                      : 'PELÍCULA',
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: isMobile ? 22 : 30,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                    height: 1.12,
-                    letterSpacing: -0.3,
+                const SizedBox(height: 10),
+                VodDetailTitleMark(
+                  title: title,
+                  logoUrl: logoUrl,
+                  palette: isMobile
+                      ? VodDetailPalette.mobile
+                      : VodDetailPalette.tv,
+                  logoHeight: isMobile ? 44 : (compactHeight ? 52 : 68),
+                  titleSize: isMobile ? 22 : (compactHeight ? 28 : 34),
+                ),
+                if (subtitleParts.isNotEmpty || unifiedRating != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (unifiedRating != null)
+                        MultiSourceRatingBreakdown(
+                          compositeRating: unifiedRating,
+                          compact: true,
+                        ),
+                      if (subtitleParts.isNotEmpty)
+                        Text(
+                          subtitleParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                if (subtitleParts.isNotEmpty) ...[
-                  const SizedBox(height: 6),
+                ],
+                if (!isMobile &&
+                    !compactHeight &&
+                    plot != null &&
+                    plot.isNotEmpty) ...[
+                  const SizedBox(height: 8),
                   Text(
-                    subtitleParts.join(' · '),
-                    maxLines: 1,
+                    plot,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: AppFonts.sans,
                       fontSize: 13,
-                      color: palette.inkSecondary,
+                      height: 1.42,
+                      color: palette.ink.withValues(alpha: 0.82),
                     ),
                   ),
                 ],
@@ -1784,21 +2281,37 @@ class _HomeHeroSlide extends StatelessWidget {
                   ),
                 ],
                 const SizedBox(height: 14),
-                _HeroActionButton(
-                  key: isActive
-                      ? const Key('unified_home_hero_primary_cta')
-                      : null,
-                  icon: isContinue
-                      ? Icons.play_arrow_rounded
-                      : Icons.info_outline_rounded,
-                  label: isContinue ? 'Continuar' : 'Ver ficha',
-                  primary: true,
-                  isMobile: isMobile,
-                  palette: palette,
-                  onArrowLeft: onPrevSlide,
-                  onArrowRight: onNextSlide,
-                  onTap: () =>
-                      isContinue ? onResumeVod(vod) : onSelectMovie(vod),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _HeroActionButton(
+                      key: isActive
+                          ? const Key('unified_home_hero_primary_cta')
+                          : null,
+                      icon: isContinue
+                          ? Icons.play_arrow_rounded
+                          : Icons.info_outline_rounded,
+                      label: isContinue ? 'Continuar' : 'Ver ficha',
+                      primary: true,
+                      isMobile: isMobile,
+                      palette: palette,
+                      onArrowLeft: onPrevSlide,
+                      onArrowRight: showInfoIcon ? null : onNextSlide,
+                      onTap: () =>
+                          isContinue ? onResumeVod(vod) : onSelectMovie(vod),
+                    ),
+                    if (showInfoIcon) ...[
+                      const SizedBox(width: 10),
+                      _HeroIconActionButton(
+                        icon: Icons.info_outline_rounded,
+                        tooltip: 'Más información',
+                        isMobile: isMobile,
+                        palette: palette,
+                        onArrowRight: onNextSlide,
+                        onTap: () => onOpenContinueInfo!(vod),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ),
@@ -1812,10 +2325,15 @@ class _HomeHeroSlide extends StatelessWidget {
     final artUrl = (series.backdropUrl?.trim().isNotEmpty ?? false)
         ? series.backdropUrl
         : series.posterUrl;
+    final apiGenres = series.genres?.trim();
+    final genreLabel = (apiGenres != null && apiGenres.isNotEmpty)
+        ? apiGenres.split(',').take(2).map((g) => g.trim()).join(', ')
+        : (series.canonicalGenre.isNotEmpty && series.canonicalGenre != 'Otros'
+            ? series.canonicalGenre
+            : null);
     final subtitleParts = <String>[
+      ?genreLabel,
       if (series.year != null) '${series.year}',
-      if (series.canonicalGenre.isNotEmpty && series.canonicalGenre != 'Otros')
-        series.canonicalGenre,
       if (series.seasonCount > 0)
         series.seasonCount == 1
             ? '1 temporada'
@@ -1824,19 +2342,33 @@ class _HomeHeroSlide extends StatelessWidget {
         series.platform,
     ];
 
+    final logoUrl = VodDetailLogic.titleLogoUrl(series.imdbId);
+    final unifiedRating = VodTaxonomy.effectiveQualityRating(
+      series.rating,
+      series.imdbRating,
+      series.tmdbRating,
+    );
+    final plot = series.plot?.trim();
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        _HeroBackdropLayer(
-          imageUrl: artUrl,
-          canvas: palette.canvas,
-          surface: palette.surface,
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 2,
+          child: _HeroBackdropLayer(
+            imageUrl: artUrl,
+            canvas: palette.canvas,
+            surface: palette.surface,
+          ),
         ),
         _HeroDirectionalScrim(canvas: palette.canvas, isMobile: isMobile),
         Positioned(
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : (hasMultipleSlides ? 210 : 32),
-          bottom: 12,
+          bottom: isMobile ? 14 : 18,
           child: ConstrainedBox(
             constraints: BoxConstraints(
               maxWidth: isMobile ? double.infinity : 640,
@@ -1846,31 +2378,58 @@ class _HomeHeroSlide extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 _buildCategoryBadge(label: 'SERIE'),
-                const SizedBox(height: 8),
-                Text(
-                  series.seriesName,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: isMobile ? 22 : 30,
-                    fontWeight: FontWeight.w700,
-                    color: palette.ink,
-                    height: 1.12,
-                    letterSpacing: -0.3,
-                  ),
+                const SizedBox(height: 10),
+                VodDetailTitleMark(
+                  title: series.seriesName,
+                  logoUrl: logoUrl,
+                  palette: isMobile
+                      ? VodDetailPalette.mobile
+                      : VodDetailPalette.tv,
+                  logoHeight: isMobile ? 44 : (compactHeight ? 52 : 68),
+                  titleSize: isMobile ? 22 : (compactHeight ? 28 : 34),
                 ),
-                if (subtitleParts.isNotEmpty) ...[
-                  const SizedBox(height: 6),
+                if (subtitleParts.isNotEmpty || unifiedRating != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (unifiedRating != null)
+                        MultiSourceRatingBreakdown(
+                          compositeRating: unifiedRating,
+                          compact: true,
+                        ),
+                      if (subtitleParts.isNotEmpty)
+                        Text(
+                          subtitleParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (!isMobile &&
+                    !compactHeight &&
+                    plot != null &&
+                    plot.isNotEmpty) ...[
+                  const SizedBox(height: 8),
                   Text(
-                    subtitleParts.join(' · '),
-                    maxLines: 1,
+                    plot,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontFamily: AppFonts.sans,
                       fontSize: 13,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                      color: palette.inkSecondary,
+                      height: 1.42,
+                      color: palette.ink.withValues(alpha: 0.82),
                     ),
                   ),
                 ],
@@ -1930,7 +2489,7 @@ class _HeroBackdropLayer extends StatelessWidget {
     return CachedNetworkImage(
       imageUrl: url,
       fit: BoxFit.cover,
-      alignment: const Alignment(0, -0.2),
+      alignment: const Alignment(0, -0.42),
       memCacheWidth: memW,
       filterQuality: FilterQuality.medium,
       fadeInDuration: AppMotion.duration(
@@ -1963,12 +2522,13 @@ class _HeroDirectionalScrim extends StatelessWidget {
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                canvas.withValues(alpha: 0.12),
-                canvas.withValues(alpha: 0.48),
-                canvas.withValues(alpha: 0.92),
+                canvas.withValues(alpha: 0.06),
+                canvas.withValues(alpha: 0.28),
+                canvas.withValues(alpha: 0.78),
+                canvas,
                 canvas,
               ],
-              stops: const [0.0, 0.42, 0.82, 1.0],
+              stops: const [0.0, 0.36, 0.70, 0.88, 1.0],
             ),
           ),
         ),
@@ -2101,6 +2661,313 @@ class _HeroActionButton extends StatelessWidget {
         return KeyEventResult.ignored;
       },
       child: focusable,
+    );
+  }
+}
+
+/// Circular icon-only secondary hero button (e.g. `(i)` Más información)
+/// matching [VodHeroBanner]'s clean action row.
+class _HeroIconActionButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool isMobile;
+  final _HomePalette palette;
+  final VoidCallback? onArrowRight;
+  final VoidCallback onTap;
+
+  const _HeroIconActionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.isMobile,
+    required this.palette,
+    this.onArrowRight,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dim = isMobile ? 38.0 : 42.0;
+
+    Widget buildCircle(bool highlighted, bool focused) => AnimatedContainer(
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 120),
+          ),
+          width: dim,
+          height: dim,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: focused
+                ? AppColors.surfaceLift
+                : (highlighted
+                    ? Colors.white.withValues(alpha: 0.22)
+                    : palette.surface.withValues(alpha: 0.80)),
+            border: Border.all(
+              color: focused
+                  ? AppColors.focusRing
+                  : Colors.white.withValues(alpha: 0.18),
+              width: focused ? 2.0 : 1.0,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            icon,
+            size: 19,
+            color: palette.ink,
+          ),
+        );
+
+    if (isMobile) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            child: buildCircle(false, false),
+          ),
+        ),
+      );
+    }
+
+    final focusable = Tooltip(
+      message: tooltip,
+      child: TvFocusable(
+        onTap: onTap,
+        builder: (_, highlighted, focused) => buildCircle(highlighted, focused),
+      ),
+    );
+
+    if (onArrowRight == null) return focusable;
+
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.arrowRight) {
+          onArrowRight!();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: focusable,
+    );
+  }
+}
+
+/// Shared horizontal rail with `Clip.none` focus/scale headroom and subtle
+/// hover scroll arrows on desktop (matching [NuvioHorizontalShelf]).
+class _HomeHorizontalRail extends StatefulWidget {
+  final double height;
+  final bool isMobile;
+  final double horizontalPadding;
+  final double itemSpacing;
+  final double itemScrollStep;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+
+  const _HomeHorizontalRail({
+    required this.height,
+    required this.isMobile,
+    required this.horizontalPadding,
+    required this.itemSpacing,
+    required this.itemScrollStep,
+    required this.itemCount,
+    required this.itemBuilder,
+  });
+
+  @override
+  State<_HomeHorizontalRail> createState() => _HomeHorizontalRailState();
+}
+
+class _HomeHorizontalRailState extends State<_HomeHorizontalRail> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final ValueNotifier<({bool hovered, bool left, bool right})> _arrowNotifier =
+      ValueNotifier<({bool hovered, bool left, bool right})>(
+    (hovered: false, left: false, right: true),
+  );
+  bool _hasScrollListener = false;
+
+  bool get _enableHoverArrows =>
+      !widget.isMobile && !PlatformCapabilities.isAndroid;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_enableHoverArrows) {
+      _hasScrollListener = true;
+      _scrollCtrl.addListener(_syncArrowVisibility);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _HomeHorizontalRail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_hasScrollListener && oldWidget.itemCount != widget.itemCount) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncArrowVisibility());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_hasScrollListener) {
+      _scrollCtrl.removeListener(_syncArrowVisibility);
+    }
+    _arrowNotifier.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _syncArrowVisibility() {
+    if (!mounted || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final left = pos.pixels > 8;
+    final right = pos.pixels < (pos.maxScrollExtent - 8);
+    final cur = _arrowNotifier.value;
+    if (left != cur.left || right != cur.right) {
+      _arrowNotifier.value = (hovered: cur.hovered, left: left, right: right);
+    }
+  }
+
+  void _setHovered(bool hovered) {
+    final cur = _arrowNotifier.value;
+    if (cur.hovered != hovered) {
+      _arrowNotifier.value = (hovered: hovered, left: cur.left, right: cur.right);
+    }
+  }
+
+  void _scrollBy(double delta) {
+    if (!_scrollCtrl.hasClients) return;
+    final target = (_scrollCtrl.offset + delta).clamp(
+      0.0,
+      _scrollCtrl.position.maxScrollExtent,
+    );
+    final dur = AppMotion.duration(
+      context,
+      const Duration(milliseconds: 320),
+    );
+    if (dur == Duration.zero) {
+      _scrollCtrl.jumpTo(target);
+    } else {
+      unawaited(
+        _scrollCtrl.animateTo(
+          target,
+          duration: dur,
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = ListView.separated(
+      controller: _scrollCtrl,
+      scrollDirection: Axis.horizontal,
+      clipBehavior: Clip.none,
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.horizontalPadding,
+        vertical: widget.isMobile ? 2 : 8,
+      ),
+      itemCount: widget.itemCount,
+      separatorBuilder: (_, _) => SizedBox(width: widget.itemSpacing),
+      itemBuilder: widget.itemBuilder,
+    );
+
+    if (!_enableHoverArrows) {
+      return SizedBox(height: widget.height, child: list);
+    }
+
+    return MouseRegion(
+      onEnter: (_) => _setHovered(true),
+      onExit: (_) => _setHovered(false),
+      child: SizedBox(
+        height: widget.height,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            list,
+            Positioned.fill(
+              child: ValueListenableBuilder<
+                  ({bool hovered, bool left, bool right})>(
+                valueListenable: _arrowNotifier,
+                builder: (context, arrows, _) {
+                  if (!arrows.hovered || (!arrows.left && !arrows.right)) {
+                    return const SizedBox.shrink();
+                  }
+                  return Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      if (arrows.left)
+                        Positioned(
+                          left: 8,
+                          top: 0,
+                          bottom: 16,
+                          child: Center(
+                            child: _HomeRailArrowButton(
+                              icon: Icons.chevron_left_rounded,
+                              onTap: () => _scrollBy(-widget.itemScrollStep),
+                            ),
+                          ),
+                        ),
+                      if (arrows.right)
+                        Positioned(
+                          right: 8,
+                          top: 0,
+                          bottom: 16,
+                          child: Center(
+                            child: _HomeRailArrowButton(
+                              icon: Icons.chevron_right_rounded,
+                              onTap: () => _scrollBy(widget.itemScrollStep),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HomeRailArrowButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _HomeRailArrowButton({required this.icon, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 38,
+          height: 38,
+          decoration: BoxDecoration(
+            color: AppColors.canvas.withValues(alpha: 0.84),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.50),
+                blurRadius: 12,
+              ),
+            ],
+          ),
+          child: Icon(icon, color: AppColors.ink, size: 22),
+        ),
+      ),
     );
   }
 }
@@ -2250,125 +3117,265 @@ class _HomeSectionHeader extends StatelessWidget {
   }
 }
 
-class _HomeContinueCard extends StatelessWidget {
+class _HomeContinueCard extends StatefulWidget {
   final VodItem item;
-  final bool isMobile;
   final Color ink;
   final Color inkSecondary;
   final Color accent;
   final VoidCallback onTap;
+  final VoidCallback? onNeedMetadata;
 
   const _HomeContinueCard({
     required this.item,
-    required this.isMobile,
     required this.ink,
     required this.inkSecondary,
     required this.accent,
     required this.onTap,
+    this.onNeedMetadata,
   });
 
   @override
-  Widget build(BuildContext context) {
-    final cardW = isMobile ? 196.0 : 228.0;
-    final imgH = isMobile ? 110.0 : 128.0;
-    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = PlatformCapabilities.isAndroidTv
-        ? (cardW * dpr).round().clamp(160, 260)
-        : (cardW * dpr).round().clamp(180, 480);
-    final art = (item.backdropUrl?.trim().isNotEmpty ?? false)
-        ? item.backdropUrl
-        : item.posterUrl;
-    final label = item.contentType == MediaContentType.series
-        ? '${item.seriesName ?? item.cleanTitle} · ${item.episodeCode}'
-        : item.cleanTitle;
+  State<_HomeContinueCard> createState() => _HomeContinueCardState();
+}
 
-    Widget buildBody(bool focused) => SizedBox(
-          width: cardW,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                width: cardW,
-                height: imgH,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadii.lg),
+class _HomeContinueCardState extends State<_HomeContinueCard> {
+  bool _logoFailed = false;
+  bool _requestedMeta = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _triggerEnrichment();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HomeContinueCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.imdbId != widget.item.imdbId) {
+      _logoFailed = false;
+    }
+    if (oldWidget.item.id != widget.item.id ||
+        oldWidget.item.seriesName != widget.item.seriesName) {
+      _requestedMeta = false;
+      _triggerEnrichment();
+    }
+  }
+
+  void _triggerEnrichment() {
+    final missingLogo =
+        widget.item.imdbId == null || widget.item.imdbId!.trim().isEmpty;
+    if (!_requestedMeta &&
+        (!widget.item.metadataFetched || missingLogo) &&
+        widget.onNeedMetadata != null) {
+      _requestedMeta = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onNeedMetadata!();
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const cardW = 236.0;
+    const imgH = 133.0;
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
+    final cacheW = (cardW * dpr).round().clamp(240, 520);
+    final art = (widget.item.backdropUrl?.trim().isNotEmpty ?? false)
+        ? widget.item.backdropUrl
+        : widget.item.posterUrl;
+    final logoUrl = VodDetailLogic.titleLogoUrl(widget.item.imdbId);
+    final hasLogo = logoUrl != null && !_logoFailed;
+    final isEp = widget.item.contentType == MediaContentType.series;
+    final displayTitle = isEp
+        ? (widget.item.seriesName ?? widget.item.cleanTitle)
+        : widget.item.cleanTitle;
+    final rem = widget.item.hasResume
+        ? widget.item.remainingTimeLabel
+        : (isEp ? 'Siguiente · 0:00' : '');
+
+    return GestureDetector(
+      onTap: widget.onTap,
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: cardW,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: cardW,
+              height: imgH,
+              decoration: BoxDecoration(
+                color: MobileColors.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.08),
                 ),
-                foregroundDecoration: focused
-                    ? BoxDecoration(
-                        borderRadius: BorderRadius.circular(AppRadii.lg),
-                        border: Border.all(
-                          color: AppColors.focusRing,
-                          width: 2,
-                        ),
-                      )
-                    : null,
-                clipBehavior: Clip.antiAlias,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (art != null && art.startsWith('http'))
+                    CachedNetworkImage(
+                      imageUrl: art,
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(0, -0.35),
+                      memCacheWidth: cacheW,
+                      fadeInDuration: Duration.zero,
+                      fadeOutDuration: Duration.zero,
+                      errorWidget: (_, _, _) => MobileMediaImage(
+                        imageUrl: null,
+                        fallbackTitle: displayTitle,
+                        width: cardW,
+                        height: imgH,
+                        borderRadius: 11,
+                        cacheWidth: cacheW,
+                      ),
+                    )
+                  else
                     MobileMediaImage(
                       imageUrl: art,
-                      fallbackTitle: item.cleanTitle,
+                      fallbackTitle: displayTitle,
                       width: cardW,
                       height: imgH,
-                      borderRadius: AppRadii.md,
+                      borderRadius: 11,
                       cacheWidth: cacheW,
                     ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.45, 1.0],
+                        colors: [
+                          Colors.transparent,
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.80),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (hasLogo)
                     Positioned(
-                      left: 8,
-                      right: 8,
-                      bottom: 8,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(AppRadii.xs),
-                        child: LinearProgressIndicator(
-                          value: item.watchProgress,
-                          minHeight: 4,
-                          backgroundColor: Colors.black54,
-                          valueColor: AlwaysStoppedAnimation(accent),
+                      left: 10,
+                      right: 10,
+                      bottom: widget.item.watchProgress > 0 ? 10 : 8,
+                      child: Align(
+                        alignment: Alignment.bottomLeft,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            maxHeight: 32,
+                            maxWidth: cardW * 0.66,
+                          ),
+                          child: CachedNetworkImage(
+                            imageUrl: logoUrl,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.bottomLeft,
+                            memCacheHeight: 100,
+                            maxHeightDiskCache: 140,
+                            fadeInDuration: Duration.zero,
+                            fadeOutDuration: Duration.zero,
+                            placeholder: (_, _) => const SizedBox.shrink(),
+                            errorWidget: (_, _, _) {
+                              WidgetsBinding.instance.addPostFrameCallback((_) {
+                                if (mounted && !_logoFailed) {
+                                  setState(() => _logoFailed = true);
+                                }
+                              });
+                              return const SizedBox.shrink();
+                            },
+                          ),
                         ),
                       ),
                     ),
+                  if (widget.item.watchProgress > 0)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: LinearProgressIndicator(
+                        value: widget.item.watchProgress.clamp(0.05, 1.0),
+                        minHeight: 3,
+                        backgroundColor: Colors.white24,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          widget.accent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 18),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (!hasLogo) ...[
+                    Flexible(
+                      child: Text(
+                        displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: widget.ink,
+                        ),
+                      ),
+                    ),
+                    if (isEp || rem.isNotEmpty) const SizedBox(width: 8),
                   ],
-                ),
+                  if (isEp) ...[
+                    Text(
+                      widget.item.episodeCode,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: widget.accent,
+                      ),
+                    ),
+                    if (rem.isNotEmpty) const SizedBox(width: 6),
+                  ],
+                  if (rem.isNotEmpty)
+                    hasLogo
+                        ? Flexible(
+                            child: Text(
+                              rem,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontFamily: AppFonts.sans,
+                                fontSize: 12,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                                color: widget.inkSecondary,
+                              ),
+                            ),
+                          )
+                        : Text(
+                            rem,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AppFonts.sans,
+                              fontSize: 12,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                              color: widget.inkSecondary,
+                            ),
+                          ),
+                ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                ),
-              ),
-              if (item.remainingTimeLabel.isNotEmpty)
-                Text(
-                  item.remainingTimeLabel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 11,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                    color: inkSecondary,
-                  ),
-                ),
-            ],
-          ),
-        );
-
-    if (isMobile) {
-      return GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: buildBody(false),
-      );
-    }
-    return TvFocusable(
-      onTap: onTap,
-      builder: (_, _, focused) => buildBody(focused),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -2377,10 +3384,9 @@ class _HomeSportRailCard extends StatelessWidget {
   final SportEvent event;
   final bool isMobile;
   final DateTime nowLocal;
-  final Color surface;
   final Color hairline;
+  final Color hairlineStrong;
   final Color ink;
-  final Color inkSecondary;
   final Color inkMuted;
   final Color accent;
   final VoidCallback onTap;
@@ -2389,154 +3395,172 @@ class _HomeSportRailCard extends StatelessWidget {
     required this.event,
     required this.isMobile,
     required this.nowLocal,
-    required this.surface,
     required this.hairline,
+    required this.hairlineStrong,
     required this.ink,
-    required this.inkSecondary,
     required this.inkMuted,
     required this.accent,
     required this.onTap,
   });
 
+  String? _buildQuietSubline(String? sessionTag) {
+    final parts = <String>[];
+    if (sessionTag != null && sessionTag.trim().isNotEmpty) {
+      parts.add(sessionTag.trim());
+    }
+    final venue = event.venue?.trim();
+    if (venue != null && venue.isNotEmpty) {
+      parts.add(venue);
+    }
+    if (!event.hasChannels) {
+      final official = formatOfficialBroadcastLine(event);
+      if (official != null && official.isNotEmpty) {
+        parts.add(official);
+      }
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' · ');
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cardW = isMobile ? 248.0 : 272.0;
+    final isAndroid = PlatformCapabilities.isAndroid;
+    final cardW = isMobile ? 260.0 : (isAndroid ? 308.0 : 336.0);
     final parsedPass = event.hasMatchup ? null : parseEventPassTitle(event.title);
     final headline = formatSportCardHeadline(
       event,
       parsedPassHeadline: parsedPass?.headline,
     );
-    final metaLine = formatCardMetaLine(
-      event,
-      sessionTag: parsedPass?.sessionTag,
-    );
-    final officialLine =
-        !event.hasChannels ? formatOfficialBroadcastLine(event) : null;
-    final variantCount = event.allChannelVariants.length;
+    final subline = _buildQuietSubline(parsedPass?.sessionTag);
 
-    Widget buildCard(bool focused) {
-      final borderRadius = BorderRadius.circular(AppRadii.xl);
-      return RepaintBoundary(
-        child: Container(
-          width: cardW,
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: borderRadius,
-          ),
-          foregroundDecoration: BoxDecoration(
-            borderRadius: borderRadius,
-            border: Border.all(
-              color: focused
-                  ? AppColors.focusRing
-                  : (event.isLive
-                      ? AppColors.onAirRed.withValues(alpha: 0.35)
-                      : hairline),
-              width: focused ? 2.0 : 1.0,
-            ),
-          ),
-          clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (event.hasMatchup)
-                  DiagonalMatchupArtwork(event: event, isMobile: isMobile)
-                else
-                  DiagonalCompetitionArtwork(event: event, isMobile: isMobile),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          headline,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: ink,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                metaLine,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontFamily: AppFonts.sans,
-                                  fontSize: 12,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                  color: inkSecondary,
-                                ),
-                              ),
-                            ),
-                            if (variantCount > 1) ...[
-                              const SizedBox(width: 6),
-                              Text(
-                                '$variantCount señ.',
-                                style: TextStyle(
-                                  fontFamily: AppFonts.sans,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  fontFeatures: const [
-                                    FontFeature.tabularFigures(),
-                                  ],
-                                  color: inkMuted,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        if (officialLine != null) ...[
-                          const SizedBox(height: 3),
-                          Text(
-                            officialLine,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontFamily: AppFonts.sans,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: accent,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
+    Widget buildCard(bool highlighted, bool focused) {
+      final active = highlighted || focused;
+      final borderRadius = BorderRadius.circular(12);
+      final artwork = AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 120),
+        ),
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          boxShadow: (!isAndroid && active)
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.50),
+                    blurRadius: 18,
+                    offset: const Offset(0, 8),
                   ),
-                ),
-              ],
-            ),
+                ]
+              : null,
+        ),
+        foregroundDecoration: BoxDecoration(
+          borderRadius: borderRadius,
+          border: Border.all(
+            color: focused
+                ? AppColors.focusRing
+                : (active
+                    ? hairlineStrong
+                    : (event.isLive
+                        ? AppColors.onAirRed.withValues(alpha: 0.36)
+                        : hairline)),
+            width: focused ? 2.0 : 1.0,
           ),
-        );
+        ),
+        child: event.hasMatchup
+            ? DiagonalMatchupArtwork(
+                event: event,
+                isMobile: isMobile,
+                showChannelBadge: true,
+              )
+            : DiagonalCompetitionArtwork(
+                event: event,
+                isMobile: isMobile,
+                showChannelBadge: true,
+              ),
+      );
+
+      final tile = RepaintBoundary(
+        child: SizedBox(
+          width: cardW,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              artwork,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 8, 2, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      headline,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: isMobile ? 13 : 14,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: ink,
+                        height: 1.2,
+                      ),
+                    ),
+                    if (subline != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subline,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          color: !event.hasChannels ? accent : inkMuted,
+                          height: 1.2,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (isMobile || isAndroid) return tile;
+      return AnimatedScale(
+        scale: active ? 1.025 : 1.0,
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 140),
+        ),
+        curve: Curves.easeOutCubic,
+        child: tile,
+      );
     }
 
     if (isMobile) {
       return GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: buildCard(false),
+        child: buildCard(false, false),
       );
     }
     return TvFocusable(
       onTap: onTap,
-      builder: (_, _, focused) => buildCard(focused),
+      builder: (_, highlighted, focused) => buildCard(highlighted, focused),
     );
   }
 }
 
-/// Cinematic card for a movie airing live (or starting soon) on an IPTV channel,
-/// displaying real backdrop/poster art with directional scrim, channel badge,
-/// live amber progress bar, and remaining/start time.
-class _HomeLiveMovieCard extends StatelessWidget {
+/// Cinematic 16:9 card for a movie airing live (or starting soon) on an IPTV
+/// channel: official transparent title logo over cinema art (no UI font stamped
+/// over artwork), frosted channel badge + crisp live/kickoff pill, bottom amber
+/// progress bar, unboxed clean caption below, and smooth 3-second dwell info
+/// reveal on desktop/TV hover or D-Pad focus.
+class _HomeLiveMovieCard extends StatefulWidget {
   final LiveMovieOnTv movie;
   final DateTime nowLocal;
   final bool isMobile;
@@ -2564,33 +3588,136 @@ class _HomeLiveMovieCard extends StatelessWidget {
   });
 
   @override
+  State<_HomeLiveMovieCard> createState() => _HomeLiveMovieCardState();
+}
+
+class _HomeLiveMovieCardState extends State<_HomeLiveMovieCard> {
+  static const Duration _dwellDelay = Duration(milliseconds: 3000);
+
+  bool _isActive = false;
+  bool _showDetails = false;
+  bool _logoFailed = false;
+  Timer? _dwellTimer;
+
+  String? get _logoUrl =>
+      VodDetailLogic.titleLogoUrl(widget.movie.matchedVodMovie?.imdbId);
+
+  @override
+  void didUpdateWidget(covariant _HomeLiveMovieCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.movie.matchedVodMovie?.imdbId !=
+        widget.movie.matchedVodMovie?.imdbId) {
+      _logoFailed = false;
+    }
+    if (oldWidget.movie.cleanTitle != widget.movie.cleanTitle) {
+      _cancelDwell(resetDetails: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _dwellTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncActiveState(bool active) {
+    if (active == _isActive) return;
+    _isActive = active;
+    if (active && !widget.isMobile) {
+      _dwellTimer?.cancel();
+      _dwellTimer = Timer(_dwellDelay, () {
+        if (!mounted || !_isActive) return;
+        setState(() => _showDetails = true);
+      });
+    } else {
+      _cancelDwell(resetDetails: true);
+    }
+  }
+
+  void _cancelDwell({required bool resetDetails}) {
+    _dwellTimer?.cancel();
+    _dwellTimer = null;
+    if (resetDetails && _showDetails && mounted) {
+      setState(() => _showDetails = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final cardW = isMobile ? 236.0 : 264.0;
+    final isAndroid = PlatformCapabilities.isAndroid;
+    final cardW = widget.isMobile ? 260.0 : (isAndroid ? 308.0 : 364.0);
+    final imgH = (cardW * 9 / 16).roundToDouble();
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
     final memW = PlatformCapabilities.isAndroidTv
         ? (cardW * dpr).round().clamp(360, 520)
         : (cardW * dpr).round().clamp(400, 640);
-    final artUrl = movie.preferredLandscapeArt;
-    final status = movie.statusLabel(nowLocal);
-    final progress = movie.progressAt(nowLocal);
+    final artUrl = widget.movie.preferredLandscapeArt;
+    final status = widget.movie.statusLabel(widget.nowLocal);
+    final progress = widget.movie.progressAt(widget.nowLocal);
+    final logoUrl = _logoUrl;
+    final hasLogo = logoUrl != null && !_logoFailed;
+    final vod = widget.movie.matchedVodMovie;
+    final rating = widget.movie.effectiveRating;
+    final genres = vod?.genres ??
+        (vod != null && vod.canonicalGenre != 'Otros'
+            ? vod.canonicalGenre
+            : null);
+    final plot = (vod?.plot?.trim().isNotEmpty ?? false)
+        ? vod!.plot!.trim()
+        : widget.movie.program.description?.trim();
+    final cleanChannelName = formatCleanChannelTitle(widget.movie.channel.name);
 
-    Widget buildCard(bool focused) {
-      final borderRadius = BorderRadius.circular(AppRadii.xl);
-      return RepaintBoundary(
-        child: Container(
-          width: cardW,
-          decoration: BoxDecoration(
-            color: surface,
-            borderRadius: borderRadius,
-          ),
-          foregroundDecoration: BoxDecoration(
-            borderRadius: borderRadius,
-            border: Border.all(
-              color: focused ? AppColors.focusRing : hairline,
-              width: focused ? 2.0 : 1.0,
+    Widget buildCard(bool highlighted, bool focused) {
+      final active = highlighted || focused;
+      if (!widget.isMobile && active != _isActive) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncActiveState(active);
+        });
+      }
+      final showExpandedInfo = !widget.isMobile && _showDetails && active;
+
+      final frame = TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: showExpandedInfo ? 1.0 : 0.0),
+        duration: AppMotion.duration(
+          context,
+          Duration(milliseconds: showExpandedInfo ? 380 : 260),
+        ),
+        curve: showExpandedInfo ? Curves.easeOutQuart : Curves.easeInOutCubic,
+        builder: (context, t, _) {
+          final borderRadius = BorderRadius.circular(12);
+          final logoMaxH = lerpDouble(
+            widget.isMobile ? 32.0 : 42.0,
+            26.0,
+            t,
+          )!;
+          return Container(
+            width: cardW,
+            height: imgH,
+            decoration: BoxDecoration(
+              color: widget.surface,
+              borderRadius: borderRadius,
+              boxShadow: (!isAndroid && active)
+                  ? [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.52),
+                        blurRadius: 18,
+                        offset: const Offset(0, 8),
+                      ),
+                    ]
+                  : null,
             ),
-          ),
-          clipBehavior: Clip.antiAlias,
+            foregroundDecoration: BoxDecoration(
+              borderRadius: borderRadius,
+              border: Border.all(
+                color: focused
+                    ? AppColors.focusRing
+                    : (highlighted
+                        ? Colors.white.withValues(alpha: 0.45)
+                        : widget.hairline),
+                width: focused ? 2.0 : 1.0,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -2598,22 +3725,23 @@ class _HomeLiveMovieCard extends StatelessWidget {
                   CachedNetworkImage(
                     imageUrl: artUrl,
                     fit: BoxFit.cover,
-                    alignment: movie.hasBackdrop
+                    alignment: widget.movie.hasBackdrop
                         ? Alignment.center
                         : const Alignment(0, -0.2),
                     memCacheWidth: memW,
                     filterQuality: FilterQuality.medium,
                     fadeInDuration: Duration.zero,
-                    placeholder: (_, _) => ColoredBox(color: surfaceRaised),
+                    placeholder: (_, _) =>
+                        ColoredBox(color: widget.surfaceRaised),
                     errorWidget: (_, _, _) => _LiveMovieEditorialFallback(
-                      surface: surface,
-                      surfaceRaised: surfaceRaised,
+                      surface: widget.surface,
+                      surfaceRaised: widget.surfaceRaised,
                     ),
                   )
                 else
                   _LiveMovieEditorialFallback(
-                    surface: surface,
-                    surfaceRaised: surfaceRaised,
+                    surface: widget.surface,
+                    surfaceRaised: widget.surfaceRaised,
                   ),
                 DecoratedBox(
                   decoration: BoxDecoration(
@@ -2621,29 +3749,29 @@ class _HomeLiveMovieCard extends StatelessWidget {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        canvas.withValues(alpha: 0.42),
-                        canvas.withValues(alpha: 0.18),
-                        canvas.withValues(alpha: 0.88),
-                        canvas.withValues(alpha: 0.96),
+                        widget.canvas.withValues(alpha: lerpDouble(0.42, 0.52, t)!),
+                        widget.canvas.withValues(alpha: lerpDouble(0.06, 0.36, t)!),
+                        widget.canvas.withValues(alpha: lerpDouble(0.76, 0.94, t)!),
                       ],
-                      stops: const [0.0, 0.35, 0.74, 1.0],
+                      stops: const [0.0, 0.42, 1.0],
                     ),
                   ),
                 ),
+                // Top bar: frosted channel badge left + LIVE / white time pill right
                 Positioned(
                   left: 10,
-                  top: 10,
+                  top: 9,
                   right: 10,
                   child: Row(
                     children: [
                       ChannelLogoTile(
-                        logoUrl: movie.channel.logoUrl,
-                        channelName: movie.channel.name,
-                        width: 34,
-                        height: 22,
-                        borderRadius: 5,
+                        logoUrl: widget.movie.channel.logoUrl,
+                        channelName: widget.movie.channel.name,
+                        width: 30,
+                        height: 20,
+                        borderRadius: 4,
                       ),
-                      const SizedBox(width: 7),
+                      const SizedBox(width: 6),
                       Flexible(
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -2651,129 +3779,252 @@ class _HomeLiveMovieCard extends StatelessWidget {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: canvas.withValues(alpha: 0.78),
+                            color: widget.canvas.withValues(alpha: 0.78),
                             borderRadius: BorderRadius.circular(AppRadii.sm),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (movie.isLive) ...[
-                                Container(
-                                  width: 6,
-                                  height: 6,
-                                  margin: const EdgeInsets.only(right: 5),
-                                  decoration: const BoxDecoration(
-                                    color: AppColors.onAirRed,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ],
-                              Flexible(
-                                child: Text(
-                                  movie.channel.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily: AppFonts.sans,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: ink,
-                                  ),
-                                ),
-                              ),
-                            ],
+                          child: Text(
+                            cleanChannelName.isNotEmpty
+                                ? cleanChannelName
+                                : widget.movie.channel.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontFamily: AppFonts.sans,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: widget.ink,
+                            ),
                           ),
                         ),
                       ),
+                      const SizedBox(width: 6),
+                      if (widget.movie.isLive)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.onAirRed,
+                            borderRadius: BorderRadius.circular(AppRadii.xs),
+                          ),
+                          child: const Text(
+                            'EN DIRECTO',
+                            style: TextStyle(
+                              fontFamily: AppFonts.sans,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.3,
+                              color: AppColors.canvas,
+                              height: 1.05,
+                            ),
+                          ),
+                        )
+                      else
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(AppRadii.xs),
+                          ),
+                          child: Text(
+                            status.replaceFirst('A las ', ''),
+                            style: const TextStyle(
+                              fontFamily: AppFonts.sans,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              fontFeatures: [FontFeature.tabularFigures()],
+                              color: AppColors.canvas,
+                              height: 1.05,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ),
+                // Bottom stage inside 16:9 frame: official transparent logo +
+                // smooth 3s dwell metadata reveal
                 Positioned(
                   left: 12,
                   right: 12,
-                  bottom: 10,
+                  bottom: widget.movie.isLive ? 10 : 8,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (hasLogo)
+                        Align(
+                          alignment: Alignment.bottomLeft,
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: logoMaxH,
+                              maxWidth: cardW * 0.66,
+                            ),
+                            child: CachedNetworkImage(
+                              imageUrl: logoUrl,
+                              fit: BoxFit.contain,
+                              alignment: Alignment.bottomLeft,
+                              memCacheHeight: 120,
+                              maxHeightDiskCache: 160,
+                              fadeInDuration: Duration.zero,
+                              fadeOutDuration: Duration.zero,
+                              placeholder: (_, _) => const SizedBox.shrink(),
+                              errorWidget: (_, _, _) {
+                                WidgetsBinding.instance
+                                    .addPostFrameCallback((_) {
+                                  if (mounted && !_logoFailed) {
+                                    setState(() => _logoFailed = true);
+                                  }
+                                });
+                                return const SizedBox.shrink();
+                              },
+                            ),
+                          ),
+                        ),
+                      AnimatedSize(
+                        duration: AppMotion.duration(
+                          context,
+                          const Duration(milliseconds: 280),
+                        ),
+                        curve: Curves.easeOutCubic,
+                        alignment: Alignment.bottomLeft,
+                        child: showExpandedInfo
+                            ? Padding(
+                                padding: EdgeInsets.only(
+                                  top: hasLogo ? 6 : 0,
+                                ),
+                                child: VodInlineMetadataFooter(
+                                  title: widget.movie.cleanTitle,
+                                  showTitle: !hasLogo,
+                                  year: widget.movie.year,
+                                  rating: rating,
+                                  genres: genres,
+                                  plot: plot,
+                                  maxPlotLines: 2,
+                                  compact: true,
+                                ),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.movie.isLive)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: LinearProgressIndicator(
+                      value: progress.clamp(0.04, 1.0),
+                      minHeight: 3,
+                      backgroundColor: Colors.white.withValues(alpha: 0.22),
+                      valueColor: AlwaysStoppedAnimation(widget.accent),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      );
+
+      final tile = RepaintBoundary(
+        child: SizedBox(
+          width: cardW,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              frame,
+              const SizedBox(height: 6),
+              ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 18),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    if (!hasLogo) ...[
+                      Flexible(
+                        child: Text(
+                          widget.movie.cleanTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: widget.ink,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(
+                      status,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.sans,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                        color: widget.movie.isLive
+                            ? widget.accent
+                            : widget.inkSecondary,
+                      ),
+                    ),
+                    if (rating != null) ...[
+                      const SizedBox(width: 8),
+                      RatingBadge(rating: rating),
+                    ],
+                    if (vod != null) ...[
+                      const SizedBox(width: 8),
                       Text(
-                        movie.cleanTitle,
+                        'Xtream',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: AppFonts.sans,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: ink,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: widget.inkSecondary,
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              status,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: AppFonts.sans,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w500,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                                color: movie.isLive ? accent : inkSecondary,
-                              ),
-                            ),
-                          ),
-                          if (movie.matchedVodMovie != null) ...[
-                            const SizedBox(width: 8),
-                            Text(
-                              'Xtream',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontFamily: AppFonts.sans,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: inkSecondary,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      if (movie.isLive) ...[
-                        const SizedBox(height: 6),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(AppRadii.pill),
-                          child: LinearProgressIndicator(
-                            value: progress,
-                            minHeight: 3,
-                            backgroundColor:
-                                Colors.white.withValues(alpha: 0.18),
-                            valueColor: AlwaysStoppedAnimation(accent),
-                          ),
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        );
+        ),
+      );
+
+      if (widget.isMobile || isAndroid) return tile;
+      return AnimatedScale(
+        scale: active ? 1.025 : 1.0,
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 140),
+        ),
+        curve: Curves.easeOutCubic,
+        child: tile,
+      );
     }
 
-    if (isMobile) {
+    if (widget.isMobile) {
       return GestureDetector(
-        onTap: onTap,
+        onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
-        child: buildCard(false),
+        child: buildCard(false, false),
       );
     }
     return TvFocusable(
-      onTap: onTap,
-      builder: (_, _, focused) => buildCard(focused),
+      onTap: () {
+        _cancelDwell(resetDetails: true);
+        widget.onTap();
+      },
+      builder: (_, highlighted, focused) => buildCard(highlighted, focused),
     );
   }
 }
@@ -2964,7 +4215,8 @@ class _HomeLiveChannelCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cardW = isMobile ? 176.0 : 212.0;
+    final isAndroid = PlatformCapabilities.isAndroid;
+    final cardW = isMobile ? 184.0 : (isAndroid ? 220.0 : 240.0);
     final hasLive = program != null && program!.isLiveAt(nowLocal);
     final progress = hasLive ? program!.progressAt(nowLocal) : 0.0;
     final displayName = ChannelNameNormalizer.stripQualityForDisplay(
@@ -2977,7 +4229,7 @@ class _HomeLiveChannelCard extends StatelessWidget {
     final logoUrl = channel.logoUrl?.trim();
     final hasLogo = logoUrl != null && logoUrl.isNotEmpty;
     final padH = isMobile ? 10.0 : 12.0;
-    final padV = isMobile ? 10.0 : 11.0;
+    final padV = isMobile ? 10.0 : 12.0;
 
     Widget buildWatermarkFallback() => Align(
           alignment: Alignment.centerRight,
@@ -2996,9 +4248,10 @@ class _HomeLiveChannelCard extends StatelessWidget {
           ),
         );
 
-    Widget buildCard(bool focused) {
-      final borderRadius = BorderRadius.circular(AppRadii.lg);
-      return RepaintBoundary(
+    Widget buildCard(bool highlighted, bool focused) {
+      final active = highlighted || focused;
+      final borderRadius = BorderRadius.circular(12);
+      final card = RepaintBoundary(
         child: Container(
           width: cardW,
           decoration: BoxDecoration(
@@ -3008,6 +4261,15 @@ class _HomeLiveChannelCard extends StatelessWidget {
               end: Alignment.bottomLeft,
               colors: [gradA, gradB],
             ),
+            boxShadow: (!isAndroid && active)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.48),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
           ),
           foregroundDecoration: BoxDecoration(
             borderRadius: borderRadius,
@@ -3016,7 +4278,9 @@ class _HomeLiveChannelCard extends StatelessWidget {
                   ? AppColors.focusRing
                   : (isPlaying
                       ? accent.withValues(alpha: 0.7)
-                      : hairlineStrong),
+                      : (highlighted
+                          ? Colors.white.withValues(alpha: 0.36)
+                          : hairlineStrong)),
               width: focused ? 2.0 : 1.0,
             ),
           ),
@@ -3101,7 +4365,7 @@ class _HomeLiveChannelCard extends StatelessWidget {
                                 'DIRECTO',
                                 style: TextStyle(
                                   fontFamily: AppFonts.sans,
-                                  fontSize: 10.5,
+                                  fontSize: 11,
                                   fontWeight: FontWeight.w700,
                                   letterSpacing: 0.4,
                                   color: ink,
@@ -3125,7 +4389,7 @@ class _HomeLiveChannelCard extends StatelessWidget {
                               qualityBadge,
                               style: TextStyle(
                                 fontFamily: AppFonts.sans,
-                                fontSize: 10.5,
+                                fontSize: 11,
                                 fontWeight: FontWeight.w700,
                                 letterSpacing: 0.3,
                                 color: ink,
@@ -3165,7 +4429,7 @@ class _HomeLiveChannelCard extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: AppFonts.sans,
-                          fontSize: 11.5,
+                          fontSize: 11,
                           fontWeight: FontWeight.w600,
                           fontFeatures: const [FontFeature.tabularFigures()],
                           color: accent,
@@ -3189,297 +4453,147 @@ class _HomeLiveChannelCard extends StatelessWidget {
           ),
         ),
       );
+
+      if (isMobile || isAndroid) return card;
+      return AnimatedScale(
+        scale: active ? 1.025 : 1.0,
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 140),
+        ),
+        curve: Curves.easeOutCubic,
+        child: card,
+      );
     }
 
     if (isMobile) {
       return GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
-        child: buildCard(false),
+        child: buildCard(false, false),
       );
     }
     return TvFocusable(
       onTap: onTap,
-      builder: (_, _, focused) => buildCard(focused),
+      builder: (_, highlighted, focused) => buildCard(highlighted, focused),
     );
   }
 }
 
-class _HomeRankedMovieCard extends StatelessWidget {
-  final int rank;
-  final VodItem movie;
-  final bool isMobile;
-  final Color ink;
-  final Color inkSecondary;
+/// Pure art-first 2:3 poster tile for Mobile OLED Home rails (no title or
+/// rating badge cluttering the artwork).
+class _HomeMobilePosterCard extends StatelessWidget {
+  final String title;
+  final String? imageUrl;
+  final double width;
+  final double height;
   final VoidCallback onTap;
 
-  const _HomeRankedMovieCard({
-    required this.rank,
-    required this.movie,
-    required this.isMobile,
-    required this.ink,
-    required this.inkSecondary,
+  const _HomeMobilePosterCard({
+    required this.title,
+    required this.imageUrl,
+    required this.width,
+    required this.height,
     required this.onTap,
   });
 
-  String get _subtitle {
-    final raw = movie.genres?.trim();
-    if (raw != null && raw.isNotEmpty) {
-      return raw.replaceAll(',', ' · ');
-    }
-    if (movie.canonicalGenre.isNotEmpty && movie.canonicalGenre != 'Otros') {
-      return movie.year != null
-          ? '${movie.canonicalGenre} · ${movie.year}'
-          : movie.canonicalGenre;
-    }
-    return movie.year?.toString() ?? movie.platform;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final width = isMobile ? 136.0 : 148.0;
-    final imgH = isMobile ? 184.0 : 200.0;
-    final posterW = width - 16;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = PlatformCapabilities.isAndroidTv
-        ? (posterW * dpr).round().clamp(120, 180)
-        : (posterW * dpr).round().clamp(140, 320);
+    final cacheW = (width * dpr).round().clamp(180, 360);
 
-    Widget buildBody(bool focused) => SizedBox(
-          width: width,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: imgH,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Positioned(
-                      left: 16,
-                      right: 0,
-                      top: 0,
-                      bottom: 0,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(AppRadii.lg),
-                        ),
-                        foregroundDecoration: focused
-                            ? BoxDecoration(
-                                borderRadius:
-                                    BorderRadius.circular(AppRadii.lg),
-                                border: Border.all(
-                                  color: AppColors.focusRing,
-                                  width: 2,
-                                ),
-                              )
-                            : null,
-                        clipBehavior: Clip.antiAlias,
-                        child: MobileMediaImage(
-                          imageUrl: movie.posterUrl,
-                          fallbackTitle: movie.cleanTitle,
-                          width: posterW,
-                          height: imgH,
-                          borderRadius: AppRadii.md,
-                          cacheWidth: cacheW,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: -1,
-                      top: 4,
-                      child: OutlinedRankNumber(
-                        rank: rank,
-                        fontSize: rank >= 10 ? 44 : 52,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(left: 16),
-                child: Text(
-                  movie.cleanTitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: ink,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Padding(
-                padding: const EdgeInsets.only(left: 16),
-                child: Text(
-                  _subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 11,
-                    color: inkSecondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-
-    if (isMobile) {
-      return GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: buildBody(false),
-      );
-    }
-    return TvFocusable(
+    return GestureDetector(
       onTap: onTap,
-      builder: (_, _, focused) => buildBody(focused),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadii.lg),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: MobileMediaImage(
+          imageUrl: imageUrl,
+          fallbackTitle: title,
+          width: width,
+          height: height,
+          borderRadius: AppRadii.md,
+          cacheWidth: cacheW,
+        ),
+      ),
     );
   }
 }
 
-class _HomeRankedSeriesCard extends StatelessWidget {
+/// Clean art-first 2:3 ranked poster tile for Mobile OLED with a bottom-left
+/// editorial `OutlinedRankNumber` aligned flush with the poster edge.
+class _HomeRankedMobilePosterCard extends StatelessWidget {
   final int rank;
-  final SeriesSummary series;
-  final bool isMobile;
-  final Color ink;
-  final Color inkSecondary;
+  final String title;
+  final String? imageUrl;
   final VoidCallback onTap;
 
-  const _HomeRankedSeriesCard({
+  const _HomeRankedMobilePosterCard({
     required this.rank,
-    required this.series,
-    required this.isMobile,
-    required this.ink,
-    required this.inkSecondary,
+    required this.title,
+    required this.imageUrl,
     required this.onTap,
   });
 
-  String get _subtitle {
-    final raw = series.genres?.trim();
-    if (raw != null && raw.isNotEmpty) {
-      return raw.replaceAll(',', ' · ');
-    }
-    if (series.canonicalGenre.isNotEmpty && series.canonicalGenre != 'Otros') {
-      return series.year != null
-          ? '${series.canonicalGenre} · ${series.year}'
-          : series.canonicalGenre;
-    }
-    return '${series.seasonCount} temp.';
-  }
-
   @override
   Widget build(BuildContext context) {
-    final width = isMobile ? 136.0 : 148.0;
-    final imgH = isMobile ? 184.0 : 200.0;
-    final posterW = width - 16;
+    const posterW = 134.0;
+    const posterH = 202.0;
+    const totalW = posterW + 18.0;
     final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = PlatformCapabilities.isAndroidTv
-        ? (posterW * dpr).round().clamp(120, 180)
-        : (posterW * dpr).round().clamp(140, 320);
-    final artUrl = (series.posterUrl?.trim().isNotEmpty ?? false)
-        ? series.posterUrl
-        : series.backdropUrl;
+    final cacheW = (posterW * dpr).round().clamp(180, 340);
 
-    Widget buildBody(bool focused) => SizedBox(
-          width: width,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: imgH,
-                child: Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Positioned(
-                      left: 16,
-                      right: 0,
-                      top: 0,
-                      bottom: 0,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(AppRadii.lg),
-                        ),
-                        foregroundDecoration: focused
-                            ? BoxDecoration(
-                                borderRadius:
-                                    BorderRadius.circular(AppRadii.lg),
-                                border: Border.all(
-                                  color: AppColors.focusRing,
-                                  width: 2,
-                                ),
-                              )
-                            : null,
-                        clipBehavior: Clip.antiAlias,
-                        child: MobileMediaImage(
-                          imageUrl: artUrl,
-                          fallbackTitle: series.seriesName,
-                          width: posterW,
-                          height: imgH,
-                          borderRadius: AppRadii.md,
-                          cacheWidth: cacheW,
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      left: -1,
-                      top: 4,
-                      child: OutlinedRankNumber(
-                        rank: rank,
-                        fontSize: rank >= 10 ? 44 : 52,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(left: 16),
-                child: Text(
-                  series.seriesName,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: ink,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 2),
-              Padding(
-                padding: const EdgeInsets.only(left: 16),
-                child: Text(
-                  _subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontFamily: AppFonts.sans,
-                    fontSize: 11,
-                    color: inkSecondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-
-    if (isMobile) {
-      return GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: buildBody(false),
-      );
-    }
-    return TvFocusable(
+    return GestureDetector(
       onTap: onTap,
-      builder: (_, _, focused) => buildBody(focused),
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: totalW,
+        height: posterH,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Positioned(
+              left: 18,
+              right: 0,
+              top: 0,
+              bottom: 0,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadii.lg),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.08),
+                  ),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: MobileMediaImage(
+                  imageUrl: imageUrl,
+                  fallbackTitle: title,
+                  width: posterW,
+                  height: posterH,
+                  borderRadius: AppRadii.md,
+                  cacheWidth: cacheW,
+                ),
+              ),
+            ),
+            Positioned(
+              left: 0,
+              bottom: -2,
+              child: OutlinedRankNumber(
+                rank: rank,
+                fontSize: rank >= 10 ? 52 : 62,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

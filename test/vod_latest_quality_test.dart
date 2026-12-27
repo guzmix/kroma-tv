@@ -887,8 +887,8 @@ void main() {
 
       expect(find.byKey(const Key('vod_latest_quality_shelf')), findsOneWidget);
       expect(find.text('Últimas novedades'), findsOneWidget);
-      expect(find.text('ESTRENOS DESTACADOS'), findsOneWidget);
-      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsOneWidget);
+      expect(find.text('ESTRENOS DESTACADOS'), findsNothing);
+      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsNothing);
       expect(find.text('Recién salidas del horno'), findsNothing);
     });
 
@@ -942,10 +942,10 @@ void main() {
 
       expect(find.byKey(const Key('vod_latest_quality_shelf')), findsOneWidget);
       expect(find.text('Últimas novedades'), findsOneWidget);
-      expect(find.text('Estrenos populares · Nota ≥ 7.0'), findsOneWidget);
+      expect(find.text('Estrenos populares · Nota ≥ 7.0'), findsNothing);
       expect(find.text('Lo más nuevo para empezar hoy'), findsNothing);
 
-      // Update with a 6.7 fallback series -> badge adjusts to ≥ 6.5.
+      // Update with a 6.7 fallback series -> shelf stays clean without side subtitle.
       ctrl.setTestState(
         ctrl.state.copyWith(
           seriesHomeData: VodHomeData(
@@ -960,7 +960,8 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsOneWidget);
+      expect(find.text('Últimas novedades'), findsOneWidget);
+      expect(find.text('Estrenos populares · Nota ≥ 6.5'), findsNothing);
     });
   });
 

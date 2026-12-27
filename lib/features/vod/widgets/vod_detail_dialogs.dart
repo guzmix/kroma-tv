@@ -8,11 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/utils/app_log.dart';
 import '../../../core/widgets/tv_focusable.dart';
-import '../../../data/models/stremio_addon.dart';
 import '../../../data/models/vod_item.dart';
+import '../../../data/services/media_metadata_service.dart';
 import '../../../data/services/person_photo_resolver.dart';
 import '../../../player/iptv_player_controller.dart';
-import '../../addons/stremio_streams_dialog.dart';
 import '../vod_ambient_color.dart';
 import '../vod_detail_logic.dart';
 import 'vod_detail_widgets.dart';
@@ -127,7 +126,11 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
         _movie.plot == null ||
         _movie.plot!.isEmpty ||
         _movie.castNames == null ||
-        _movie.castNames!.isEmpty;
+        _movie.castNames!.isEmpty ||
+        MediaMetadataService.needsSpanishLocalization(
+          plot: _movie.plot,
+          genres: _movie.genres,
+        );
     if (needsData) {
       try {
         final enriched = await ref
@@ -185,45 +188,15 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
         );
   }
 
-  Future<void> _openSources() async {
-    if (!VodDetailLogic.isValidImdbId(_movie.imdbId)) return;
-    final movie = _movie;
-    await showDialog<void>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.78),
-      builder: (_) => StremioStreamsDialog(
-        movie: CinemetaMovie(
-          imdbId: movie.imdbId!.trim(),
-          name: movie.cleanTitle,
-          year: movie.year,
-          posterUrl: movie.posterUrl,
-          description: movie.plot,
-          imdbRating: movie.imdbRating ?? movie.rating,
-        ),
-        onPlay: (source) async {
-          Navigator.of(context).pop();
-          await ref.read(kromaControllerProvider.notifier).playExternalStream(
-                title: movie.cleanTitle,
-                url: source.url,
-                headers: source.headers,
-                imdbId: movie.imdbId,
-                year: movie.year,
-                posterUrl: movie.posterUrl,
-                description: movie.plot,
-                imdbRating: movie.imdbRating ?? movie.rating,
-              );
-        },
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     const palette = VodDetailPalette.tv;
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final size = MediaQuery.sizeOf(context);
     final compact = size.height < 600;
-    final heroH = (size.height * (compact ? 0.52 : 0.62)).clamp(240.0, 520.0);
+    final heroH = (size.height * (compact ? 0.52 : 0.62))
+        .clamp(240.0, 520.0)
+        .roundToDouble();
     final art = _currentArtUrl();
     final logoUrl = VodDetailLogic.titleLogoUrl(_movie.imdbId);
     final genresLine = VodDetailLogic.movieGenresLine(_movie);
@@ -251,10 +224,16 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        VodDetailArtwork(
-                          imageUrl: art,
-                          fallbackTitle: _movie.cleanTitle,
-                          palette: palette,
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          bottom: 2,
+                          child: VodDetailArtwork(
+                            imageUrl: art,
+                            fallbackTitle: _movie.cleanTitle,
+                            palette: palette,
+                          ),
                         ),
                         VodDetailHeroScrim(
                           palette: palette,
@@ -330,6 +309,7 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                       label: 'Empezar de cero',
                                       icon: Icons.replay_rounded,
                                       palette: palette,
+                                      iconOnly: true,
                                       ensureVisibleOnFocus: false,
                                       onFocused: _revealHero,
                                       ambientColor: bg,
@@ -337,12 +317,13 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                     ),
                                   VodDetailActionButton(
                                     label: _movie.isFavorite
-                                        ? 'En favoritos'
-                                        : 'Favorito',
+                                        ? 'Quitar de favoritos'
+                                        : 'Añadir a favoritos',
                                     icon: _movie.isFavorite
                                         ? Icons.favorite_rounded
                                         : Icons.favorite_border_rounded,
                                     palette: palette,
+                                    iconOnly: true,
                                     active: _movie.isFavorite,
                                     ensureVisibleOnFocus: false,
                                     onFocused: _revealHero,
@@ -361,12 +342,13 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                   ),
                                   VodDetailActionButton(
                                     label: _movie.isWatched
-                                        ? 'Visto'
-                                        : 'Marcar visto',
+                                        ? 'Marcar como no vista'
+                                        : 'Marcar como vista',
                                     icon: _movie.isWatched
                                         ? Icons.check_circle_rounded
                                         : Icons.check_circle_outline_rounded,
                                     palette: palette,
+                                    iconOnly: true,
                                     active: _movie.isWatched,
                                     ensureVisibleOnFocus: false,
                                     onFocused: _revealHero,
@@ -380,18 +362,6 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                                       }
                                     },
                                   ),
-                                  if (VodDetailLogic.isValidImdbId(
-                                    _movie.imdbId,
-                                  ))
-                                    VodDetailActionButton(
-                                      label: 'Fuentes',
-                                      icon: Icons.extension_rounded,
-                                      palette: palette,
-                                      ensureVisibleOnFocus: false,
-                                      onFocused: _revealHero,
-                                      ambientColor: bg,
-                                      onTap: _openSources,
-                                    ),
                                 ],
                               ),
                             ],
@@ -439,6 +409,15 @@ class _MovieDetailDialogState extends ConsumerState<MovieDetailDialog> {
                       return VodSimilarPoster(
                         title: item.cleanTitle,
                         posterUrl: item.posterUrl,
+                        backdropUrl: item.backdropUrl,
+                        logoUrl: VodDetailLogic.titleLogoUrl(item.imdbId),
+                        year: item.year,
+                        rating: item.rating,
+                        genres: item.genres ??
+                            (item.canonicalGenre != 'Otros'
+                                ? item.canonicalGenre
+                                : null),
+                        plot: item.plot,
                         palette: palette,
                         onTap: () {
                           if (widget.onOpenSimilar != null) {
@@ -624,6 +603,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
         });
         _focusNodeSoon(_primaryPlayFocusNode);
         _scrollToPrimaryEpisode(primaryEp, defaultSeason);
+        unawaited(_localizeEpisodesInBackground(ordered));
       }
     } catch (e) {
       if (!mounted) return;
@@ -637,7 +617,11 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     unawaited(PersonPhotoResolver.instance.prefetchSeriesCast(_series.seriesName));
     final needsCast = !_series.metadataFetched ||
         _series.castNames == null ||
-        _series.castNames!.isEmpty;
+        _series.castNames!.isEmpty ||
+        MediaMetadataService.needsSpanishLocalization(
+          plot: _series.plot,
+          genres: _series.genres,
+        );
     if (needsCast) {
       try {
         final enriched = await ref
@@ -656,6 +640,29 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
       }
     }
     await _loadSimilar();
+  }
+
+  Future<void> _localizeEpisodesInBackground(List<VodItem> ordered) async {
+    final needsAny = ordered.any(
+      (e) =>
+          (e.plot?.trim().isNotEmpty ?? false) &&
+          !MediaMetadataService.looksLikeSpanish(e.plot),
+    );
+    if (!needsAny) return;
+    try {
+      final localized = await ref
+          .read(iptvRepositoryProvider)
+          .localizeEpisodesToSpanish(ordered);
+      if (mounted) {
+        setState(() => _episodes = localized);
+      }
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/features/vod/widgets/vod_detail_dialogs.dart: episode localize',
+        e,
+        st,
+      );
+    }
   }
 
   void _scrollToPrimaryEpisode(VodItem? primary, int season) {
@@ -824,7 +831,9 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
     final size = MediaQuery.sizeOf(context);
     final compact = size.height < 600 ||
         MediaQuery.textScalerOf(context).scale(1) > 1.25;
-    final heroH = (size.height * (compact ? 0.46 : 0.48)).clamp(210.0, 420.0);
+    final heroH = (size.height * (compact ? 0.46 : 0.48))
+        .clamp(210.0, 420.0)
+        .roundToDouble();
     final art = _currentArtUrl();
     final logoUrl = VodDetailLogic.titleLogoUrl(_series.imdbId);
     final genresLine = VodDetailLogic.seriesGenresLine(_series);
@@ -855,11 +864,17 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        VodDetailArtwork(
-                          imageUrl: art,
-                          fallbackTitle: _series.seriesName,
-                          palette: palette,
-                          fallbackIcon: Icons.live_tv_rounded,
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          bottom: 2,
+                          child: VodDetailArtwork(
+                            imageUrl: art,
+                            fallbackTitle: _series.seriesName,
+                            palette: palette,
+                            fallbackIcon: Icons.live_tv_rounded,
+                          ),
                         ),
                         VodDetailHeroScrim(
                           palette: palette,
@@ -936,6 +951,7 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                       label: 'Empezar de cero',
                                       icon: Icons.replay_rounded,
                                       palette: palette,
+                                      iconOnly: true,
                                       ensureVisibleOnFocus: false,
                                       onFocused: _revealHero,
                                       ambientColor: bg,
@@ -950,12 +966,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                     ),
                                   VodDetailActionButton(
                                     label: _series.isFavorite
-                                        ? 'En favoritos'
-                                        : 'Favorito',
+                                        ? 'Quitar de favoritos'
+                                        : 'Añadir a favoritos',
                                     icon: _series.isFavorite
                                         ? Icons.favorite_rounded
                                         : Icons.favorite_border_rounded,
                                     palette: palette,
+                                    iconOnly: true,
                                     active: _series.isFavorite,
                                     ensureVisibleOnFocus: false,
                                     onFocused: _revealHero,
@@ -975,12 +992,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                   if (seasonEpisodes.isNotEmpty)
                                     VodDetailActionButton(
                                       label: seasonFullyWatched
-                                          ? 'Temporada vista'
-                                          : 'Marcar temporada',
+                                          ? 'Marcar temporada como no vista'
+                                          : 'Marcar temporada como vista',
                                       icon: seasonFullyWatched
                                           ? Icons.check_circle_rounded
                                           : Icons.done_all_rounded,
                                       palette: palette,
+                                      iconOnly: true,
                                       active: seasonFullyWatched,
                                       ensureVisibleOnFocus: false,
                                       onFocused: _revealHero,
@@ -993,12 +1011,13 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                                     ),
                                   VodDetailActionButton(
                                     label: _antiSpoiler
-                                        ? 'Anti-spoiler'
-                                        : 'Anti-spoiler off',
+                                        ? 'Desactivar modo anti-spoiler'
+                                        : 'Activar modo anti-spoiler',
                                     icon: _antiSpoiler
                                         ? Icons.visibility_off_rounded
                                         : Icons.visibility_rounded,
                                     palette: palette,
+                                    iconOnly: true,
                                     active: _antiSpoiler,
                                     ensureVisibleOnFocus: false,
                                     onFocused: _revealHero,
@@ -1135,6 +1154,15 @@ class _SeriesDetailDialogState extends ConsumerState<SeriesDetailDialog> {
                       return VodSimilarPoster(
                         title: item.seriesName,
                         posterUrl: item.posterUrl,
+                        backdropUrl: item.backdropUrl,
+                        logoUrl: VodDetailLogic.titleLogoUrl(item.imdbId),
+                        year: item.year,
+                        rating: item.rating,
+                        genres: item.genres ??
+                            (item.canonicalGenre != 'Otros'
+                                ? item.canonicalGenre
+                                : null),
+                        plot: item.plot,
                         palette: palette,
                         onTap: () {
                           if (widget.onOpenSimilar != null) {

@@ -5,11 +5,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_log.dart';
-import '../../data/models/stremio_addon.dart';
 import '../../data/models/vod_item.dart';
+import '../../data/services/media_metadata_service.dart';
 import '../../data/services/person_photo_resolver.dart';
 import '../../player/iptv_player_controller.dart';
-import '../addons/stremio_streams_dialog.dart';
 import '../vod/vod_ambient_color.dart';
 import '../vod/vod_detail_logic.dart';
 import '../vod/widgets/vod_detail_dialogs.dart';
@@ -143,37 +142,6 @@ class _MobileMovieDetailSheetState
         st,
       );
     }
-  }
-
-  Future<void> _openSources() async {
-    if (!VodDetailLogic.isValidImdbId(_movie.imdbId)) return;
-    final movie = _movie;
-    await showDialog<void>(
-      context: context,
-      builder: (_) => StremioStreamsDialog(
-        movie: CinemetaMovie(
-          imdbId: movie.imdbId!.trim(),
-          name: movie.cleanTitle,
-          year: movie.year,
-          posterUrl: movie.posterUrl,
-          description: movie.plot,
-          imdbRating: movie.imdbRating ?? movie.rating,
-        ),
-        onPlay: (source) async {
-          Navigator.of(context).pop();
-          await ref.read(kromaControllerProvider.notifier).playExternalStream(
-                title: movie.cleanTitle,
-                url: source.url,
-                headers: source.headers,
-                imdbId: movie.imdbId,
-                year: movie.year,
-                posterUrl: movie.posterUrl,
-                description: movie.plot,
-                imdbRating: movie.imdbRating ?? movie.rating,
-              );
-        },
-      ),
-    );
   }
 
   @override
@@ -339,14 +307,6 @@ class _MobileMovieDetailSheetState
                               if (mounted) setState(() => _movie = updated);
                             },
                           ),
-                          if (VodDetailLogic.isValidImdbId(_movie.imdbId))
-                            VodDetailActionButton(
-                              label: 'Fuentes',
-                              icon: Icons.extension_rounded,
-                              palette: palette,
-                              ambientColor: bg,
-                              onTap: _openSources,
-                            ),
                         ],
                       ),
                       const SizedBox(height: 16),
@@ -604,6 +564,26 @@ class _MobileSeriesDetailSheetState
       _loadingEpisodes = false;
     });
     _syncAmbientColor();
+    unawaited(() async {
+      final needsAny = ordered.any(
+        (e) =>
+            (e.plot?.trim().isNotEmpty ?? false) &&
+            !MediaMetadataService.looksLikeSpanish(e.plot),
+      );
+      if (!needsAny) return;
+      try {
+        final localized = await repo.localizeEpisodesToSpanish(ordered);
+        if (mounted) {
+          setState(() => _episodes = localized);
+        }
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/features/mobile/mobile_vod_detail.dart: episode localize',
+          e,
+          st,
+        );
+      }
+    }());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_episodeScroll.hasClients) return;
       final seasonEps = VodDetailLogic.episodesForSeason(

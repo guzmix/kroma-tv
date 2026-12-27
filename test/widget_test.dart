@@ -423,19 +423,6 @@ http://provider.test/series/u/p/9002.mkv
         VodTrackMatcher.pickNonLatinoFallbackAudioTrack([latino419]),
         isNull,
       );
-
-      // External playback with [es-419, en] + Spanish subs -> English audio + Spanish subs
-      final externalSel = VodTrackMatcher.resolveForExternalPlayback(
-        Tracks(
-          audio: [latino419, english],
-          subtitle: [
-            const SubtitleTrack('10', 'Español', 'es'),
-            const SubtitleTrack('11', 'English', 'en'),
-          ],
-        ),
-      );
-      expect(externalSel.audio?.id, '5');
-      expect(externalSel.subtitle.id, '10');
     });
 
     test('KromaController switches away from mpv-selected Latino audio when non-Latino exists, and keeps sole Latino track intact', () async {
@@ -854,15 +841,60 @@ http://provider.test/series/u/p/9002.mkv
       expect(castScore, greaterThan(0));
     });
 
-    test('VodLayoutMetrics fits >=6 columns on 960dp Fire TV and >=8 on 1440px desktop', () {
+    test('VodLayoutMetrics scales larger posters cleanly across 960dp Fire TV and 1440px desktop', () {
       final fireTv = VodLayoutMetrics.forViewport(960, isAndroid: true);
-      expect(fireTv.columnCountForWidth(960), greaterThanOrEqualTo(6));
-      expect(fireTv.shelfCardWidth, inInclusiveRange(130, 155));
+      expect(fireTv.columnCountForWidth(960), greaterThanOrEqualTo(5));
+      expect(fireTv.shelfCardWidth, inInclusiveRange(150, 175));
       expect(fireTv.verticalCacheExtent, lessThanOrEqualTo(300));
 
       final desktop = VodLayoutMetrics.forViewport(1440, isAndroid: false);
-      expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(8));
-      expect(desktop.shelfCardWidth, inInclusiveRange(155, 185));
+      expect(desktop.columnCountForWidth(1440), greaterThanOrEqualTo(6));
+      expect(desktop.shelfCardWidth, inInclusiveRange(180, 210));
+    });
+
+    test('VodTaxonomy.dedupeMoviesBestQuality keeps highest quality copy for duplicate Xtream movies', () {
+      const sdCopy = VodItem(
+        id: 1,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Los 4 Fantásticos: Primeros pasos (2025) [SD]',
+        cleanTitle: 'Los 4 Fantásticos: Primeros pasos',
+        normalizedTitle: 'los 4 fantasticos primeros pasos',
+        groupName: 'Estrenos',
+        streamUrl: 'https://iptv.example/movie/1.mp4',
+        year: 2025,
+      );
+      const uhdCopy = VodItem(
+        id: 2,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Los 4 Fantásticos: Primeros pasos (2025) [4K UHD HDR]',
+        cleanTitle: 'Los 4 Fantásticos: Primeros pasos',
+        normalizedTitle: 'los 4 fantasticos primeros pasos',
+        groupName: '4K',
+        streamUrl: 'https://iptv.example/movie/2.mkv',
+        year: 2025,
+        rating: 7.4,
+      );
+      const hdCopy = VodItem(
+        id: 3,
+        playlistId: 1,
+        contentType: MediaContentType.movie,
+        title: 'Los 4 Fantásticos: Primeros pasos (2025) [FHD]',
+        cleanTitle: 'Los 4 Fantásticos: Primeros pasos',
+        normalizedTitle: 'los 4 fantasticos primeros pasos',
+        groupName: 'Estrenos FHD',
+        streamUrl: 'https://iptv.example/movie/3.mp4',
+        year: 2025,
+      );
+
+      final deduped = VodTaxonomy.dedupeMoviesBestQuality([
+        sdCopy,
+        hdCopy,
+        uhdCopy,
+      ]);
+      expect(deduped, hasLength(1));
+      expect(deduped.single.id, 2);
     });
   });
 

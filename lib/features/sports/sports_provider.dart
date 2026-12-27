@@ -7,12 +7,110 @@ import '../../core/utils/platform_capabilities.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/channel.dart';
 import '../../data/models/sport_event.dart';
+import '../../data/models/sport_news_item.dart';
 import '../../data/services/sports_events_service.dart';
+import '../../data/services/sports_news_service.dart';
 import '../../player/iptv_player_controller.dart';
 
 final sportsEventsServiceProvider = Provider<SportsEventsService>((ref) {
   return SportsEventsService();
 });
+
+final sportsNewsServiceProvider = Provider<SportsNewsService>((ref) {
+  return SportsNewsService();
+});
+
+class SportsNewsState {
+  final bool isLoading;
+  final List<SportNewsItem> items;
+  final DateTime? lastUpdatedUtc;
+
+  const SportsNewsState({
+    this.isLoading = false,
+    this.items = const [],
+    this.lastUpdatedUtc,
+  });
+
+  List<SportNewsItem> itemsForFilter(SportsFilter filter) {
+    if (filter == SportsFilter.all || filter == SportsFilter.live) {
+      return items;
+    }
+    final matched =
+        items.where((item) => item.matchesFilter(filter)).toList(growable: false);
+    return matched.isNotEmpty ? matched : items;
+  }
+
+  SportsNewsState copyWith({
+    bool? isLoading,
+    List<SportNewsItem>? items,
+    DateTime? lastUpdatedUtc,
+  }) {
+    return SportsNewsState(
+      isLoading: isLoading ?? this.isLoading,
+      items: items ?? this.items,
+      lastUpdatedUtc: lastUpdatedUtc ?? this.lastUpdatedUtc,
+    );
+  }
+}
+
+class SportsNewsNotifier extends Notifier<SportsNewsState> {
+  int _loadToken = 0;
+
+  @override
+  SportsNewsState build() => const SportsNewsState();
+
+  Future<void> ensureLoaded() async {
+    if (state.isLoading) return;
+    if (state.items.isNotEmpty &&
+        state.lastUpdatedUtc != null &&
+        DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
+            const Duration(minutes: 10)) {
+      return;
+    }
+    await refresh(force: false);
+  }
+
+  Future<void> refresh({bool force = true}) async {
+    final token = ++_loadToken;
+    final service = ref.read(sportsNewsServiceProvider);
+
+    state = state.copyWith(isLoading: state.items.isEmpty || force);
+
+    try {
+      if (!force && state.items.isEmpty) {
+        final cached = await service.loadCachedNews();
+        if (token != _loadToken) return;
+        if (cached.isNotEmpty) {
+          state = state.copyWith(
+            isLoading: false,
+            items: cached,
+          );
+        }
+      }
+
+      final fresh = await service.loadNews(forceRefresh: force);
+      if (token != _loadToken) return;
+      state = state.copyWith(
+        isLoading: false,
+        items: fresh.isNotEmpty ? fresh : state.items,
+        lastUpdatedUtc: DateTime.now().toUtc(),
+      );
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/features/sports/sports_provider.dart: news refresh failed',
+        e,
+        st,
+      );
+      if (token != _loadToken) return;
+      state = state.copyWith(isLoading: false);
+    }
+  }
+}
+
+final sportsNewsProvider =
+    NotifierProvider<SportsNewsNotifier, SportsNewsState>(
+  SportsNewsNotifier.new,
+);
 
 class SportsScheduleState {
   final bool isLoading;

@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 class AppFonts {
-  static const String sans = 'IBMPlexSans';
+  static const String sans = 'Segoe UI';
   static const String display = 'BarlowCondensed';
 }
 

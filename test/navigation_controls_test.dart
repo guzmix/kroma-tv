@@ -1087,27 +1087,31 @@ void main() {
       await tester.pump();
 
       expect(find.text('Interstellar'), findsOneWidget);
-      expect(find.text('1/3'), findsOneWidget);
+      expect(find.byTooltip('Siguiente banner'), findsNothing);
+      expect(find.byTooltip('Banner anterior'), findsNothing);
 
       // Auto-rotation advances to second banner automatically
       await tester.pump(const Duration(milliseconds: 550));
       expect(find.text('El Padrino'), findsOneWidget);
-      expect(find.text('2/3'), findsOneWidget);
 
-      // Manual next button advances to third banner
-      await tester.tap(find.byTooltip('Siguiente banner'));
+      // Edge ArrowLeft on primary CTA steps back to first banner
+      ctaNode.requestFocus();
       await tester.pump();
-      expect(find.text('Dune: Parte Dos'), findsOneWidget);
-      expect(find.text('3/3'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(find.text('Interstellar'), findsOneWidget);
 
-      // Manual prev button goes back to second banner
-      await tester.tap(find.byTooltip('Banner anterior'));
+      // Stepping right across CTA -> Info -> Fav, then edge ArrowRight advances slide
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
       await tester.pump();
       expect(find.text('El Padrino'), findsOneWidget);
-      expect(find.text('2/3'), findsOneWidget);
 
-      // Tapping Más información opens movie detail callback
-      await tester.tap(find.text('Más información'));
+      // Tapping icon-only Más información button opens movie detail callback
+      await tester.tap(find.byTooltip('Más información'));
       await tester.pump();
       expect(openedMovie?.cleanTitle, 'El Padrino');
 

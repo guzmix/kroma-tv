@@ -13,6 +13,7 @@ import '../../../data/models/vod_item.dart';
 import '../../../data/services/person_photo_resolver.dart';
 import '../../mobile/mobile_theme.dart';
 import '../vod_detail_logic.dart';
+import 'vod_poster_card.dart';
 
 /// Shared cinematic tokens for TV/desktop vs mobile OLED detail views.
 class VodDetailPalette {
@@ -87,6 +88,7 @@ class VodDetailArtwork extends StatelessWidget {
   final String? imageUrl;
   final String fallbackTitle;
   final BoxFit fit;
+  final Alignment alignment;
   final VodDetailPalette palette;
   final IconData fallbackIcon;
   final int? cacheWidth;
@@ -97,6 +99,7 @@ class VodDetailArtwork extends StatelessWidget {
     required this.fallbackTitle,
     required this.palette,
     this.fit = BoxFit.cover,
+    this.alignment = const Alignment(0.0, -0.35),
     this.fallbackIcon = Icons.movie_rounded,
     this.cacheWidth,
   });
@@ -120,6 +123,7 @@ class VodDetailArtwork extends StatelessWidget {
         return Image.file(
           file,
           fit: fit,
+          alignment: alignment,
           width: double.infinity,
           height: double.infinity,
           cacheWidth: resolvedCacheWidth,
@@ -133,6 +137,7 @@ class VodDetailArtwork extends StatelessWidget {
       return CachedNetworkImage(
         imageUrl: url,
         fit: fit,
+        alignment: alignment,
         width: double.infinity,
         height: double.infinity,
         memCacheWidth: resolvedCacheWidth,
@@ -179,11 +184,12 @@ class VodDetailHeroScrim extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          stops: const [0.0, 0.38, 0.76, 1.0],
+          stops: const [0.0, 0.44, 0.76, 0.96, 1.0],
           colors: [
-            base.withValues(alpha: 0.16),
-            base.withValues(alpha: 0.40),
-            base.withValues(alpha: 0.88),
+            base.withValues(alpha: 0.06),
+            Colors.transparent,
+            base.withValues(alpha: 0.60),
+            base,
             base,
           ],
         ),
@@ -199,11 +205,11 @@ class VodDetailHeroScrim extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
-              stops: const [0.0, 0.46, 0.78, 1.0],
+              stops: const [0.0, 0.28, 0.52, 0.74],
               colors: [
-                base.withValues(alpha: 0.74),
-                base.withValues(alpha: 0.36),
-                base.withValues(alpha: 0.08),
+                base.withValues(alpha: 0.62),
+                base.withValues(alpha: 0.26),
+                base.withValues(alpha: 0.06),
                 Colors.transparent,
               ],
             ),
@@ -287,8 +293,8 @@ class VodGlassSurface extends StatelessWidget {
     final borderColor = focused
         ? palette.focusRing
         : (active
-            ? accent.withValues(alpha: 0.56)
-            : palette.ink.withValues(alpha: highlighted ? 0.22 : 0.18));
+            ? accent.withValues(alpha: 0.44)
+            : palette.ink.withValues(alpha: highlighted ? 0.18 : 0.08));
 
     final surface = AnimatedContainer(
       duration: AppMotion.duration(
@@ -667,6 +673,7 @@ class VodDetailActionButton extends StatelessWidget {
   final VoidCallback? onTap;
   final VodDetailPalette palette;
   final bool primary;
+  final bool iconOnly;
   final bool active;
   final bool autofocus;
   final bool ensureVisibleOnFocus;
@@ -682,6 +689,7 @@ class VodDetailActionButton extends StatelessWidget {
     required this.palette,
     this.onTap,
     this.primary = false,
+    this.iconOnly = false,
     this.active = false,
     this.autofocus = false,
     this.ensureVisibleOnFocus = true,
@@ -693,10 +701,28 @@ class VodDetailActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = activeColor ?? palette.accent;
+    final accent = activeColor ?? palette.ink;
 
     Widget buildFace(bool highlighted, bool focused) {
       final fg = primary ? palette.canvas : (active ? accent : palette.ink);
+
+      if (iconOnly && !primary) {
+        return VodGlassSurface(
+          palette: palette,
+          tintColor: ambientColor,
+          circular: true,
+          width: 42,
+          height: 42,
+          focused: focused,
+          highlighted: highlighted,
+          active: active,
+          activeColor: accent,
+          child: Center(
+            child: Icon(icon, size: 19, color: fg),
+          ),
+        );
+      }
+
       final content = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -724,12 +750,17 @@ class VodDetailActionButton extends StatelessWidget {
           ),
           padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
           decoration: BoxDecoration(
-            color: palette.ink,
+            color: focused ? Colors.white : palette.ink,
             borderRadius: BorderRadius.circular(AppRadii.pill),
-            border: Border.all(
-              color: focused ? palette.accent : Colors.transparent,
-              width: focused ? 2.0 : 1.0,
-            ),
+            boxShadow: focused
+                ? [
+                    BoxShadow(
+                      color: Colors.white.withValues(alpha: 0.26),
+                      blurRadius: 16,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
           ),
           child: content,
         );
@@ -747,14 +778,25 @@ class VodDetailActionButton extends StatelessWidget {
       );
     }
 
+    Widget wrapTooltip(Widget child) {
+      if (!iconOnly || primary) return child;
+      return Tooltip(
+        message: label,
+        waitDuration: const Duration(milliseconds: 180),
+        child: Semantics(label: label, button: true, child: child),
+      );
+    }
+
     if (palette.tvFocus) {
-      final button = TvFocusable(
-        autofocus: autofocus,
-        focusNode: focusNode,
-        ensureVisibleOnFocus: ensureVisibleOnFocus,
-        onTap: onTap,
-        builder: (context, highlighted, focused) =>
-            buildFace(highlighted, focused),
+      final button = wrapTooltip(
+        TvFocusable(
+          autofocus: autofocus,
+          focusNode: focusNode,
+          ensureVisibleOnFocus: ensureVisibleOnFocus,
+          onTap: onTap,
+          builder: (context, highlighted, focused) =>
+              buildFace(highlighted, focused),
+        ),
       );
       if (onFocused == null) return button;
       return Focus(
@@ -767,9 +809,11 @@ class VodDetailActionButton extends StatelessWidget {
       );
     }
 
-    return GestureDetector(
-      onTap: onTap,
-      child: buildFace(false, false),
+    return wrapTooltip(
+      GestureDetector(
+        onTap: onTap,
+        child: buildFace(false, false),
+      ),
     );
   }
 }
@@ -799,13 +843,13 @@ class VodSeasonTabs extends StatelessWidget {
       (bySeason[ep.effectiveSeasonNumber] ??= <VodItem>[]).add(ep);
     }
     return SizedBox(
-      height: 44,
+      height: 48,
       child: FocusTraversalGroup(
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 20),
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 10),
           itemCount: seasons.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 6),
+          separatorBuilder: (_, _) => const SizedBox(width: 8),
           itemBuilder: (_, idx) {
             final season = seasons[idx];
             final active = season == selectedSeason;
@@ -814,61 +858,56 @@ class VodSeasonTabs extends StatelessWidget {
                 tabEpisodes.every((e) => e.isWatched);
 
             Widget tab(bool highlighted, bool focused) {
-              return Stack(
-                alignment: Alignment.center,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: focused
-                          ? palette.surfaceLift
-                          : (highlighted
-                              ? palette.ink.withValues(alpha: 0.05)
-                              : Colors.transparent),
-                      borderRadius: BorderRadius.circular(AppRadii.sm),
-                      border: Border.all(
-                        color: focused ? palette.focusRing : Colors.transparent,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Temporada $season',
-                          style: TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: 13,
-                            fontWeight: (focused || active)
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                            color: (focused || active || highlighted)
-                                ? palette.ink
-                                : palette.inkMuted,
-                          ),
-                        ),
-                        if (fullyWatched) ...[
-                          const SizedBox(width: 5),
-                          Icon(
-                            Icons.check_circle_rounded,
-                            size: 13,
-                            color: palette.playingGreen,
-                          ),
-                        ],
-                      ],
-                    ),
+              return Center(
+                child: AnimatedContainer(
+                  duration: AppMotion.duration(
+                    context,
+                    const Duration(milliseconds: 110),
                   ),
-                  if (active)
-                    Positioned(
-                      left: 12,
-                      right: 12,
-                      bottom: 0,
-                      child: Container(height: 2, color: palette.ink),
-                    ),
-                ],
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: focused
+                        ? palette.ink.withValues(alpha: 0.20)
+                        : (active
+                            ? palette.ink.withValues(alpha: 0.14)
+                            : (highlighted
+                                ? palette.ink.withValues(alpha: 0.06)
+                                : Colors.transparent)),
+                    borderRadius: BorderRadius.circular(AppRadii.md),
+                    border: focused
+                        ? Border.all(color: palette.focusRing, width: 1.5)
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'Temporada $season',
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 13,
+                          fontWeight: (focused || active)
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          color: (focused || active || highlighted)
+                              ? palette.ink
+                              : palette.inkSecondary,
+                        ),
+                      ),
+                      if (fullyWatched) ...[
+                        const SizedBox(width: 6),
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 13,
+                          color: palette.playingGreen,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               );
             }
 
@@ -941,46 +980,48 @@ class VodEpisodeCard extends StatelessWidget {
     final durationLabel = VodDetailLogic.episodeDurationLabel(episode);
     final rawPlot = episode.plot?.trim() ?? '';
     final synopsis = hideSpoilers ? 'Sinopsis oculta' : rawPlot;
-    final cardWidth = palette.tvFocus ? 252.0 : 224.0;
-    final progressValue =
-        episode.isWatched ? 1.0 : episode.watchProgress.clamp(0.0, 1.0);
+    final cardWidth = palette.tvFocus ? 268.0 : 236.0;
+    final hasProgress = episode.hasResume && !episode.isWatched;
+    final progressValue = episode.watchProgress.clamp(0.0, 1.0);
+    final compactCode =
+        'T${episode.effectiveSeasonNumber} E${episode.effectiveEpisodeNumber}';
 
     Widget card(bool highlighted, bool focused) {
-      final emphasized = episode.hasResume || focused;
-      final borderRadius = BorderRadius.circular(AppRadii.lg);
+      final borderRadius = BorderRadius.circular(AppRadii.xl);
+      final bgFill = focused
+          ? palette.ink.withValues(alpha: 0.14)
+          : (highlighted
+              ? palette.ink.withValues(alpha: 0.10)
+              : (hasProgress
+                  ? palette.ink.withValues(alpha: 0.085)
+                  : palette.ink.withValues(alpha: 0.055)));
+
       return RepaintBoundary(
         child: AnimatedContainer(
           duration: AppMotion.duration(
             context,
-            const Duration(milliseconds: 110),
+            const Duration(milliseconds: 120),
           ),
           width: cardWidth,
           height: double.infinity,
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: emphasized
-                ? null
-                : (highlighted ? palette.surfaceLift : palette.surface),
-            gradient: emphasized
-                ? const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      AppColors.episodeCardActiveA,
-                      AppColors.episodeCardActiveB,
-                    ],
-                  )
-                : null,
+            color: bgFill,
             borderRadius: borderRadius,
-            border: Border.all(
-              color: focused
-                  ? palette.focusRing
-                  : (episode.hasResume
-                      ? palette.accent.withValues(alpha: 0.55)
-                      : palette.hairlineStrong),
-              width: focused ? 2 : 1,
-            ),
+            border: focused
+                ? Border.all(color: palette.focusRing, width: 1.8)
+                : null,
+            boxShadow: (focused || highlighted)
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.30),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : null,
           ),
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -992,92 +1033,41 @@ class VodEpisodeCard extends StatelessWidget {
                       vertical: 3,
                     ),
                     decoration: BoxDecoration(
-                      color: emphasized
-                          ? palette.accent.withValues(alpha: 0.18)
-                          : palette.surfaceElevated,
-                      borderRadius: BorderRadius.circular(AppRadii.sm),
+                      color: Colors.black.withValues(alpha: 0.32),
+                      borderRadius: BorderRadius.circular(AppRadii.xs),
                     ),
                     child: Text(
-                      episode.episodeCode,
+                      compactCode,
                       style: TextStyle(
                         fontFamily: AppFonts.sans,
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
                         fontFeatures: const [FontFeature.tabularFigures()],
-                        color:
-                            emphasized ? palette.accent : palette.inkSecondary,
+                        color: palette.ink.withValues(alpha: 0.88),
                       ),
                     ),
                   ),
-                  if (durationLabel != null) ...[
-                    const SizedBox(width: 8),
-                    Flexible(
-                      child: Text(
-                        durationLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontFamily: AppFonts.sans,
-                          fontSize: 11.5,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                          color: palette.inkMuted,
-                        ),
-                      ),
-                    ),
-                  ],
                   const Spacer(),
                   if (episode.isWatched)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.playingGreen.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(AppRadii.sm),
-                        border: Border.all(
-                          color: palette.playingGreen.withValues(alpha: 0.35),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.check_circle_rounded,
+                          size: 13,
+                          color: palette.playingGreen,
                         ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.check_rounded,
-                            size: 12,
+                        const SizedBox(width: 4),
+                        Text(
+                          'Visto',
+                          style: TextStyle(
+                            fontFamily: AppFonts.sans,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
                             color: palette.playingGreen,
                           ),
-                          const SizedBox(width: 3),
-                          Text(
-                            'Visto',
-                            style: TextStyle(
-                              fontFamily: AppFonts.sans,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: palette.playingGreen,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    Container(
-                      width: 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: emphasized
-                            ? palette.accent
-                            : palette.surfaceElevated,
-                        border: emphasized
-                            ? null
-                            : Border.all(color: palette.hairlineStrong),
-                      ),
-                      child: Icon(
-                        Icons.play_arrow_rounded,
-                        size: 15,
-                        color: emphasized ? palette.canvas : palette.ink,
-                      ),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -1088,23 +1078,24 @@ class VodEpisodeCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontFamily: AppFonts.sans,
-                  fontSize: 14,
+                  fontSize: 15,
                   fontWeight: FontWeight.w700,
                   color: palette.ink,
+                  height: 1.2,
                 ),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 5),
               Expanded(
                 child: synopsis.isEmpty
                     ? const SizedBox.shrink()
                     : Text(
                         synopsis,
-                        maxLines: 3,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontFamily: AppFonts.sans,
                           fontSize: 12,
-                          height: 1.3,
+                          height: 1.38,
                           fontStyle: hideSpoilers
                               ? FontStyle.italic
                               : FontStyle.normal,
@@ -1114,18 +1105,47 @@ class VodEpisodeCard extends StatelessWidget {
                         ),
                       ),
               ),
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                child: LinearProgressIndicator(
-                  value: progressValue,
-                  minHeight: 3,
-                  backgroundColor: palette.ink.withValues(alpha: 0.10),
-                  valueColor: AlwaysStoppedAnimation<Color>(
-                    episode.isWatched ? palette.playingGreen : palette.accent,
+              if (durationLabel != null || focused || highlighted) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (durationLabel != null)
+                      Text(
+                        durationLabel,
+                        style: TextStyle(
+                          fontFamily: AppFonts.sans,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const [
+                            FontFeature.tabularFigures(),
+                          ],
+                          color: palette.inkMuted,
+                        ),
+                      ),
+                    const Spacer(),
+                    if (focused || highlighted)
+                      Icon(
+                        Icons.play_arrow_rounded,
+                        size: 16,
+                        color: palette.ink,
+                      ),
+                  ],
+                ),
+              ],
+              if (hasProgress) ...[
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  child: LinearProgressIndicator(
+                    value: progressValue,
+                    minHeight: 3,
+                    backgroundColor: palette.ink.withValues(alpha: 0.12),
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      palette.ink,
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -1263,19 +1283,21 @@ class _VodCastRailState extends State<VodCastRail> {
     if (people.isEmpty) return const SizedBox.shrink();
 
     final palette = widget.palette;
+    final avatarRadius = palette.tvFocus ? 42.0 : 34.0;
+    final colWidth = palette.tvFocus ? 108.0 : 92.0;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.0);
-    final railHeight = (74 + 54 * textScale).ceilToDouble();
+    final railHeight = ((avatarRadius * 2) + 18 + 54 * textScale).ceilToDouble();
     return Column(
       key: const ValueKey('vod_cast_rail'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 12),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 14),
           child: Text(
             'Reparto y equipo',
             style: TextStyle(
               fontFamily: AppFonts.sans,
-              fontSize: 16,
+              fontSize: 17,
               fontWeight: FontWeight.w600,
               color: palette.ink,
             ),
@@ -1288,7 +1310,7 @@ class _VodCastRailState extends State<VodCastRail> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 20),
               itemCount: people.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 12),
+              separatorBuilder: (_, _) => const SizedBox(width: 16),
               itemBuilder: (_, idx) {
                 final person = people[idx];
                 final subtitle = person.isDirector
@@ -1297,7 +1319,7 @@ class _VodCastRailState extends State<VodCastRail> {
 
                 Widget item(bool highlighted, bool focused) {
                   return SizedBox(
-                    width: 94,
+                    width: colWidth,
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.start,
                       children: [
@@ -1305,12 +1327,12 @@ class _VodCastRailState extends State<VodCastRail> {
                           name: person.name,
                           palette: palette,
                           resolver: widget.photoResolver,
-                          radius: 29,
+                          radius: avatarRadius,
                           isDirector: person.isDirector,
                           focused: focused,
                           highlighted: highlighted,
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: 10),
                         Text(
                           person.name,
                           maxLines: 2,
@@ -1318,14 +1340,14 @@ class _VodCastRailState extends State<VodCastRail> {
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontFamily: AppFonts.sans,
-                            fontSize: 12,
+                            fontSize: 13,
                             height: 1.2,
                             fontWeight: FontWeight.w600,
                             color: focused ? palette.focusRing : palette.ink,
                           ),
                         ),
                         if (subtitle != null && subtitle.isNotEmpty) ...[
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
                             subtitle,
                             maxLines: 1,
@@ -1335,10 +1357,10 @@ class _VodCastRailState extends State<VodCastRail> {
                               fontFamily: AppFonts.sans,
                               fontSize: 11,
                               fontWeight: person.isDirector
-                                  ? FontWeight.w500
+                                  ? FontWeight.w600
                                   : FontWeight.w400,
                               color: person.isDirector
-                                  ? palette.accent.withValues(alpha: 0.9)
+                                  ? palette.inkSecondary
                                   : palette.inkMuted,
                             ),
                           ),
@@ -1449,13 +1471,12 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
     final initials = vodPersonInitials(widget.name);
     final ringColor = widget.focused
         ? widget.palette.focusRing
-        : (widget.isDirector
-            ? widget.palette.accent
-                .withValues(alpha: widget.highlighted ? 0.85 : 0.45)
-            : (widget.highlighted
-                ? widget.palette.ink.withValues(alpha: 0.45)
+        : (widget.highlighted
+            ? widget.palette.ink.withValues(alpha: 0.45)
+            : (widget.isDirector
+                ? widget.palette.ink.withValues(alpha: 0.24)
                 : widget.palette.hairlineStrong));
-    final ringWidth = widget.focused ? 2.0 : (widget.isDirector ? 1.4 : 1.0);
+    final ringWidth = widget.focused ? 2.2 : 1.0;
 
     final fallback = DecoratedBox(
       decoration: BoxDecoration(
@@ -1472,12 +1493,10 @@ class _VodPersonAvatarState extends State<VodPersonAvatar> {
           initials,
           style: TextStyle(
             fontFamily: AppFonts.display,
-            fontSize: widget.radius >= 26 ? 19 : 14,
+            fontSize: widget.radius >= 36 ? 24 : 18,
             fontWeight: FontWeight.w700,
             letterSpacing: 0.6,
-            color: widget.isDirector
-                ? widget.palette.accent
-                : widget.palette.ink,
+            color: widget.palette.ink,
           ),
         ),
       ),
@@ -1570,30 +1589,32 @@ class VodSimilarRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (itemCount <= 0) return const SizedBox.shrink();
+    final railHeight = palette.tvFocus ? 258.0 : 196.0;
     return Column(
       key: const ValueKey('vod_similar_rail'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 10),
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 12),
           child: Text(
             title,
             style: TextStyle(
               fontFamily: AppFonts.sans,
-              fontSize: 16,
+              fontSize: 17,
               fontWeight: FontWeight.w600,
               color: palette.ink,
             ),
           ),
         ),
         SizedBox(
-          height: 168,
+          height: railHeight,
           child: FocusTraversalGroup(
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              clipBehavior: Clip.none,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
               itemCount: itemCount,
-              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              separatorBuilder: (_, _) => const SizedBox(width: 14),
               itemBuilder: itemBuilder,
             ),
           ),
@@ -1603,9 +1624,15 @@ class VodSimilarRail extends StatelessWidget {
   }
 }
 
-class VodSimilarPoster extends StatelessWidget {
+class VodSimilarPoster extends StatefulWidget {
   final String title;
   final String? posterUrl;
+  final String? backdropUrl;
+  final String? logoUrl;
+  final int? year;
+  final double? rating;
+  final String? genres;
+  final String? plot;
   final VodDetailPalette palette;
   final VoidCallback onTap;
 
@@ -1613,64 +1640,279 @@ class VodSimilarPoster extends StatelessWidget {
     super.key,
     required this.title,
     required this.posterUrl,
+    this.backdropUrl,
+    this.logoUrl,
+    this.year,
+    this.rating,
+    this.genres,
+    this.plot,
     required this.palette,
     required this.onTap,
   });
 
   @override
+  State<VodSimilarPoster> createState() => _VodSimilarPosterState();
+}
+
+class _VodSimilarPosterState extends State<VodSimilarPoster> {
+  static const Duration _dwellDelay = Duration(milliseconds: 3000);
+  bool _isActive = false;
+  bool _expanded = false;
+  Timer? _dwellTimer;
+
+  @override
+  void dispose() {
+    _dwellTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncActive(bool active, {required bool isKeyboardFocus}) {
+    if (active == _isActive) return;
+    _isActive = active;
+    if (active) {
+      _dwellTimer?.cancel();
+      _dwellTimer = Timer(_dwellDelay, () {
+        if (!mounted || !_isActive) return;
+        setState(() => _expanded = true);
+        if (isKeyboardFocus) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || !_expanded) return;
+            Scrollable.ensureVisible(
+              context,
+              alignment: 0.45,
+              duration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 220),
+              ),
+              curve: Curves.easeOutCubic,
+            );
+          });
+        }
+      });
+    } else {
+      _dwellTimer?.cancel();
+      _dwellTimer = null;
+      if (_expanded && mounted) {
+        setState(() => _expanded = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final collapsedW = widget.palette.tvFocus ? 164.0 : 124.0;
+    final expandedW = widget.palette.tvFocus ? 336.0 : 124.0;
+    final isAndroid = PlatformCapabilities.isAndroid;
+    final hasBackdrop =
+        widget.backdropUrl != null && widget.backdropUrl!.startsWith('http');
+    final hasLogo =
+        widget.logoUrl != null && widget.logoUrl!.startsWith('http');
+
     Widget poster(bool highlighted, bool focused) {
+      final active = highlighted || focused;
+      if (widget.palette.tvFocus && active != _isActive) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _syncActive(active, isKeyboardFocus: focused);
+        });
+      }
+      final showExpanded = widget.palette.tvFocus && _expanded && active;
+
       return RepaintBoundary(
-        child: SizedBox(
-          width: 96,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: AnimatedContainer(
-                  duration: AppMotion.duration(
-                    context,
-                    const Duration(milliseconds: 110),
-                  ),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(AppRadii.md),
-                    border: Border.all(
-                      color: focused ? palette.focusRing : palette.hairline,
-                      width: focused ? 2 : 1,
-                    ),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: VodDetailArtwork(
-                    imageUrl: posterUrl,
-                    fallbackTitle: title,
-                    palette: palette,
-                    cacheWidth: PlatformCapabilities.isAndroid ? 200 : 280,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: palette.ink,
-                ),
-              ),
-            ],
+        child: TweenAnimationBuilder<double>(
+          tween: Tween<double>(end: showExpanded ? 1.0 : 0.0),
+          duration: AppMotion.duration(
+            context,
+            Duration(milliseconds: showExpanded ? 420 : 300),
           ),
+          curve: showExpanded ? Curves.easeOutQuart : Curves.easeInOutCubic,
+          builder: (context, t, _) {
+            final curWidth = ui.lerpDouble(collapsedW, expandedW, t)!;
+            final outerRadius = ui.lerpDouble(10.0, 14.0, t)!;
+            final posterOpacity = (1.0 - t * 1.45).clamp(0.0, 1.0);
+            final showcaseOpacity = ((t - 0.15) / 0.85).clamp(0.0, 1.0);
+            final infoOpacity = ((t - 0.35) / 0.65).clamp(0.0, 1.0);
+            final hoverScale =
+                (!isAndroid && active) ? (1.0 + 0.028 * (1.0 - t)) : 1.0;
+
+            final card = Container(
+              width: curWidth,
+              decoration: BoxDecoration(
+                color: Color.lerp(
+                  widget.palette.surface,
+                  widget.palette.surfaceElevated,
+                  t,
+                ),
+                borderRadius: BorderRadius.circular(outerRadius),
+                border: Border.all(
+                  color: active
+                      ? widget.palette.focusRing
+                      : widget.palette.hairline,
+                  width: active ? 2.0 : 1.0,
+                ),
+                boxShadow: (!isAndroid && (active || t > 0.02))
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha: ui.lerpDouble(0.54, 0.72, t)!,
+                          ),
+                          blurRadius: ui.lerpDouble(18.0, 28.0, t)!,
+                          offset: Offset(0, ui.lerpDouble(8.0, 13.0, t)!),
+                        ),
+                      ]
+                    : null,
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (posterOpacity > 0.01)
+                    Opacity(
+                      opacity: posterOpacity,
+                      child: VodDetailArtwork(
+                        imageUrl: widget.posterUrl,
+                        fallbackTitle: widget.title,
+                        palette: widget.palette,
+                        alignment: Alignment.center,
+                        cacheWidth: isAndroid ? 260 : 360,
+                      ),
+                    ),
+                  if (showcaseOpacity > 0.01)
+                    Opacity(
+                      opacity: showcaseOpacity,
+                      child: OverflowBox(
+                        alignment: Alignment.topLeft,
+                        minWidth: expandedW - 4,
+                        maxWidth: expandedW - 4,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: 11,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  Positioned(
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 2,
+                                    child: VodDetailArtwork(
+                                      imageUrl: hasBackdrop
+                                          ? widget.backdropUrl
+                                          : widget.posterUrl,
+                                      fallbackTitle: widget.title,
+                                      palette: widget.palette,
+                                      alignment: const Alignment(0, -0.35),
+                                      cacheWidth: isAndroid ? 420 : 560,
+                                    ),
+                                  ),
+                                  DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        stops: const [0.0, 0.44, 0.85, 1.0],
+                                        colors: [
+                                          Colors.black.withValues(alpha: 0.12),
+                                          Colors.transparent,
+                                          widget.palette.surfaceElevated
+                                              .withValues(alpha: 0.90),
+                                          widget.palette.surfaceElevated,
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  if (hasLogo)
+                                    Positioned(
+                                      left: 12,
+                                      right: 12,
+                                      bottom: 6,
+                                      child: Opacity(
+                                        opacity: infoOpacity,
+                                        child: Transform.translate(
+                                          offset: Offset(
+                                            0,
+                                            (1.0 - infoOpacity) * 6,
+                                          ),
+                                          child: Align(
+                                            alignment: Alignment.bottomLeft,
+                                            child: ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                maxHeight: 34,
+                                                maxWidth: 200,
+                                              ),
+                                              child: CachedNetworkImage(
+                                                imageUrl: widget.logoUrl!,
+                                                fit: BoxFit.contain,
+                                                alignment: Alignment.bottomLeft,
+                                                memCacheHeight: 100,
+                                                fadeInDuration: Duration.zero,
+                                                fadeOutDuration: Duration.zero,
+                                                placeholder: (_, _) =>
+                                                    const SizedBox.shrink(),
+                                                errorWidget: (_, _, _) =>
+                                                    const SizedBox.shrink(),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            Expanded(
+                              flex: 9,
+                              child: Opacity(
+                                opacity: infoOpacity,
+                                child: Transform.translate(
+                                  offset: Offset(0, (1.0 - infoOpacity) * 8),
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      12,
+                                      4,
+                                      12,
+                                      10,
+                                    ),
+                                    child: ClipRect(
+                                      child: VodInlineMetadataFooter(
+                                        title: widget.title,
+                                        showTitle: !hasLogo,
+                                        year: widget.year,
+                                        rating: widget.rating,
+                                        genres: widget.genres,
+                                        plot: widget.plot,
+                                        maxPlotLines: 2,
+                                        compact: true,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+
+            if (isAndroid) return card;
+            return Transform.scale(scale: hoverScale, child: card);
+          },
         ),
       );
     }
 
-    if (!palette.tvFocus) {
-      return GestureDetector(onTap: onTap, child: poster(false, false));
+    if (!widget.palette.tvFocus) {
+      return GestureDetector(onTap: widget.onTap, child: poster(false, false));
     }
     return TvFocusable(
-      onTap: onTap,
+      onTap: () {
+        _dwellTimer?.cancel();
+        widget.onTap();
+      },
       builder: (context, highlighted, focused) => poster(highlighted, focused),
     );
   }
