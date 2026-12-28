@@ -361,11 +361,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   bool _focusFirstVodChild() {
-    final descendants = _vodBodyNode.descendants
-        .where((n) => n.canRequestFocus && !n.skipTraversal)
+    final allFocusable = _vodBodyNode.descendants
+        .where(
+          (n) =>
+              n is! FocusScopeNode &&
+              n.canRequestFocus &&
+              !n.skipTraversal &&
+              n.context != null,
+        )
         .toList();
-    if (descendants.isEmpty) return false;
-    descendants.first.requestFocus();
+    if (allFocusable.isEmpty) return false;
+    final visible = allFocusable
+        .where((n) => n.rect.width > 0 && n.rect.height > 0)
+        .toList();
+    final target = visible.isNotEmpty ? visible.first : allFocusable.first;
+    target.requestFocus();
     return true;
   }
 
@@ -1426,6 +1436,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             isSeries: false,
             topOverlayInset: overlayTopBar ? 56.0 : 0.0,
             focusHandle: _vodFocusHandle,
+            onFocusHeader: _focusHeaderBar,
             onOpenPlaylists: _openPlaylistDialog,
           ),
         ),
@@ -1437,6 +1448,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             isSeries: true,
             topOverlayInset: overlayTopBar ? 56.0 : 0.0,
             focusHandle: _vodFocusHandle,
+            onFocusHeader: _focusHeaderBar,
             onOpenPlaylists: _openPlaylistDialog,
           ),
         ),
@@ -1470,53 +1482,57 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         focusNode: _rootFocusNode,
         skipTraversal: true,
         onKeyEvent: _handleRootKeyEvent,
-        child: Scaffold(
+        child: FocusScope(
+          autofocus: true,
+          child: Scaffold(
       backgroundColor: AppColors.canvas,
       body: Stack(
         fit: StackFit.expand,
         children: [
           // MODE A: Full Dashboard (Live TV Guide | Movies Catalog | Series Catalog)
+          // Keep one stable Stack structure across overlay/solid header modes so
+          // switching tabs never unmounts TopHeaderBar or detaches its FocusNodes.
           if (layout.hasPlaylists && layout.isGuideOpen)
-            overlayTopBar
-                ? Stack(
-                    key: const Key('player_overlay_header_stack'),
-                    fit: StackFit.expand,
-                    children: [
-                      NotificationListener<ScrollNotification>(
-                        onNotification: (notification) {
-                          if (notification.depth == 0 &&
-                              notification.metrics.axis == Axis.vertical &&
-                              (notification is ScrollUpdateNotification ||
-                                  notification is ScrollEndNotification)) {
-                            final next = (notification.metrics.pixels / 64.0)
-                                .clamp(0.0, 1.0);
-                            if ((next - _headerScrollProgress.value).abs() >
-                                    0.005 ||
-                                (next == 0.0 &&
-                                    _headerScrollProgress.value != 0.0) ||
-                                (next == 1.0 &&
-                                    _headerScrollProgress.value != 1.0)) {
-                              _headerScrollProgress.value = next;
-                            }
-                          }
-                          return false;
-                        },
-                        child: sectionBody,
-                      ),
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: topHeader,
-                      ),
-                    ],
-                  )
-                : Column(
-                    children: [
-                      topHeader,
-                      Expanded(child: sectionBody),
-                    ],
+            Stack(
+              key: const Key('player_overlay_header_stack'),
+              fit: StackFit.expand,
+              children: [
+                Positioned(
+                  top: overlayTopBar ? 0.0 : 56.0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (overlayTopBar &&
+                          notification.depth == 0 &&
+                          notification.metrics.axis == Axis.vertical &&
+                          (notification is ScrollUpdateNotification ||
+                              notification is ScrollEndNotification)) {
+                        final next = (notification.metrics.pixels / 64.0)
+                            .clamp(0.0, 1.0);
+                        if ((next - _headerScrollProgress.value).abs() >
+                                0.005 ||
+                            (next == 0.0 &&
+                                _headerScrollProgress.value != 0.0) ||
+                            (next == 1.0 &&
+                                _headerScrollProgress.value != 1.0)) {
+                          _headerScrollProgress.value = next;
+                        }
+                      }
+                      return false;
+                    },
+                    child: sectionBody,
                   ),
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: topHeader,
+                ),
+              ],
+            ),
 
           // MODE B: Video Only (Windowed Theater OR OS Monitor Fullscreen)
           if (layout.hasPlaylists && !layout.isGuideOpen)
@@ -1627,6 +1643,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           // Non-intrusive Status Toast (isolated via ref.select)
           const _PlayerStatusToast(),
         ],
+      ),
       ),
       ),
       ),

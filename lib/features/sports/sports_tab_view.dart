@@ -39,6 +39,13 @@ class SportsTabView extends ConsumerStatefulWidget {
 
 class _SportsTabViewState extends ConsumerState<SportsTabView> {
   final ScrollController _scrollCtrl = ScrollController();
+  final FocusNode _newsBannerFocusNode = FocusNode(debugLabel: 'SportsNewsHero');
+  final FocusNode _firstFilterFocusNode =
+      FocusNode(debugLabel: 'SportsFirstFilter');
+  final FocusNode _firstEventFocusNode =
+      FocusNode(debugLabel: 'SportsFirstEvent');
+  final FocusNode _emptyActionFocusNode =
+      FocusNode(debugLabel: 'SportsEmptyAction');
 
   @override
   void initState() {
@@ -59,7 +66,44 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   @override
   void dispose() {
     _scrollCtrl.dispose();
+    _newsBannerFocusNode.dispose();
+    _firstFilterFocusNode.dispose();
+    _firstEventFocusNode.dispose();
+    _emptyActionFocusNode.dispose();
     super.dispose();
+  }
+
+  void _focusNewsBannerOrHeader() {
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 2) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (_newsBannerFocusNode.canRequestFocus) {
+      _newsBannerFocusNode.requestFocus();
+    } else {
+      widget.onFocusHeader?.call();
+    }
+  }
+
+  void _focusFirstFilter() {
+    if (_firstFilterFocusNode.canRequestFocus) {
+      _firstFilterFocusNode.requestFocus();
+    }
+  }
+
+  bool _focusFirstEventOrEmpty() {
+    if (_firstEventFocusNode.canRequestFocus) {
+      _firstEventFocusNode.requestFocus();
+      return true;
+    }
+    if (_emptyActionFocusNode.canRequestFocus) {
+      _emptyActionFocusNode.requestFocus();
+      return true;
+    }
+    return false;
   }
 
   Color get _canvas =>
@@ -135,7 +179,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
               child: SportsNewsHeroBanner(
                 items: heroNews,
                 isMobile: widget.isMobile,
+                focusNode: widget.isMobile ? null : _newsBannerFocusNode,
                 onFocusHeader: widget.isMobile ? null : widget.onFocusHeader,
+                onMoveDown: widget.isMobile ? null : _focusFirstFilter,
               ),
             ),
           ),
@@ -149,33 +195,36 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
               horizontalPad,
               6,
             ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Expanded(
-                  child: _buildFilterStrip(
-                    schedule,
-                    notifier,
-                    hasHeroAbove: heroNews.isNotEmpty,
+            child: _FocusToolbarGuard(
+              onMoveUp: widget.isMobile
+                  ? null
+                  : (heroNews.isNotEmpty
+                      ? _focusNewsBannerOrHeader
+                      : widget.onFocusHeader),
+              onMoveDown: widget.isMobile ? null : _focusFirstEventOrEmpty,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: _buildFilterStrip(schedule, notifier),
                   ),
-                ),
-                if (availableDays.isNotEmpty) ...[
-                  const SizedBox(width: 10),
-                  _buildCompactDayMenu(
+                  if (availableDays.isNotEmpty) ...[
+                    const SizedBox(width: 10),
+                    _buildCompactDayMenu(
+                      schedule,
+                      notifier,
+                      availableDays,
+                      nowLocal,
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  _buildRefreshAction(
                     schedule,
                     notifier,
-                    availableDays,
-                    nowLocal,
+                    newsNotifier,
                   ),
                 ],
-                const SizedBox(width: 6),
-                _buildRefreshAction(
-                  schedule,
-                  notifier,
-                  newsNotifier,
-                  hasHeroAbove: heroNews.isNotEmpty,
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -210,6 +259,10 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   events: liveEvents,
                   nowLocal: nowLocal,
                   isMobile: widget.isMobile,
+                  firstCardFocusNode:
+                      widget.isMobile ? null : _firstEventFocusNode,
+                  onMoveUpFromFirstRow:
+                      widget.isMobile ? null : _focusFirstFilter,
                   railHeader: _LiveSectionRailHeader(
                     count: liveEvents.length,
                     isMobile: widget.isMobile,
@@ -240,6 +293,14 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                     events: upcomingByDay[dIdx].events,
                     nowLocal: nowLocal,
                     isMobile: widget.isMobile,
+                    firstCardFocusNode:
+                        (!widget.isMobile && dIdx == 0 && liveEvents.isEmpty)
+                            ? _firstEventFocusNode
+                            : null,
+                    onMoveUpFromFirstRow:
+                        (!widget.isMobile && dIdx == 0 && liveEvents.isEmpty)
+                            ? _focusFirstFilter
+                            : null,
                     railHeader: _DaySideRailHeader(
                       day: upcomingByDay[dIdx].day,
                       nowLocal: nowLocal,
@@ -273,6 +334,16 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                   events: finishedEvents,
                   nowLocal: nowLocal,
                   isMobile: widget.isMobile,
+                  firstCardFocusNode: (!widget.isMobile &&
+                          liveEvents.isEmpty &&
+                          upcomingEvents.isEmpty)
+                      ? _firstEventFocusNode
+                      : null,
+                  onMoveUpFromFirstRow: (!widget.isMobile &&
+                          liveEvents.isEmpty &&
+                          upcomingEvents.isEmpty)
+                      ? _focusFirstFilter
+                      : null,
                   railHeader: _FinishedSectionRailHeader(
                     count: finishedEvents.length,
                     isMobile: widget.isMobile,
@@ -324,9 +395,8 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   Widget _buildRefreshAction(
     SportsScheduleState schedule,
     SportsScheduleNotifier notifier,
-    SportsNewsNotifier newsNotifier, {
-    bool hasHeroAbove = false,
-  }) {
+    SportsNewsNotifier newsNotifier,
+  ) {
     void triggerRefresh() {
       unawaited(notifier.refresh(forceApi: true));
       unawaited(newsNotifier.refresh(force: true));
@@ -354,56 +424,53 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
       );
     }
 
-    return _FocusUpGuard(
-      onMoveUp: hasHeroAbove ? null : widget.onFocusHeader,
-      child: TvFocusable(
-        onTap: schedule.isLoading ? null : triggerRefresh,
-        builder: (context, highlighted, focused) => AnimatedContainer(
-          duration: AppMotion.duration(
-            context,
-            const Duration(milliseconds: 110),
+    return TvFocusable(
+      onTap: schedule.isLoading ? null : triggerRefresh,
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 110),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (highlighted ? _surfaceElevated : Colors.transparent),
+          borderRadius: BorderRadius.circular(AppRadii.pill),
+          border: Border.all(
+            color: focused ? AppColors.focusRing : Colors.transparent,
+            width: focused ? 1.8 : 1,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: focused
-                ? AppColors.surfaceLift
-                : (highlighted ? _surfaceElevated : Colors.transparent),
-            borderRadius: BorderRadius.circular(AppRadii.pill),
-            border: Border.all(
-              color: focused ? AppColors.focusRing : Colors.transparent,
-              width: focused ? 1.6 : 1,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (schedule.isLoading)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 1.8,
-                    color: AppColors.signalAmber,
-                  ),
-                )
-              else
-                Icon(
-                  Icons.refresh_rounded,
-                  size: 16,
-                  color: highlighted ? _ink : _inkSecondary,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (schedule.isLoading)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.8,
+                  color: AppColors.signalAmber,
                 ),
-              const SizedBox(width: 5),
-              Text(
-                'Actualizar',
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: highlighted ? _ink : _inkSecondary,
-                ),
+              )
+            else
+              Icon(
+                Icons.refresh_rounded,
+                size: 16,
+                color: (highlighted || focused) ? _ink : _inkSecondary,
               ),
-            ],
-          ),
+            const SizedBox(width: 5),
+            Text(
+              'Actualizar',
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: (highlighted || focused) ? _ink : _inkSecondary,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -411,9 +478,8 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
 
   Widget _buildFilterStrip(
     SportsScheduleState schedule,
-    SportsScheduleNotifier notifier, {
-    bool hasHeroAbove = false,
-  }) {
+    SportsScheduleNotifier notifier,
+  ) {
     const filters = [
       (SportsFilter.all, 'Todos', Icons.grid_view_rounded),
       (SportsFilter.live, 'En directo', Icons.sensors_rounded),
@@ -432,15 +498,15 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
 
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (var i = 0; i < filters.length; i++) ...[
-            if (i > 0) const SizedBox(width: 8),
-            _FocusUpGuard(
-              onMoveUp: (widget.isMobile || hasHeroAbove)
-                  ? null
-                  : widget.onFocusHeader,
-              child: _SportsGlassPill(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          children: [
+            for (var i = 0; i < filters.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              _SportsGlassPill(
+                focusNode:
+                    (!widget.isMobile && i == 0) ? _firstFilterFocusNode : null,
                 label: filters[i].$2,
                 icon: filters[i].$3,
                 selected: schedule.activeFilter == filters[i].$1,
@@ -449,9 +515,9 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
                 isMobile: widget.isMobile,
                 onTap: () => notifier.setFilter(filters[i].$1),
               ),
-            ),
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
@@ -474,9 +540,12 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     final surfaceElevated =
         widget.isMobile ? MobileColors.surfaceRaised : AppColors.surfaceElevated;
 
-    return PopupMenuButton<DateTime?>(
-      tooltip: 'Filtrar por día',
-      color: surfaceElevated,
+    return _SportsPopupFocusFrame(
+      borderRadius: AppRadii.pill,
+      child: PopupMenuButton<DateTime?>(
+        tooltip: 'Filtrar por día',
+        borderRadius: BorderRadius.circular(AppRadii.pill),
+        color: surfaceElevated,
       offset: const Offset(0, 40),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadii.lg),
@@ -606,6 +675,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
           ],
         ),
       ),
+      ),
     );
   }
 
@@ -660,18 +730,24 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
               ),
             ),
             const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: isFiltered
-                  ? () {
-                      notifier.setSelectedDay(null);
-                      notifier.setFilter(SportsFilter.all);
-                    }
-                  : () => notifier.refresh(forceApi: true),
-              icon: Icon(
-                isFiltered ? Icons.filter_alt_off_rounded : Icons.refresh_rounded,
-                size: 18,
+            _FocusToolbarGuard(
+              onMoveUp: widget.isMobile ? null : _focusFirstFilter,
+              child: FilledButton.icon(
+                focusNode: widget.isMobile ? null : _emptyActionFocusNode,
+                onPressed: isFiltered
+                    ? () {
+                        notifier.setSelectedDay(null);
+                        notifier.setFilter(SportsFilter.all);
+                      }
+                    : () => notifier.refresh(forceApi: true),
+                icon: Icon(
+                  isFiltered
+                      ? Icons.filter_alt_off_rounded
+                      : Icons.refresh_rounded,
+                  size: 18,
+                ),
+                label: Text(isFiltered ? 'Ver todos' : 'Actualizar'),
               ),
-              label: Text(isFiltered ? 'Ver todos' : 'Actualizar'),
             ),
           ],
         ),
@@ -684,27 +760,83 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
 // NAVIGATION & SECTION CHROME
 // ============================================================================
 
-class _FocusUpGuard extends StatelessWidget {
+class _FocusToolbarGuard extends StatelessWidget {
   final VoidCallback? onMoveUp;
+  final bool Function()? onMoveDown;
   final Widget child;
 
-  const _FocusUpGuard({this.onMoveUp, required this.child});
+  const _FocusToolbarGuard({
+    this.onMoveUp,
+    this.onMoveDown,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (onMoveUp == null) return child;
+    if (onMoveUp == null && onMoveDown == null) return child;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: (_, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+            onMoveUp != null) {
           onMoveUp!();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+            onMoveDown != null &&
+            onMoveDown!()) {
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
       },
       child: child,
+    );
+  }
+}
+
+class _SportsPopupFocusFrame extends StatefulWidget {
+  final Widget child;
+  final double borderRadius;
+
+  const _SportsPopupFocusFrame({
+    required this.child,
+    required this.borderRadius,
+  });
+
+  @override
+  State<_SportsPopupFocusFrame> createState() => _SportsPopupFocusFrameState();
+}
+
+class _SportsPopupFocusFrameState extends State<_SportsPopupFocusFrame> {
+  bool _hasFocus = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (focused) {
+        if (_hasFocus != focused) setState(() => _hasFocus = focused);
+      },
+      child: AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 110),
+        ),
+        decoration: BoxDecoration(
+          color: _hasFocus ? AppColors.surfaceLift : Colors.transparent,
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          border: Border.all(
+            color: _hasFocus ? AppColors.focusRing : Colors.transparent,
+            width: _hasFocus ? 1.8 : 1.0,
+          ),
+        ),
+        child: widget.child,
+      ),
     );
   }
 }
@@ -760,6 +892,8 @@ class _LeftRailScheduleSection extends StatelessWidget {
   final List<SportEvent> events;
   final DateTime nowLocal;
   final bool isMobile;
+  final FocusNode? firstCardFocusNode;
+  final VoidCallback? onMoveUpFromFirstRow;
   final Widget railHeader;
   final Widget mobileHeader;
   final bool showTopDivider;
@@ -769,6 +903,8 @@ class _LeftRailScheduleSection extends StatelessWidget {
     required this.events,
     required this.nowLocal,
     required this.isMobile,
+    this.firstCardFocusNode,
+    this.onMoveUpFromFirstRow,
     required this.railHeader,
     required this.mobileHeader,
     required this.showTopDivider,
@@ -864,6 +1000,7 @@ class _LeftRailScheduleSection extends StatelessWidget {
             if (i > 0) const SizedBox(height: 14),
             RepaintBoundary(
               child: _CompactSportsCard(
+                focusNode: i == 0 ? firstCardFocusNode : null,
                 event: events[i],
                 nowLocal: nowLocal,
                 isMobile: isMobile,
@@ -879,30 +1016,39 @@ class _LeftRailScheduleSection extends StatelessWidget {
     final rows = <Widget>[];
     for (var start = 0; start < events.length; start += columns) {
       final end = (start + columns).clamp(0, events.length);
+      Widget rowWidget = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (var col = 0; col < columns; col++) ...[
+            if (col > 0) SizedBox(width: spacing),
+            Expanded(
+              child: (start + col < end)
+                  ? RepaintBoundary(
+                      child: _CompactSportsCard(
+                        focusNode:
+                            (start + col == 0) ? firstCardFocusNode : null,
+                        event: events[start + col],
+                        nowLocal: nowLocal,
+                        isMobile: isMobile,
+                        expandHeight: false,
+                        onTap: () => onTapEvent(events[start + col]),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+          ],
+        ],
+      );
+      if (start == 0 && onMoveUpFromFirstRow != null) {
+        rowWidget = _FocusToolbarGuard(
+          onMoveUp: onMoveUpFromFirstRow,
+          child: rowWidget,
+        );
+      }
       rows.add(
         Padding(
           padding: EdgeInsets.only(top: start == 0 ? 0 : spacing),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var col = 0; col < columns; col++) ...[
-                if (col > 0) SizedBox(width: spacing),
-                Expanded(
-                  child: (start + col < end)
-                      ? RepaintBoundary(
-                          child: _CompactSportsCard(
-                            event: events[start + col],
-                            nowLocal: nowLocal,
-                            isMobile: isMobile,
-                            expandHeight: false,
-                            onTap: () => onTapEvent(events[start + col]),
-                          ),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-              ],
-            ],
-          ),
+          child: rowWidget,
         ),
       );
     }
@@ -1215,6 +1361,7 @@ class _DaySectionBanner extends StatelessWidget {
 /// Apple TV+ / tvOS-inspired translucent glass pill for sport disciplines
 /// with crisp monochrome vector icons, soft elevation, and clear D-Pad focus.
 class _SportsGlassPill extends StatelessWidget {
+  final FocusNode? focusNode;
   final String label;
   final IconData icon;
   final bool selected;
@@ -1223,6 +1370,7 @@ class _SportsGlassPill extends StatelessWidget {
   final VoidCallback onTap;
 
   const _SportsGlassPill({
+    this.focusNode,
     required this.label,
     required this.icon,
     required this.selected,
@@ -1239,13 +1387,14 @@ class _SportsGlassPill extends StatelessWidget {
     final canvas = isMobile ? MobileColors.canvas : AppColors.canvas;
 
     return TvFocusable(
+      focusNode: focusNode,
       onTap: onTap,
       builder: (context, highlighted, focused) {
         final fgColor = selected
             ? canvas
             : (highlighted || focused ? ink : inkSecondary);
 
-        return AnimatedContainer(
+        final pill = AnimatedContainer(
           duration: AppMotion.duration(
             context,
             const Duration(milliseconds: 120),
@@ -1265,15 +1414,15 @@ class _SportsGlassPill extends StatelessWidget {
             color: selected
                 ? null
                 : (focused
-                    ? ink.withValues(alpha: 0.14)
+                    ? AppColors.surfaceLift
                     : (highlighted
                         ? ink.withValues(alpha: 0.08)
                         : Colors.transparent)),
             borderRadius: BorderRadius.circular(AppRadii.pill),
-            border: focused
+            border: (!selected && focused)
                 ? Border.all(
-                    color: AppColors.focusRing.withValues(alpha: 0.85),
-                    width: 1.5,
+                    color: AppColors.focusRing,
+                    width: 1.8,
                   )
                 : null,
             boxShadow: selected
@@ -1325,6 +1474,48 @@ class _SportsGlassPill extends StatelessWidget {
             ],
           ),
         );
+
+        if (isMobile) return pill;
+
+        return AnimatedScale(
+          scale: focused ? 1.04 : 1.0,
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 120),
+          ),
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 120),
+            ),
+            padding: EdgeInsets.all(selected ? 2.5 : 0.0),
+            decoration: BoxDecoration(
+              color: (selected && focused)
+                  ? canvas.withValues(alpha: 0.85)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadii.pill),
+              border: (selected && focused)
+                  ? Border.all(
+                      color: AppColors.signalAmber,
+                      width: 2.0,
+                    )
+                  : null,
+              boxShadow: focused
+                  ? [
+                      BoxShadow(
+                        color: (selected
+                                ? AppColors.signalAmber
+                                : AppColors.focusRing)
+                            .withValues(alpha: 0.36),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : null,
+            ),
+            child: pill,
+          ),
+        );
       },
     );
   }
@@ -1335,6 +1526,7 @@ class _SportsGlassPill extends StatelessWidget {
 // ============================================================================
 
 class _CompactSportsCard extends StatelessWidget {
+  final FocusNode? focusNode;
   final SportEvent event;
   final DateTime nowLocal;
   final bool isMobile;
@@ -1342,6 +1534,7 @@ class _CompactSportsCard extends StatelessWidget {
   final VoidCallback onTap;
 
   const _CompactSportsCard({
+    this.focusNode,
     required this.event,
     required this.nowLocal,
     required this.isMobile,
@@ -1365,6 +1558,7 @@ class _CompactSportsCard extends StatelessWidget {
     final subline = _buildQuietSubline(parsedPass?.sessionTag);
 
     return TvFocusable(
+      focusNode: focusNode,
       onTap: onTap,
       builder: (context, highlighted, focused) {
         final borderColor = focused

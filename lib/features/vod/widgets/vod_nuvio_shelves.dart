@@ -31,6 +31,8 @@ class NuvioHorizontalShelf extends StatefulWidget {
   final bool spotlightSurface;
   final VoidCallback? onSeeAll;
   final double height;
+  final double bottomPadding;
+  final double ensureVisibleAlignment;
   final int itemCount;
   final IndexedWidgetBuilder itemBuilder;
   final double itemScrollStep;
@@ -46,6 +48,8 @@ class NuvioHorizontalShelf extends StatefulWidget {
     this.spotlightSurface = false,
     this.onSeeAll,
     required this.height,
+    this.bottomPadding = 8.0,
+    this.ensureVisibleAlignment = 0.32,
     required this.itemCount,
     required this.itemBuilder,
     this.itemScrollStep = 560,
@@ -107,12 +111,15 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
       if (candidates.isEmpty) return;
       candidates.sort((a, b) => a.rect.left.compareTo(b.rect.left));
       candidates.first.requestFocus();
-      Scrollable.ensureVisible(
-        context,
-        alignment: 0.32,
-        duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
-      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        Scrollable.ensureVisible(
+          context,
+          alignment: widget.ensureVisibleAlignment,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+        );
+      });
     }
 
     if (_scrollCtrl.hasClients && _scrollCtrl.offset > 2.0) {
@@ -197,7 +204,7 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
           ),
         ),
         SizedBox(
-          height: widget.height + 16,
+          height: widget.height + 8 + widget.bottomPadding,
           child: Focus(
             focusNode: _listFocusNode,
             canRequestFocus: false,
@@ -229,9 +236,11 @@ class _NuvioHorizontalShelfState extends State<NuvioHorizontalShelf> {
                     scrollCacheExtent: ScrollCacheExtent.pixels(
                       isAndroid ? 220 : 480,
                     ),
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isAndroid ? 22 : 28,
-                      vertical: 8,
+                    padding: EdgeInsets.fromLTRB(
+                      isAndroid ? 22 : 28,
+                      8,
+                      isAndroid ? 22 : 28,
+                      widget.bottomPadding,
                     ),
                     itemCount: widget.itemCount,
                     separatorBuilder: (_, _) =>
@@ -336,11 +345,11 @@ class RankedPosterCard extends StatelessWidget {
         SizedBox(
           width: numeralWidth,
           child: Padding(
-            padding: const EdgeInsets.only(bottom: 4),
+            padding: const EdgeInsets.only(bottom: 6),
             child: Align(
               alignment: Alignment.bottomRight,
               child: Transform.translate(
-                offset: const Offset(10, 4),
+                offset: const Offset(10, 0),
                 child: Stack(
                   children: [
                     Text(
@@ -488,6 +497,16 @@ class _LandscapeShowcaseCardState extends State<LandscapeShowcaseCard> {
       child: SizedBox(
         width: widget.width,
         child: TvFocusable(
+          onFocusChange: (focused) {
+            if (!focused) {
+              _isActive = false;
+              _dwellTimer?.cancel();
+              _dwellTimer = null;
+              if (_showDetails && mounted) {
+                setState(() => _showDetails = false);
+              }
+            }
+          },
           onTap: () {
             _dwellTimer?.cancel();
             widget.onTap();
@@ -1029,6 +1048,12 @@ class _ContinueWatchingCardState extends State<ContinueWatchingCard> {
       child: SizedBox(
         width: cardWidth,
         child: TvFocusable(
+          onFocusChange: (focused) {
+            if (!focused) {
+              _isActive = false;
+              _cancelDwell(resetDetails: true);
+            }
+          },
           onTap: _handleCardTap,
           onLongPress: hasOptions ? () => _openContextMenu() : null,
           onSecondaryTapPosition:

@@ -16,13 +16,17 @@ import 'sports_visual_widgets.dart';
 class SportsNewsHeroBanner extends StatefulWidget {
   final List<SportNewsItem> items;
   final bool isMobile;
+  final FocusNode? focusNode;
   final VoidCallback? onFocusHeader;
+  final VoidCallback? onMoveDown;
 
   const SportsNewsHeroBanner({
     super.key,
     required this.items,
     this.isMobile = false,
+    this.focusNode,
     this.onFocusHeader,
+    this.onMoveDown,
   });
 
   @override
@@ -32,8 +36,14 @@ class SportsNewsHeroBanner extends StatefulWidget {
 class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
   static const Duration _autoAdvanceInterval = Duration(seconds: 8);
 
+  FocusNode? _ownedFocusNode;
   int _activeIndex = 0;
+  bool _focused = false;
   Timer? _autoTimer;
+
+  FocusNode get _effectiveFocusNode =>
+      widget.focusNode ??
+      (_ownedFocusNode ??= FocusNode(debugLabel: 'SportsNewsHeroBanner'));
 
   @override
   void initState() {
@@ -64,6 +74,7 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
   @override
   void dispose() {
     _autoTimer?.cancel();
+    _ownedFocusNode?.dispose();
     super.dispose();
   }
 
@@ -71,7 +82,7 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
     _autoTimer?.cancel();
     if (widget.items.length <= 1) return;
     _autoTimer = Timer.periodic(_autoAdvanceInterval, (_) {
-      if (!mounted || widget.items.length <= 1) return;
+      if (!mounted || _focused || widget.items.length <= 1) return;
       if (MediaQuery.disableAnimationsOf(context)) return;
       setState(() {
         _activeIndex = (_activeIndex + 1) % widget.items.length;
@@ -125,19 +136,45 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
       const Duration(milliseconds: 360),
     );
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppRadii.xl),
-      child: Container(
+    final bannerCard = AnimatedScale(
+      scale: (!widget.isMobile && _focused) ? 1.008 : 1.0,
+      duration: AppMotion.duration(
+        context,
+        const Duration(milliseconds: 120),
+      ),
+      curve: Curves.easeOutCubic,
+      child: AnimatedContainer(
+        key: const Key('sports_news_hero_banner_frame'),
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 120),
+        ),
         height: bannerHeight,
         decoration: BoxDecoration(
           color: surface,
           borderRadius: BorderRadius.circular(AppRadii.xl),
+          boxShadow: (!widget.isMobile && _focused)
+              ? [
+                  BoxShadow(
+                    color: AppColors.focusRing.withValues(alpha: 0.34),
+                    blurRadius: 16,
+                    spreadRadius: 0.5,
+                  ),
+                ]
+              : null,
         ),
         foregroundDecoration: BoxDecoration(
           borderRadius: BorderRadius.circular(AppRadii.xl),
-          border: Border.all(color: hairlineStrong, width: 1.0),
+          border: Border.all(
+            color: (!widget.isMobile && _focused)
+                ? AppColors.focusRing
+                : hairlineStrong,
+            width: (!widget.isMobile && _focused) ? 2.5 : 1.0,
+          ),
         ),
-        child: Stack(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(AppRadii.xl),
+          child: Stack(
           fit: StackFit.expand,
           children: [
             // ── Full-bleed editorial cover photo with smooth crossfade ────────
@@ -362,11 +399,13 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
                 top: 0,
                 bottom: 0,
                 child: Center(
-                  child: _HeroNavArrowButton(
-                    icon: Icons.chevron_left_rounded,
-                    tooltip: 'Noticia anterior',
-                    onFocusHeader: widget.onFocusHeader,
-                    onTap: () => _step(-1),
+                  child: ExcludeFocus(
+                    child: _HeroNavArrowButton(
+                      icon: Icons.chevron_left_rounded,
+                      tooltip: 'Noticia anterior',
+                      highlightedExternally: _focused,
+                      onTap: () => _step(-1),
+                    ),
                   ),
                 ),
               ),
@@ -375,11 +414,13 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
                 top: 0,
                 bottom: 0,
                 child: Center(
-                  child: _HeroNavArrowButton(
-                    icon: Icons.chevron_right_rounded,
-                    tooltip: 'Siguiente noticia',
-                    onFocusHeader: widget.onFocusHeader,
-                    onTap: () => _step(1),
+                  child: ExcludeFocus(
+                    child: _HeroNavArrowButton(
+                      icon: Icons.chevron_right_rounded,
+                      tooltip: 'Siguiente noticia',
+                      highlightedExternally: _focused,
+                      onTap: () => _step(1),
+                    ),
                   ),
                 ),
               ),
@@ -409,7 +450,51 @@ class _SportsNewsHeroBannerState extends State<SportsNewsHeroBanner> {
             ],
           ],
         ),
+        ),
       ),
+    );
+
+    if (widget.isMobile) return bannerCard;
+
+    return Focus(
+      focusNode: _effectiveFocusNode,
+      onFocusChange: (focused) {
+        if (_focused != focused) {
+          setState(() => _focused = focused);
+        }
+      },
+      onKeyEvent: (_, event) {
+        if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+          return KeyEventResult.ignored;
+        }
+        final key = event.logicalKey;
+        if (key == LogicalKeyboardKey.arrowUp && widget.onFocusHeader != null) {
+          widget.onFocusHeader!();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowDown && widget.onMoveDown != null) {
+          widget.onMoveDown!();
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowLeft) {
+          if (widget.items.length > 1) _step(-1);
+          return KeyEventResult.handled;
+        }
+        if (key == LogicalKeyboardKey.arrowRight) {
+          if (widget.items.length > 1) _step(1);
+          return KeyEventResult.handled;
+        }
+        if (event is KeyDownEvent &&
+            (key == LogicalKeyboardKey.enter ||
+                key == LogicalKeyboardKey.numpadEnter ||
+                key == LogicalKeyboardKey.select ||
+                key == LogicalKeyboardKey.gameButtonA)) {
+          if (widget.items.length > 1) _step(1);
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: bannerCard,
     );
   }
 }
@@ -418,26 +503,27 @@ class _HeroNavArrowButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
   final bool compact;
-  final VoidCallback? onFocusHeader;
+  final bool highlightedExternally;
   final VoidCallback onTap;
 
   const _HeroNavArrowButton({
     required this.icon,
     required this.tooltip,
     this.compact = false,
-    this.onFocusHeader,
+    this.highlightedExternally = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final dim = compact ? 30.0 : 36.0;
-    Widget button = Semantics(
+    return Semantics(
       button: true,
       label: tooltip,
       child: TvFocusable(
         onTap: onTap,
         builder: (context, highlighted, focused) {
+          final showAccent = focused || highlightedExternally;
           return AnimatedContainer(
             duration: AppMotion.duration(
               context,
@@ -446,17 +532,17 @@ class _HeroNavArrowButton extends StatelessWidget {
             width: dim,
             height: dim,
             decoration: BoxDecoration(
-              color: focused
+              color: showAccent
                   ? AppColors.surfaceLift
                   : (highlighted
                       ? AppColors.canvas.withValues(alpha: 0.82)
                       : AppColors.canvas.withValues(alpha: 0.54)),
               shape: BoxShape.circle,
               border: Border.all(
-                color: focused
+                color: showAccent
                     ? AppColors.focusRing
                     : Colors.white.withValues(alpha: highlighted ? 0.34 : 0.18),
-                width: focused ? 1.8 : 1.0,
+                width: showAccent ? 1.8 : 1.0,
               ),
             ),
             child: Icon(
@@ -468,22 +554,5 @@ class _HeroNavArrowButton extends StatelessWidget {
         },
       ),
     );
-
-    if (onFocusHeader != null) {
-      button = Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onKeyEvent: (_, event) {
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.arrowUp) {
-            onFocusHeader!();
-            return KeyEventResult.handled;
-          }
-          return KeyEventResult.ignored;
-        },
-        child: button,
-      );
-    }
-    return button;
   }
 }

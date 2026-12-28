@@ -1318,10 +1318,24 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   static const Duration _autoRotateInterval = Duration(milliseconds: 7500);
 
   late final PageController _pageController = PageController();
+  final FocusNode _carouselFocusNode = FocusNode(
+    debugLabel: 'HomeHeroCarousel',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final Map<int, FocusNode> _slidePrimaryFocusNodes = {};
   int _currentIndex = 0;
+  int? _pendingFocusSlideIndex;
   Timer? _autoTimer;
   bool _disableAnimations = false;
   bool _hovered = false;
+  bool _hasFocus = false;
+
+  FocusNode _primaryFocusNodeForSlide(int idx) =>
+      _slidePrimaryFocusNodes.putIfAbsent(
+        idx,
+        () => FocusNode(debugLabel: 'HomeHeroPrimaryCta_$idx'),
+      );
 
   @override
   void didChangeDependencies() {
@@ -1336,11 +1350,21 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   @override
   void didUpdateWidget(covariant _HomeHeroCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final staleKeys = _slidePrimaryFocusNodes.keys
+        .where((idx) => idx >= widget.slides.length)
+        .toList();
+    for (final key in staleKeys) {
+      _slidePrimaryFocusNodes.remove(key)?.dispose();
+    }
     if (_currentIndex >= widget.slides.length) {
+      final hadFocus = _hasFocus || _carouselFocusNode.hasFocus;
       final clamped = (widget.slides.length - 1).clamp(0, widget.slides.length);
       _currentIndex = clamped;
       if (_pageController.hasClients) {
         _pageController.jumpToPage(clamped);
+      }
+      if (hadFocus && widget.slides.isNotEmpty) {
+        _scheduleSlideCtaFocus(clamped);
       }
     }
     if (oldWidget.slides.length != widget.slides.length) {
@@ -1351,8 +1375,28 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   @override
   void dispose() {
     _autoTimer?.cancel();
+    _carouselFocusNode.dispose();
+    for (final node in _slidePrimaryFocusNodes.values) {
+      node.dispose();
+    }
+    _slidePrimaryFocusNodes.clear();
     _pageController.dispose();
     super.dispose();
+  }
+
+  void _scheduleSlideCtaFocus(int index) {
+    if (widget.isMobile || index < 0 || index >= widget.slides.length) return;
+    _pendingFocusSlideIndex = index;
+    void tryFocus() {
+      if (!mounted || _pendingFocusSlideIndex != index) return;
+      final node = _slidePrimaryFocusNodes[index];
+      if (node != null && node.canRequestFocus) {
+        node.requestFocus();
+        _pendingFocusSlideIndex = null;
+      }
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => tryFocus());
   }
 
   void _syncAutoRotateTimer() {
@@ -1360,7 +1404,13 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     _autoTimer = null;
     if (_disableAnimations || widget.slides.length <= 1) return;
     _autoTimer = Timer.periodic(_autoRotateInterval, (_) {
-      if (!mounted || _hovered || widget.slides.length <= 1) return;
+      if (!mounted ||
+          _hovered ||
+          _hasFocus ||
+          _carouselFocusNode.hasFocus ||
+          widget.slides.length <= 1) {
+        return;
+      }
       final route = ModalRoute.of(context);
       if (route != null && !route.isCurrent) return;
       _goToIndex((_currentIndex + 1) % widget.slides.length, fromAuto: true);
@@ -1382,22 +1432,38 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
 
   void _goToIndex(int index, {bool fromAuto = false}) {
     if (index < 0 || index >= widget.slides.length) return;
+    final shouldRestoreFocus = !widget.isMobile &&
+        (_hasFocus ||
+            _carouselFocusNode.hasFocus ||
+            _pendingFocusSlideIndex != null);
     if (!fromAuto) {
       _syncAutoRotateTimer();
     }
     if (_currentIndex != index) {
       setState(() => _currentIndex = index);
     }
+    if (shouldRestoreFocus) {
+      _scheduleSlideCtaFocus(index);
+    }
     if (_pageController.hasClients) {
       if (_disableAnimations) {
         _pageController.jumpToPage(index);
+        if (shouldRestoreFocus) {
+          _scheduleSlideCtaFocus(index);
+        }
       } else {
         unawaited(
-          _pageController.animateToPage(
-            index,
-            duration: const Duration(milliseconds: 360),
-            curve: Curves.easeOutCubic,
-          ),
+          _pageController
+              .animateToPage(
+                index,
+                duration: const Duration(milliseconds: 360),
+                curve: Curves.easeOutCubic,
+              )
+              .then((_) {
+            if (shouldRestoreFocus) {
+              _scheduleSlideCtaFocus(index);
+            }
+          }),
         );
       }
     }
@@ -1472,10 +1538,17 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
           : const NeverScrollableScrollPhysics(),
       itemCount: widget.slides.length,
       onPageChanged: (idx) {
+        final shouldRestoreFocus = !widget.isMobile &&
+            (_hasFocus ||
+                _carouselFocusNode.hasFocus ||
+                _pendingFocusSlideIndex == idx);
         if (_currentIndex != idx) {
           setState(() => _currentIndex = idx);
         }
         _syncAutoRotateTimer();
+        if (shouldRestoreFocus) {
+          _scheduleSlideCtaFocus(idx);
+        }
       },
       itemBuilder: (context, idx) => _HomeHeroSlide(
         item: widget.slides[idx],
@@ -1486,6 +1559,8 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         compactHeight: !widget.isMobile && viewportH < 700,
         nowLocal: nowLocal,
         palette: widget.palette,
+        primaryCtaFocusNode:
+            widget.isMobile ? null : _primaryFocusNodeForSlide(idx),
         onPrevSlide: hasMultiple ? _goPrev : null,
         onNextSlide: hasMultiple ? _goNext : null,
         onPlaySport: widget.onPlaySport,
@@ -1521,34 +1596,45 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
     }
 
     return RepaintBoundary(
-      child: MouseRegion(
-        onEnter: (_) => _hovered = true,
-        onExit: (_) => _hovered = false,
-        child: SizedBox(
-          key: const Key('unified_home_hero'),
-          height: heroHeight,
-          width: double.infinity,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              pager,
-              // Seal any 1px subpixel anti-aliasing seam along the PageView bottom edge.
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: 2,
-                child: IgnorePointer(
-                  child: ColoredBox(color: widget.palette.canvas),
-                ),
-              ),
-              if (hasMultiple)
+      child: Focus(
+        focusNode: _carouselFocusNode,
+        canRequestFocus: false,
+        skipTraversal: true,
+        onFocusChange: (focused) {
+          _hasFocus = focused;
+          if (!focused && _pendingFocusSlideIndex == null) {
+            _syncAutoRotateTimer();
+          }
+        },
+        child: MouseRegion(
+          onEnter: (_) => _hovered = true,
+          onExit: (_) => _hovered = false,
+          child: SizedBox(
+            key: const Key('unified_home_hero'),
+            height: heroHeight,
+            width: double.infinity,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                pager,
+                // Seal any 1px subpixel anti-aliasing seam along the PageView bottom edge.
                 Positioned(
-                  right: 32,
-                  bottom: 18,
-                  child: _buildCarouselControls(showCounter: true),
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: 2,
+                  child: IgnorePointer(
+                    child: ColoredBox(color: widget.palette.canvas),
+                  ),
                 ),
-            ],
+                if (hasMultiple)
+                  Positioned(
+                    right: 32,
+                    bottom: 18,
+                    child: _buildCarouselControls(showCounter: true),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -1565,6 +1651,7 @@ class _HomeHeroSlide extends StatelessWidget {
   final bool compactHeight;
   final DateTime nowLocal;
   final _HomePalette palette;
+  final FocusNode? primaryCtaFocusNode;
   final VoidCallback? onPrevSlide;
   final VoidCallback? onNextSlide;
   final ValueChanged<SportEvent> onPlaySport;
@@ -1583,6 +1670,7 @@ class _HomeHeroSlide extends StatelessWidget {
     this.compactHeight = false,
     required this.nowLocal,
     required this.palette,
+    this.primaryCtaFocusNode,
     required this.onPrevSlide,
     required this.onNextSlide,
     required this.onPlaySport,
@@ -1926,6 +2014,7 @@ class _HomeHeroSlide extends StatelessWidget {
                     key: isActive
                         ? const Key('unified_home_hero_primary_cta')
                         : null,
+                    focusNode: primaryCtaFocusNode,
                     icon: event.hasChannels
                         ? Icons.play_arrow_rounded
                         : Icons.tv_rounded,
@@ -2119,6 +2208,7 @@ class _HomeHeroSlide extends StatelessWidget {
                       key: isActive
                           ? const Key('unified_home_hero_primary_cta')
                           : null,
+                      focusNode: primaryCtaFocusNode,
                       icon: Icons.live_tv_rounded,
                       label: 'Sintonizar ahora',
                       primary: true,
@@ -2301,6 +2391,7 @@ class _HomeHeroSlide extends StatelessWidget {
                       key: isActive
                           ? const Key('unified_home_hero_primary_cta')
                           : null,
+                      focusNode: primaryCtaFocusNode,
                       icon: isContinue
                           ? Icons.play_arrow_rounded
                           : Icons.info_outline_rounded,
@@ -2451,6 +2542,7 @@ class _HomeHeroSlide extends StatelessWidget {
                   key: isActive
                       ? const Key('unified_home_hero_primary_cta')
                       : null,
+                  focusNode: primaryCtaFocusNode,
                   icon: Icons.video_library_rounded,
                   label: 'Ver serie',
                   primary: true,
@@ -2566,6 +2658,7 @@ class _HeroDirectionalScrim extends StatelessWidget {
 }
 
 class _HeroActionButton extends StatelessWidget {
+  final FocusNode? focusNode;
   final IconData icon;
   final String label;
   final bool primary;
@@ -2577,6 +2670,7 @@ class _HeroActionButton extends StatelessWidget {
 
   const _HeroActionButton({
     super.key,
+    this.focusNode,
     required this.icon,
     required this.label,
     required this.primary,
@@ -2589,52 +2683,93 @@ class _HeroActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget buildChild(bool highlighted, bool focused) => AnimatedContainer(
+    Widget buildChild(bool highlighted, bool focused) {
+      final inner = AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 120),
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isMobile ? 16 : 20,
+          vertical: isMobile ? 10 : 11,
+        ),
+        decoration: BoxDecoration(
+          color: primary
+              ? (focused ? palette.accent : palette.ink)
+              : (focused
+                  ? AppColors.surfaceLift
+                  : palette.surface.withValues(alpha: 0.86)),
+          borderRadius: BorderRadius.circular(AppRadii.md),
+          border: Border.all(
+            color: focused
+                ? (primary ? Colors.transparent : palette.accent)
+                : (primary ? Colors.transparent : palette.hairlineStrong),
+            width: focused ? 1.5 : 1.0,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 18,
+              color: primary ? palette.canvas : palette.ink,
+            ),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppFonts.sans,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: primary ? palette.canvas : palette.ink,
+              ),
+            ),
+          ],
+        ),
+      );
+
+      if (isMobile) return inner;
+
+      return AnimatedScale(
+        scale: focused ? 1.04 : 1.0,
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 120),
+        ),
+        curve: Curves.easeOutCubic,
+        child: AnimatedContainer(
           duration: AppMotion.duration(
             context,
             const Duration(milliseconds: 120),
           ),
-          padding: EdgeInsets.symmetric(
-            horizontal: isMobile ? 16 : 20,
-            vertical: isMobile ? 10 : 11,
-          ),
+          padding: const EdgeInsets.all(2.5),
           decoration: BoxDecoration(
-            color: primary
-                ? (focused ? palette.accent : palette.ink)
-                : (focused
-                    ? AppColors.surfaceLift
-                    : palette.surface.withValues(alpha: 0.86)),
-            borderRadius: BorderRadius.circular(AppRadii.md),
+            color: focused
+                ? AppColors.canvas.withValues(alpha: 0.78)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(AppRadii.md + 3),
             border: Border.all(
-              color: focused
-                  ? (primary ? AppColors.focusRing : palette.accent)
-                  : (primary ? Colors.transparent : palette.hairlineStrong),
-              width: focused ? 2.0 : 1.0,
+              color: focused ? AppColors.focusRing : Colors.transparent,
+              width: 2.2,
             ),
+            boxShadow: focused
+                ? [
+                    BoxShadow(
+                      color: (primary ? palette.accent : AppColors.focusRing)
+                          .withValues(alpha: 0.42),
+                      blurRadius: 14,
+                      spreadRadius: 0.5,
+                    ),
+                  ]
+                : null,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: primary ? palette.canvas : palette.ink,
-              ),
-              const SizedBox(width: 7),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: primary ? palette.canvas : palette.ink,
-                ),
-              ),
-            ],
-          ),
-        );
+          child: inner,
+        ),
+      );
+    }
 
     if (isMobile) {
       return Material(
@@ -2648,6 +2783,8 @@ class _HeroActionButton extends StatelessWidget {
     }
 
     final focusable = TvFocusable(
+      focusNode: focusNode,
+      ensureVisibleOnFocus: false,
       onTap: onTap,
       builder: (_, highlighted, focused) => buildChild(highlighted, focused),
     );
@@ -2701,32 +2838,48 @@ class _HeroIconActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final dim = isMobile ? 38.0 : 42.0;
 
-    Widget buildCircle(bool highlighted, bool focused) => AnimatedContainer(
+    Widget buildCircle(bool highlighted, bool focused) => AnimatedScale(
+          scale: (!isMobile && focused) ? 1.06 : 1.0,
           duration: AppMotion.duration(
             context,
             const Duration(milliseconds: 120),
           ),
-          width: dim,
-          height: dim,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: focused
-                ? AppColors.surfaceLift
-                : (highlighted
-                    ? Colors.white.withValues(alpha: 0.22)
-                    : palette.surface.withValues(alpha: 0.80)),
-            border: Border.all(
-              color: focused
-                  ? AppColors.focusRing
-                  : Colors.white.withValues(alpha: 0.18),
-              width: focused ? 2.0 : 1.0,
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 120),
             ),
-          ),
-          alignment: Alignment.center,
-          child: Icon(
-            icon,
-            size: 19,
-            color: palette.ink,
+            width: dim,
+            height: dim,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: focused
+                  ? AppColors.surfaceLift
+                  : (highlighted
+                      ? Colors.white.withValues(alpha: 0.22)
+                      : palette.surface.withValues(alpha: 0.80)),
+              border: Border.all(
+                color: focused
+                    ? AppColors.focusRing
+                    : Colors.white.withValues(alpha: 0.18),
+                width: focused ? 2.2 : 1.0,
+              ),
+              boxShadow: focused
+                  ? [
+                      BoxShadow(
+                        color: AppColors.focusRing.withValues(alpha: 0.35),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : null,
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              icon,
+              size: 19,
+              color: palette.ink,
+            ),
           ),
         );
 
@@ -2747,6 +2900,7 @@ class _HeroIconActionButton extends StatelessWidget {
     final focusable = Tooltip(
       message: tooltip,
       child: TvFocusable(
+        ensureVisibleOnFocus: false,
         onTap: onTap,
         builder: (_, highlighted, focused) => buildCircle(highlighted, focused),
       ),

@@ -15,6 +15,7 @@ class TvFocusable extends StatefulWidget {
   final bool autofocus;
   final bool ensureVisibleOnFocus;
   final FocusNode? focusNode;
+  final ValueChanged<bool>? onFocusChange;
   final Widget Function(BuildContext context, bool isHighlighted, bool isFocused)
       builder;
 
@@ -28,6 +29,7 @@ class TvFocusable extends StatefulWidget {
     this.autofocus = false,
     this.ensureVisibleOnFocus = true,
     this.focusNode,
+    this.onFocusChange,
   });
 
   @override
@@ -68,6 +70,7 @@ class _TvFocusableState extends State<TvFocusable> {
     if (_focused != focused) {
       setState(() => _focused = focused);
     }
+    widget.onFocusChange?.call(focused);
     if (focused && widget.ensureVisibleOnFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;

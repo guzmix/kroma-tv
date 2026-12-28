@@ -87,6 +87,7 @@ class TopHeaderBar extends ConsumerWidget {
     final iconColor = overlayOnHero
         ? AppColors.ink.withValues(alpha: 0.86)
         : AppColors.inkSecondary;
+    final iconButtonStyle = _headerIconButtonStyle();
 
     final headerContent = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -99,6 +100,7 @@ class TopHeaderBar extends ConsumerWidget {
                   tooltip: 'Mostrar categorías',
                   icon: const Icon(Icons.menu_rounded, size: 19),
                   color: iconColor,
+                  style: iconButtonStyle,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -209,10 +211,11 @@ class TopHeaderBar extends ConsumerWidget {
 
               // Clean borderless playlist switcher (hover/focus wash only)
               _FocusablePopupWrapper(
-                borderRadius: 7,
+                borderRadius: 10,
                 filledSurface: false,
                 child: PopupMenuButton<int>(
                   tooltip: 'Cambiar de lista IPTV',
+                  borderRadius: BorderRadius.circular(10),
                   onSelected: (value) {
                     if (value == -2) {
                       onOpenPlaylists();
@@ -340,6 +343,7 @@ class TopHeaderBar extends ConsumerWidget {
                 tooltip: 'Buscar (F)',
                 icon: const Icon(Icons.search_rounded, size: 19),
                 color: iconColor,
+                style: iconButtonStyle,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 padding: EdgeInsets.zero,
@@ -359,6 +363,7 @@ class TopHeaderBar extends ConsumerWidget {
                       )
                     : const Icon(Icons.sync_rounded, size: 19),
                 color: iconColor,
+                style: iconButtonStyle,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 padding: EdgeInsets.zero,
@@ -370,6 +375,7 @@ class TopHeaderBar extends ConsumerWidget {
                   tooltip: 'Atajos de teclado (F1)',
                   icon: const Icon(Icons.keyboard_outlined, size: 19),
                   color: iconColor,
+                  style: iconButtonStyle,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -386,6 +392,7 @@ class TopHeaderBar extends ConsumerWidget {
                     size: 20,
                   ),
                   color: isOsFullscreen ? AppColors.ink : iconColor,
+                  style: iconButtonStyle,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -399,13 +406,14 @@ class TopHeaderBar extends ConsumerWidget {
                   overlayOnHero: overlayOnHero,
                 ),
 
-              _FocusablePopupWrapper(
-                borderRadius: 20,
-                child: PopupMenuButton<String>(
-                  tooltip: availableUpdateVersion != null
-                      ? 'Actualización disponible (v$availableUpdateVersion)'
-                      : 'Opciones',
-                  icon: Stack(
+              PopupMenuButton<String>(
+                tooltip: availableUpdateVersion != null
+                    ? 'Actualización disponible (v$availableUpdateVersion)'
+                    : 'Opciones',
+                style: iconButtonStyle,
+                constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                padding: EdgeInsets.zero,
+                icon: Stack(
                     clipBehavior: Clip.none,
                     children: [
                       Icon(
@@ -684,7 +692,6 @@ class TopHeaderBar extends ConsumerWidget {
                     ];
                   },
                 ),
-              ),
             ],
           ),
         );
@@ -874,6 +881,42 @@ class _HeaderClockState extends State<_HeaderClock> {
   }
 }
 
+ButtonStyle _headerIconButtonStyle() {
+  return ButtonStyle(
+    backgroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return AppColors.surfaceLift;
+      }
+      if (states.contains(WidgetState.hovered)) {
+        return AppColors.ink.withValues(alpha: 0.09);
+      }
+      return Colors.transparent;
+    }),
+    foregroundColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused) ||
+          states.contains(WidgetState.hovered)) {
+        return AppColors.ink;
+      }
+      return null;
+    }),
+    overlayColor: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return Colors.transparent;
+      }
+      return AppColors.ink.withValues(alpha: 0.08);
+    }),
+    shape: WidgetStateProperty.all(
+      RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+    ),
+    side: WidgetStateProperty.resolveWith((states) {
+      if (states.contains(WidgetState.focused)) {
+        return const BorderSide(color: AppColors.focusRing, width: 1.8);
+      }
+      return BorderSide.none;
+    }),
+  );
+}
+
 class _HeaderAccountButton extends ConsumerWidget {
   final VoidCallback onOpenAccount;
   final bool overlayOnHero;
@@ -940,7 +983,10 @@ class _HeaderAccountButton extends ConsumerWidget {
                   ),
               ],
             ),
+      style: _headerIconButtonStyle(),
       visualDensity: VisualDensity.compact,
+      constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+      padding: EdgeInsets.zero,
       onPressed: onOpenAccount,
     );
   }
@@ -969,6 +1015,7 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
   Widget build(BuildContext context) {
     return Focus(
       canRequestFocus: false,
+      skipTraversal: true,
       onFocusChange: (focused) {
         if (_hasFocus != focused) setState(() => _hasFocus = focused);
       },
@@ -995,8 +1042,16 @@ class _FocusablePopupWrapperState extends State<_FocusablePopupWrapper> {
                   : (widget.filledSurface
                       ? AppColors.hairline
                       : Colors.transparent),
-              width: _hasFocus ? 1.5 : 1.0,
+              width: _hasFocus ? 1.8 : 1.0,
             ),
+            boxShadow: _hasFocus
+                ? [
+                    BoxShadow(
+                      color: AppColors.focusRing.withValues(alpha: 0.28),
+                      blurRadius: 10,
+                    ),
+                  ]
+                : null,
           ),
           child: widget.child,
         ),
@@ -1134,15 +1189,23 @@ class _HeaderWarpSwitch extends ConsumerWidget {
                       : (highlighted
                           ? AppColors.ink.withValues(alpha: 0.06)
                           : Colors.transparent)),
-              borderRadius: BorderRadius.circular(7),
+              borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: focused
                     ? AppColors.focusRing
                     : (connected
                         ? connectedGreen.withValues(alpha: 0.45)
                         : Colors.transparent),
-                width: focused ? 1.6 : 1.0,
+                width: focused ? 1.8 : 1.0,
               ),
+              boxShadow: focused
+                  ? [
+                      BoxShadow(
+                        color: AppColors.focusRing.withValues(alpha: 0.28),
+                        blurRadius: 10,
+                      ),
+                    ]
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,

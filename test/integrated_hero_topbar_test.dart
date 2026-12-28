@@ -8,15 +8,21 @@ import 'package:kroma_tv/core/theme/app_theme.dart';
 import 'package:kroma_tv/data/models/channel.dart';
 import 'package:kroma_tv/data/models/playlist_source.dart';
 import 'package:kroma_tv/data/models/sport_event.dart';
+import 'package:kroma_tv/data/models/sport_news_item.dart';
 import 'package:kroma_tv/data/models/vod_item.dart';
+import 'package:kroma_tv/data/services/account_sync_service.dart';
 import 'package:kroma_tv/data/services/warp_vpn_service.dart';
 import 'package:kroma_tv/features/home/home_live_movies_provider.dart';
 import 'package:kroma_tv/features/home/unified_home_view.dart';
 import 'package:kroma_tv/features/mobile/mobile_home_tab.dart';
 import 'package:kroma_tv/features/mobile/mobile_theme.dart';
+import 'package:kroma_tv/features/player_screen/player_screen.dart';
 import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
+import 'package:kroma_tv/features/sports/widgets/sports_news_hero_banner.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_catalog_view.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
+import 'package:kroma_tv/features/vod/widgets/vod_poster_card.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _StubPlatformPlayer extends PlatformPlayer {
@@ -90,6 +96,11 @@ class _TestWarpController extends WarpVpnController {
   WarpVpnSnapshot build() => const WarpVpnSnapshot();
 }
 
+class _TestAccountController extends AccountSyncNotifier {
+  @override
+  AccountSyncSnapshot build() => const AccountSyncSnapshot();
+}
+
 class _StaticSportsNotifier extends SportsScheduleNotifier {
   final SportsScheduleState initial;
   _StaticSportsNotifier(this.initial);
@@ -102,6 +113,20 @@ class _StaticSportsNotifier extends SportsScheduleNotifier {
 
   @override
   Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {}
+}
+
+class _StaticSportsNewsNotifier extends SportsNewsNotifier {
+  final SportsNewsState initial;
+  _StaticSportsNewsNotifier(this.initial);
+
+  @override
+  SportsNewsState build() => initial;
+
+  @override
+  Future<void> ensureLoaded() async {}
+
+  @override
+  Future<void> refresh({bool force = true}) async {}
 }
 
 class _StaticLiveMoviesNotifier extends HomeLiveMoviesNotifier {
@@ -136,6 +161,34 @@ const _sampleMovie = VodItem(
   streamUrl: 'https://iptv.example.com/vod/901.mp4',
   year: 2024,
   rating: 8.6,
+  metadataFetched: true,
+);
+
+const _sampleMovieTwo = VodItem(
+  id: 902,
+  playlistId: 1,
+  contentType: MediaContentType.movie,
+  title: 'Interstellar (2014)',
+  cleanTitle: 'Interstellar',
+  normalizedTitle: 'interstellar',
+  groupName: 'Cine',
+  streamUrl: 'https://iptv.example.com/vod/902.mp4',
+  year: 2014,
+  rating: 8.7,
+  metadataFetched: true,
+);
+
+const _sampleSeries = SeriesSummary(
+  playlistId: 1,
+  seriesName: 'Severance',
+  normalizedTitle: 'severance',
+  groupName: 'Drama',
+  canonicalGenre: 'Drama',
+  platform: 'Apple TV+',
+  year: 2022,
+  rating: 8.8,
+  seasonCount: 2,
+  episodeCount: 19,
   metadataFetched: true,
 );
 
@@ -539,6 +592,725 @@ void main() {
           find.byKey(const Key('mobile_home_top_bar_scrolled')),
           findsOneWidget,
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  });
+
+  group('Navegación teclado/D-Pad: Inicio, TopHeaderBar, Películas, Deportes y VOD', () {
+    testWidgets(
+      '1) Inicio: bajar desde TopHeaderBar muestra anillo exterior en Hero CTA y la rotación del carrusel no destruye el foco',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+        const liveChannel = Channel(
+          id: 88,
+          playlistId: 1,
+          channelNumber: 1,
+          name: 'DAZN LaLiga HD',
+          normalizedName: 'daznlaligahd',
+          streamUrl: 'https://iptv.example.com/live/88.ts',
+          groupName: 'Deportes',
+        );
+        final liveEvent = SportEvent(
+          id: 'evt-home-hero-1',
+          sport: SportKind.football,
+          competition: 'LaLiga',
+          title: 'Real Madrid vs Barcelona',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'Barcelona',
+          startTimeUtc: nowUtc.subtract(const Duration(minutes: 25)),
+          status: SportEventStatus.live,
+          statusDetail: "25'",
+          source: SportEventSource.espn,
+          searchQuery: 'real madrid barcelona',
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'daznlaligahd',
+              displayName: 'DAZN LaLiga HD',
+              primaryChannel: liveChannel,
+              variants: [liveChannel],
+            ),
+          ],
+        );
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activeSection: AppSection.home,
+            movieHomeData: const VodHomeData(
+              heroMovies: [_sampleMovie],
+              topMovies: [_sampleMovie],
+            ),
+            seriesHomeData: const VodHomeData(
+              heroSeries: [_sampleSeries],
+              topSeries: [_sampleSeries],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    events: [liveEvent],
+                    lastUpdatedUtc: nowUtc,
+                  ),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StaticSportsNewsNotifier(
+                  SportsNewsState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const PlayerScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // Bajar desde TopHeaderBar enfoca el CTA principal del primer slide del Hero.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'HomeHeroPrimaryCta_0',
+        );
+        expect(find.text('1/3'), findsOneWidget);
+
+        // El CTA principal enfocado muestra anillo exterior contrastado focusRing.
+        final heroCtaFinder = find.byKey(
+          const Key('unified_home_hero_primary_cta'),
+        );
+        expect(heroCtaFinder, findsOneWidget);
+        final outerRing = tester
+            .widgetList<AnimatedContainer>(
+              find.descendant(
+                of: heroCtaFinder,
+                matching: find.byType(AnimatedContainer),
+              ),
+            )
+            .first;
+        final outerDec = outerRing.decoration! as BoxDecoration;
+        expect(
+          outerDec.border,
+          Border.all(color: AppColors.focusRing, width: 2.2),
+        );
+
+        // Tras pasar los 7.5s del auto-rotado, el carrusel permanece pausado mientras tiene foco.
+        await tester.pump(const Duration(seconds: 9));
+        expect(find.text('1/3'), findsOneWidget);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'HomeHeroPrimaryCta_0',
+        );
+
+        // Rotación manual (ArrowRight) cambia al slide 2 y transfiere el foco al CTA del nuevo slide.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 450));
+        await tester.pump();
+
+        expect(find.text('2/3'), findsOneWidget);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'HomeHeroPrimaryCta_1',
+        );
+
+        // ArrowUp desde el nuevo slide devuelve el foco a HomeTab (Inicio).
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '2) TopHeaderBar recorre derecha-a-izquierda desde Mi Lista IPTV y Ajustes hasta Inicio sin perder foco ni atajo 3',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activeSection: AppSection.movies,
+            moviesTotalCount: 2,
+            visibleMovies: const [_sampleMovie, _sampleMovieTwo],
+            movieHomeData: const VodHomeData(
+              heroMovies: [_sampleMovie],
+              topMovies: [_sampleMovie, _sampleMovieTwo],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StaticSportsNewsNotifier(
+                  SportsNewsState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const PlayerScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        // Enfocar directamente "Lista Principal" (selector Mi Lista IPTV).
+        final playlistText = find.text('Lista Principal');
+        expect(playlistText, findsOneWidget);
+        final playlistFocusNode = Focus.of(tester.element(playlistText));
+        playlistFocusNode.requestFocus();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 120));
+        expect(playlistFocusNode.hasFocus, isTrue);
+
+        // Recorrer hacia la izquierda desde Mi Lista IPTV hasta Inicio sin perder foco en ningún paso.
+        final visitedLeftLabels = <String?>[];
+        for (var step = 0; step < 8; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await tester.pump();
+          final primary = FocusManager.instance.primaryFocus;
+          expect(primary, isNotNull);
+          expect(
+            find.ancestor(
+              of: find.byWidget(primary!.context!.widget),
+              matching: find.byType(TopHeaderBar),
+            ),
+            findsOneWidget,
+          );
+          visitedLeftLabels.add(primary.debugLabel);
+          if (primary.debugLabel == 'HomeTab') break;
+        }
+        expect(visitedLeftLabels, containsAllInOrder([
+          'SeriesTab',
+          'MoviesTab',
+          'SportsTab',
+          'LiveTab',
+          'HomeTab',
+        ]));
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // Recorrer de extremo a extremo hacia la derecha hasta Ajustes y volver hasta Inicio.
+        final settingsNode = Focus.of(
+          tester.element(find.byIcon(Icons.settings_outlined)),
+        );
+        var reachedSettings = false;
+        for (var step = 0; step < 16; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.pump();
+          final primary = FocusManager.instance.primaryFocus;
+          expect(primary, isNotNull);
+          if (primary == settingsNode) {
+            reachedSettings = true;
+            break;
+          }
+        }
+        expect(reachedSettings, isTrue);
+
+        for (var step = 0; step < 16; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+          await tester.pump();
+          if (FocusManager.instance.primaryFocus?.debugLabel == 'HomeTab') {
+            break;
+          }
+        }
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // Atajo '3' sigue respondiendo y abre Deportes.
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+        await tester.pump();
+        await tester.pump();
+        expect(ctrl.state.activeSection, AppSection.sports);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '3) Subir desde Películas y Series (Hero, Favoritos y Explorar catálogo) aterriza en la pestaña activa',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+
+        for (final entry in const [
+          (AppSection.movies, 'MoviesTab'),
+          (AppSection.series, 'SeriesTab'),
+        ]) {
+          final ctrl = _TestKromaController(
+            KromaAppState(
+              isLoadingData: false,
+              playlists: const [_samplePlaylist],
+              activeSection: entry.$1,
+              moviesTotalCount: 1,
+              seriesTotalCount: 1,
+              visibleMovies: const [_sampleMovie],
+              visibleSeries: const [_sampleSeries],
+              movieHomeData: const VodHomeData(
+                heroMovies: [_sampleMovie],
+                topMovies: [_sampleMovie],
+              ),
+              seriesHomeData: const VodHomeData(
+                heroSeries: [_sampleSeries],
+                topSeries: [_sampleSeries],
+              ),
+            ),
+          );
+
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                kromaControllerProvider.overrideWith(() => ctrl),
+                warpVpnProvider.overrideWith(_TestWarpController.new),
+                accountSyncProvider.overrideWith(_TestAccountController.new),
+                sportsScheduleProvider.overrideWith(
+                  () => _StaticSportsNotifier(
+                    SportsScheduleState(lastUpdatedUtc: nowUtc),
+                  ),
+                ),
+                sportsNewsProvider.overrideWith(
+                  () => _StaticSportsNewsNotifier(
+                    SportsNewsState(lastUpdatedUtc: nowUtc),
+                  ),
+                ),
+                homeLiveMoviesProvider.overrideWith(
+                  () => _StaticLiveMoviesNotifier(
+                    HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                  ),
+                ),
+              ],
+              child: MaterialApp(
+                theme: AppTheme.dark(),
+                home: const PlayerScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+
+          // Enfocar Hero CTA -> Arriba va a Favoritos -> Arriba va a la pestaña activa (NO a Mi Lista IPTV).
+          final heroCtaNode = Focus.of(
+            tester.element(
+              find.text(
+                entry.$1 == AppSection.movies ? 'Reproducir' : 'Ver episodios',
+              ),
+            ),
+          );
+          heroCtaNode.requestFocus();
+          await tester.pump();
+          expect(heroCtaNode.hasFocus, isTrue);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+          await tester.pump();
+          expect(
+            FocusManager.instance.primaryFocus?.debugLabel,
+            'VodHeroTopFav',
+          );
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+          await tester.pump();
+          expect(FocusManager.instance.primaryFocus?.debugLabel, entry.$2);
+
+          // Desde Explorar catálogo, Arriba también aterriza en la pestaña activa.
+          final explorerNode = Focus.of(
+            tester.element(find.text('Explorar catálogo')),
+          );
+          explorerNode.requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+          await tester.pump();
+          expect(FocusManager.instance.primaryFocus?.debugLabel, entry.$2);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '4) Deportes: entrar desde TopHeaderBar o atajo 3 navega con Abajo/Derecha/Arriba entre TopHeaderBar, banner, filtros y tarjetas',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+        const liveChannel = Channel(
+          id: 91,
+          playlistId: 1,
+          channelNumber: 5,
+          name: 'Movistar Liga de Campeones',
+          normalizedName: 'movistarligadecampeones',
+          streamUrl: 'https://iptv.example.com/live/91.ts',
+          groupName: 'Deportes',
+        );
+        final match1 = SportEvent(
+          id: 'evt-sports-1',
+          sport: SportKind.football,
+          competition: 'Champions League',
+          title: 'Arsenal vs Bayern',
+          homeTeam: 'Arsenal',
+          awayTeam: 'Bayern',
+          startTimeUtc: nowUtc.subtract(const Duration(minutes: 15)),
+          status: SportEventStatus.live,
+          statusDetail: "15'",
+          source: SportEventSource.espn,
+          searchQuery: 'arsenal bayern',
+          matchedChannels: const [
+            SportChannelGroup(
+              normalizedKey: 'movistarligadecampeones',
+              displayName: 'Movistar Liga de Campeones',
+              primaryChannel: liveChannel,
+              variants: [liveChannel],
+            ),
+          ],
+        );
+        final match2 = SportEvent(
+          id: 'evt-sports-2',
+          sport: SportKind.basketball,
+          competition: 'NBA',
+          title: 'Lakers vs Celtics',
+          homeTeam: 'Lakers',
+          awayTeam: 'Celtics',
+          startTimeUtc: nowUtc.add(const Duration(hours: 2)),
+          status: SportEventStatus.upcoming,
+          source: SportEventSource.espn,
+          searchQuery: 'lakers celtics',
+        );
+        final newsItems = [
+          SportNewsItem(
+            id: 'news-1',
+            headline: 'Noche europea en la Champions',
+            imageUrl: 'https://img.example.com/news1.jpg',
+            sport: SportKind.football,
+            categoryLabel: 'Fútbol',
+            publishedAtUtc: nowUtc,
+          ),
+          SportNewsItem(
+            id: 'news-2',
+            headline: 'Clásico NBA en el Garden',
+            imageUrl: 'https://img.example.com/news2.jpg',
+            sport: SportKind.basketball,
+            categoryLabel: 'Baloncesto',
+            publishedAtUtc: nowUtc,
+          ),
+        ];
+
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activeSection: AppSection.movies,
+            moviesTotalCount: 1,
+            movieHomeData: const VodHomeData(
+              heroMovies: [_sampleMovie],
+              topMovies: [_sampleMovie],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(
+                    events: [match1, match2],
+                    lastUpdatedUtc: nowUtc,
+                  ),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StaticSportsNewsNotifier(
+                  SportsNewsState(items: newsItems, lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const PlayerScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        // Desde Películas (overlayTopBar=true), cambiar a Deportes (overlayTopBar=false) vía pestaña Deportes + Enter.
+        final sportsTab = Focus.of(tester.element(find.text('Deportes')));
+        sportsTab.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        await tester.pump();
+
+        expect(ctrl.state.activeSection, AppSection.sports);
+        // TopHeaderBar NO se desmonta al cambiar overlayTopBar: SportsTab mantiene el foco.
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'SportsTab');
+
+        // Abajo aterriza en SportsNewsHeroBanner con borde focusRing visible.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsNewsHero',
+        );
+        expect(find.byType(SportsNewsHeroBanner), findsOneWidget);
+        final bannerFrame = tester.widget<AnimatedContainer>(
+          find.byKey(const Key('sports_news_hero_banner_frame')),
+        );
+        final bannerFg = bannerFrame.foregroundDecoration! as BoxDecoration;
+        expect(
+          bannerFg.border,
+          Border.all(color: AppColors.focusRing, width: 2.5),
+        );
+
+        // Derecha en el banner avanza a la segunda noticia conservando el foco.
+        expect(find.text('Noche europea en la Champions'), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(find.text('Clásico NBA en el Garden'), findsOneWidget);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsNewsHero',
+        );
+
+        // Abajo entra en el primer filtro ("Todos") con anillo exterior visible.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsFirstFilter',
+        );
+
+        // Derecha mueve al siguiente filtro ("En directo").
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(
+          Focus.of(tester.element(find.text('En directo'))).hasFocus,
+          isTrue,
+        );
+
+        // Abajo desde la barra de filtros aterriza en la primera tarjeta de evento.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsFirstEvent',
+        );
+
+        // Arriba vuelve a filtros -> Arriba al banner -> Arriba a SportsTab en TopHeaderBar.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsFirstFilter',
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsNewsHero',
+        );
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'SportsTab');
+
+        // Atajo '3' desde otro tab entra en Deportes y enfoca directamente el contenido.
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+        await tester.pump();
+        await tester.pump();
+        expect(ctrl.state.activeSection, AppSection.home);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+        await tester.pump();
+        await tester.pump();
+        expect(ctrl.state.activeSection, AppSection.sports);
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'SportsNewsHero',
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '5) VOD: VodPosterCard expandida colapsa inmediatamente al perder foco hacia Top 25 y Top 25 reserva margen inferior',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final latestHandle = NuvioShelfFocusHandle();
+        final top25Handle = NuvioShelfFocusHandle();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark(),
+            home: Scaffold(
+              body: CustomScrollView(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: NuvioHorizontalShelf(
+                      title: 'Últimas novedades',
+                      height: 294,
+                      focusHandle: latestHandle,
+                      onMoveDown: top25Handle.focusLeftmost,
+                      itemCount: 2,
+                      itemBuilder: (_, idx) => VodPosterCard(
+                        key: Key('latest_poster_$idx'),
+                        title: idx == 0 ? 'Dune: Part Two' : 'Interstellar',
+                        posterUrl: null,
+                        backdropUrl: null,
+                        plot: 'Sinopsis de prueba para expansión.',
+                        year: 2024,
+                        rating: 8.6,
+                        metadataFetched: true,
+                        isFavorite: false,
+                        collapsedWidth: 196,
+                        expandedWidth: 360,
+                        onTap: () {},
+                        onToggleFavorite: () {},
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: NuvioHorizontalShelf(
+                      key: const Key('top25_shelf_test'),
+                      title: 'Top 25 películas de hoy',
+                      height: 294,
+                      bottomPadding: 22,
+                      ensureVisibleAlignment: 0.22,
+                      focusHandle: top25Handle,
+                      onMoveUp: latestHandle.focusLeftmost,
+                      itemCount: 2,
+                      itemBuilder: (_, idx) => RankedPosterCard(
+                        rank: idx + 1,
+                        posterCard: VodPosterCard(
+                          key: Key('top25_poster_$idx'),
+                          title: 'Top ${idx + 1}',
+                          posterUrl: null,
+                          backdropUrl: null,
+                          year: 2024,
+                          rating: 8.5,
+                          metadataFetched: true,
+                          isFavorite: false,
+                          collapsedWidth: 196,
+                          expandedWidth: 360,
+                          onTap: () {},
+                          onToggleFavorite: () {},
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Enfocar primera tarjeta de Últimas novedades y esperar dwell (3s + animación).
+        latestHandle.focusLeftmost();
+        await tester.pump();
+        final card0Finder = find.byKey(const Key('latest_poster_0'));
+        expect(Focus.of(tester.element(card0Finder)).hasFocus, isTrue);
+        expect(tester.getSize(card0Finder).width, closeTo(196.0, 1.0));
+
+        await tester.pump(const Duration(milliseconds: 3050));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(tester.getSize(card0Finder).width, greaterThan(320.0));
+
+        // Al bajar a Top 25, la tarjeta expandida colapsa de inmediato al perder el foco.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.pump();
+        expect(Focus.of(tester.element(card0Finder)).hasFocus, isFalse);
+        expect(tester.getSize(card0Finder).width, closeTo(196.0, 1.0));
+
+        // Top 25 reserva padding inferior amplio (22px) para que los números grandes no se recorten.
+        final top25List = tester.widget<ListView>(
+          find.descendant(
+            of: find.byKey(const Key('top25_shelf_test')),
+            matching: find.byType(ListView),
+          ),
+        );
+        final listPadding = top25List.padding! as EdgeInsets;
+        expect(listPadding.bottom, 22.0);
         expect(tester.takeException(), isNull);
       },
     );

@@ -63,14 +63,23 @@ KeyEventResult handleHeaderHorizontalKeyEvent(
     return KeyEventResult.ignored;
   }
 
-  final items = headerNode.descendants
+  final candidates = headerNode.descendants
       .where(
         (n) =>
+            n is! FocusScopeNode &&
             n.canRequestFocus &&
             !n.skipTraversal &&
+            n.context != null &&
             n.rect.width > 0 &&
             n.rect.height > 0,
       )
+      .toList();
+
+  // Keep only leaf focusable controls so wrapper/container Focus nodes never
+  // create duplicate or dead stops during horizontal traversal.
+  final candidateSet = candidates.toSet();
+  final items = candidates
+      .where((n) => !n.descendants.any(candidateSet.contains))
       .toList()
     ..sort((a, b) {
       final leftCmp = a.rect.left.compareTo(b.rect.left);
@@ -86,7 +95,14 @@ KeyEventResult handleHeaderHorizontalKeyEvent(
     (n) => n == primaryFocus || n.hasFocus,
   );
   if (currentIndex == -1) {
-    return KeyEventResult.ignored;
+    if (!headerNode.hasFocus) {
+      return KeyEventResult.ignored;
+    }
+    final fallback = key == LogicalKeyboardKey.arrowRight
+        ? items.first
+        : items.last;
+    fallback.requestFocus();
+    return KeyEventResult.handled;
   }
 
   final targetIndex = key == LogicalKeyboardKey.arrowRight

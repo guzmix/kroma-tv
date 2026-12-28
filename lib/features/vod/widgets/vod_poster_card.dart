@@ -246,6 +246,8 @@ class _VodPosterCardState extends State<VodPosterCard> {
   bool _requestedMeta = false;
   bool _isActive = false;
   bool _dwellExpanded = false;
+  bool _collapseImmediately = false;
+  bool _suppressHoverUntilExit = false;
   Timer? _dwellTimer;
 
   @override
@@ -291,6 +293,7 @@ class _VodPosterCardState extends State<VodPosterCard> {
     if (active == _isActive) return;
     _isActive = active;
     if (active) {
+      _collapseImmediately = false;
       _dwellTimer?.cancel();
       _dwellTimer = Timer(_expandDwellDelay, () {
         if (!mounted || !_isActive) return;
@@ -316,6 +319,19 @@ class _VodPosterCardState extends State<VodPosterCard> {
     }
   }
 
+  void _handleFocusChange(bool focused) {
+    if (focused) {
+      _suppressHoverUntilExit = false;
+      _collapseImmediately = false;
+      _syncActiveState(true, isKeyboardFocus: true);
+      return;
+    }
+    _isActive = false;
+    _suppressHoverUntilExit = true;
+    _collapseImmediately = true;
+    _cancelDwell(resetExpanded: true);
+  }
+
   void _cancelDwell({required bool resetExpanded}) {
     _dwellTimer?.cancel();
     _dwellTimer = null;
@@ -332,12 +348,17 @@ class _VodPosterCardState extends State<VodPosterCard> {
 
     return RepaintBoundary(
       child: TvFocusable(
+        onFocusChange: _handleFocusChange,
         onTap: () {
           _cancelDwell(resetExpanded: true);
           widget.onTap();
         },
         builder: (context, highlighted, focused) {
-          final active = highlighted || focused;
+          if (!highlighted && !focused && _suppressHoverUntilExit) {
+            _suppressHoverUntilExit = false;
+          }
+          final effectiveHover = highlighted && !_suppressHoverUntilExit;
+          final active = focused || effectiveHover;
           if (isAndroid && focused) {
             _triggerLazyEnrichment();
           }
@@ -412,10 +433,12 @@ class _VodPosterCardState extends State<VodPosterCard> {
 
           return TweenAnimationBuilder<double>(
             tween: Tween<double>(end: showWideShowcase ? 1.0 : 0.0),
-            duration: AppMotion.duration(
-              context,
-              Duration(milliseconds: showWideShowcase ? 420 : 300),
-            ),
+            duration: (!showWideShowcase && _collapseImmediately)
+                ? Duration.zero
+                : AppMotion.duration(
+                    context,
+                    Duration(milliseconds: showWideShowcase ? 420 : 220),
+                  ),
             curve: showWideShowcase
                 ? Curves.easeOutQuart
                 : Curves.easeInOutCubic,

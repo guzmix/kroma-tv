@@ -137,6 +137,7 @@ class VodCatalogView extends ConsumerStatefulWidget {
   final bool isSeries;
   final VoidCallback onOpenPlaylists;
   final VodCatalogFocusHandle? focusHandle;
+  final VoidCallback? onFocusHeader;
   final double topOverlayInset;
 
   const VodCatalogView({
@@ -144,6 +145,7 @@ class VodCatalogView extends ConsumerStatefulWidget {
     required this.isSeries,
     required this.onOpenPlaylists,
     this.focusHandle,
+    this.onFocusHeader,
     this.topOverlayInset = 0.0,
   });
 
@@ -330,6 +332,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
     }
     if (_heroPrimaryFocusNode.canRequestFocus) {
       _heroPrimaryFocusNode.requestFocus();
+    } else {
+      widget.onFocusHeader?.call();
     }
   }
 
@@ -505,6 +509,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
             isSeries: widget.isSeries,
             topOverlayInset: widget.topOverlayInset,
             primaryCtaFocusNode: _heroPrimaryFocusNode,
+            onFocusHeader: widget.onFocusHeader,
             onMoveDown: shelfOrder.isNotEmpty
                 ? () => _handleFor(shelfOrder.first).focusLeftmost()
                 : null,
@@ -665,6 +670,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   title: 'Top 25 series de hoy',
                   badgeText: 'Lo más destacado del día',
                   height: metrics.shelfHeight,
+                  bottomPadding: 22,
+                  ensureVisibleAlignment: 0.22,
                   itemScrollStep: metrics.shelfCardWidth * 3.2,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
@@ -715,6 +722,8 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                   title: 'Top 25 películas de hoy',
                   badgeText: 'Lo más destacado del día',
                   height: metrics.shelfHeight,
+                  bottomPadding: 22,
+                  ensureVisibleAlignment: 0.22,
                   itemScrollStep: metrics.shelfCardWidth * 3.2,
                   focusHandle: _handleFor('top25'),
                   onMoveUp: moveUpFor('top25'),
@@ -1524,8 +1533,20 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
+              Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (_, event) {
+                  if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
+                      event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                      widget.onFocusHeader != null) {
+                    widget.onFocusHeader!();
+                    return KeyEventResult.handled;
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Row(
+                  children: [
                   TextButton.icon(
                     onPressed: () => widget.isSeries
                         ? ctrl.closeSeriesExplorer()
@@ -1601,6 +1622,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
                     ),
                   ),
                 ],
+                ),
               ),
               const SizedBox(height: 12),
 
@@ -1956,6 +1978,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
 class VodHeroBanner extends StatefulWidget {
   final bool isSeries;
   final FocusNode primaryCtaFocusNode;
+  final VoidCallback? onFocusHeader;
   final VoidCallback? onMoveDown;
   final List<VodItem> heroMovies;
   final List<SeriesSummary> heroSeries;
@@ -1975,6 +1998,7 @@ class VodHeroBanner extends StatefulWidget {
     super.key,
     required this.isSeries,
     required this.primaryCtaFocusNode,
+    this.onFocusHeader,
     this.onMoveDown,
     required this.heroMovies,
     required this.heroSeries,
@@ -2253,10 +2277,15 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                       widget.onMoveDown!();
                       return KeyEventResult.handled;
                     }
-                    if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
-                        _topFavFocusNode.canRequestFocus) {
-                      _topFavFocusNode.requestFocus();
-                      return KeyEventResult.handled;
+                    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+                      if (_topFavFocusNode.canRequestFocus) {
+                        _topFavFocusNode.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      if (widget.onFocusHeader != null) {
+                        widget.onFocusHeader!();
+                        return KeyEventResult.handled;
+                      }
                     }
                     if (_count > 1 &&
                         event.logicalKey == LogicalKeyboardKey.arrowLeft) {
@@ -2467,8 +2496,15 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
                   canRequestFocus: false,
                   skipTraversal: true,
                   onKeyEvent: (_, event) {
-                    if ((event is KeyDownEvent || event is KeyRepeatEvent) &&
-                        event.logicalKey == LogicalKeyboardKey.arrowDown &&
+                    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+                      return KeyEventResult.ignored;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                        widget.onFocusHeader != null) {
+                      widget.onFocusHeader!();
+                      return KeyEventResult.handled;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
                         widget.primaryCtaFocusNode.canRequestFocus) {
                       widget.primaryCtaFocusNode.requestFocus();
                       return KeyEventResult.handled;
@@ -2537,40 +2573,75 @@ class _HeroActionButton extends StatelessWidget {
                     : Colors.white.withValues(alpha: 0.14)));
         final fg = primary ? Colors.black : Colors.white;
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: EdgeInsets.symmetric(
-            horizontal: primary ? 26 : 22,
-            vertical: 11.5,
+        return AnimatedScale(
+          scale: focused ? 1.04 : 1.0,
+          duration: AppMotion.duration(
+            context,
+            const Duration(milliseconds: 120),
           ),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: focused
-                  ? AppColors.focusRing
-                  : (primary
-                      ? Colors.transparent
-                      : Colors.white.withValues(alpha: 0.16)),
-              width: focused ? 2.2 : 1.0,
+          curve: Curves.easeOutCubic,
+          child: AnimatedContainer(
+            duration: AppMotion.duration(
+              context,
+              const Duration(milliseconds: 120),
             ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: 20, color: fg),
-                const SizedBox(width: 6),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: fg,
+            padding: const EdgeInsets.all(2.5),
+            decoration: BoxDecoration(
+              color: focused
+                  ? AppColors.canvas.withValues(alpha: 0.78)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: focused ? AppColors.focusRing : Colors.transparent,
+                width: 2.2,
+              ),
+              boxShadow: focused
+                  ? [
+                      BoxShadow(
+                        color: AppColors.focusRing.withValues(alpha: 0.40),
+                        blurRadius: 14,
+                        spreadRadius: 0.5,
+                      ),
+                    ]
+                  : null,
+            ),
+            child: AnimatedContainer(
+              duration: AppMotion.duration(
+                context,
+                const Duration(milliseconds: 120),
+              ),
+              padding: EdgeInsets.symmetric(
+                horizontal: primary ? 26 : 22,
+                vertical: 11.5,
+              ),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: primary
+                      ? Colors.transparent
+                      : Colors.white.withValues(alpha: 0.16),
+                  width: 1.0,
                 ),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 20, color: fg),
+                    const SizedBox(width: 6),
+                  ],
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         );
       },
