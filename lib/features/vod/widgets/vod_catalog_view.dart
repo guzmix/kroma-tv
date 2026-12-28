@@ -137,12 +137,14 @@ class VodCatalogView extends ConsumerStatefulWidget {
   final bool isSeries;
   final VoidCallback onOpenPlaylists;
   final VodCatalogFocusHandle? focusHandle;
+  final double topOverlayInset;
 
   const VodCatalogView({
     super.key,
     required this.isSeries,
     required this.onOpenPlaylists,
     this.focusHandle,
+    this.topOverlayInset = 0.0,
   });
 
   @override
@@ -501,6 +503,7 @@ class _VodCatalogViewState extends ConsumerState<VodCatalogView> {
         SliverToBoxAdapter(
           child: VodHeroBanner(
             isSeries: widget.isSeries,
+            topOverlayInset: widget.topOverlayInset,
             primaryCtaFocusNode: _heroPrimaryFocusNode,
             onMoveDown: shelfOrder.isNotEmpty
                 ? () => _handleFor(shelfOrder.first).focusLeftmost()
@@ -1966,6 +1969,7 @@ class VodHeroBanner extends StatefulWidget {
   final VoidCallback onOpenExplorerAll;
   final VoidCallback onOpenFavorites;
   final Duration? autoRotateInterval;
+  final double topOverlayInset;
 
   const VodHeroBanner({
     super.key,
@@ -1984,6 +1988,7 @@ class VodHeroBanner extends StatefulWidget {
     required this.onOpenExplorerAll,
     required this.onOpenFavorites,
     this.autoRotateInterval,
+    this.topOverlayInset = 0.0,
   });
 
   @override
@@ -2089,7 +2094,11 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (_count == 0) return const SizedBox.shrink();
+    if (_count == 0) {
+      return widget.topOverlayInset > 0
+          ? SizedBox(height: widget.topOverlayInset)
+          : const SizedBox.shrink();
+    }
     final safeIdx = _index.clamp(0, _count - 1);
     final isAndroid = PlatformCapabilities.isAndroid;
 
@@ -2156,10 +2165,14 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
 
     final viewportH = MediaQuery.sizeOf(context).height;
     final compactHeight = viewportH < 640;
+    final extraOverlayHeight = widget.topOverlayInset > 0
+        ? (widget.topOverlayInset * 0.65).roundToDouble()
+        : 0.0;
     final heroHeight = (compactHeight
             ? 350.0
             : (viewportH * 0.54).clamp(420.0, 520.0))
-        .roundToDouble();
+        .roundToDouble() +
+        extraOverlayHeight;
     final logoUrl = VodDetailLogic.titleLogoUrl(
       movie?.imdbId ?? series?.imdbId,
     );
@@ -2448,7 +2461,7 @@ class _VodHeroBannerState extends State<VodHeroBanner> {
 
               // Top-right quick actions inside Hero: Favoritos / Explorar catálogo
               Positioned(
-                top: 14,
+                top: 14 + widget.topOverlayInset,
                 right: isAndroid ? 22 : 28,
                 child: Focus(
                   canRequestFocus: false,

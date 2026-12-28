@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,7 +14,6 @@ import '../account/account_dialog.dart';
 import '../onboarding/playlist_setup_dialog.dart';
 import '../sports/sports_provider.dart';
 import '../sports/sports_tab_view.dart';
-import '../vod/widgets/vod_detail_widgets.dart';
 import 'mobile_fullscreen_player.dart';
 import 'mobile_home_tab.dart';
 import 'mobile_live_tv_tab.dart';
@@ -312,7 +312,27 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
   }
 }
 
-class _MobileBottomNavBar extends StatelessWidget {
+class _MobileNavSpec {
+  final MobileNavTab tab;
+  final Key itemKey;
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final String? compactLabel;
+  final bool showLiveIndicator;
+
+  const _MobileNavSpec({
+    required this.tab,
+    required this.itemKey,
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    this.compactLabel,
+    this.showLiveIndicator = false,
+  });
+}
+
+class _MobileBottomNavBar extends StatefulWidget {
   final MobileNavTab activeTab;
   final ValueChanged<MobileNavTab> onSelect;
 
@@ -322,161 +342,373 @@ class _MobileBottomNavBar extends StatelessWidget {
   });
 
   @override
+  State<_MobileBottomNavBar> createState() => _MobileBottomNavBarState();
+}
+
+class _MobileBottomNavBarState extends State<_MobileBottomNavBar> {
+  static const List<_MobileNavSpec> _tabs = [
+    _MobileNavSpec(
+      tab: MobileNavTab.home,
+      itemKey: Key('mobile_nav_home'),
+      icon: Icons.home_outlined,
+      activeIcon: Icons.home_rounded,
+      label: 'Inicio',
+    ),
+    _MobileNavSpec(
+      tab: MobileNavTab.sports,
+      itemKey: Key('mobile_nav_sports'),
+      icon: Icons.sports_soccer_outlined,
+      activeIcon: Icons.sports_soccer_rounded,
+      label: 'Deportes',
+    ),
+    _MobileNavSpec(
+      tab: MobileNavTab.liveTv,
+      itemKey: Key('mobile_nav_liveTv'),
+      icon: Icons.live_tv_outlined,
+      activeIcon: Icons.live_tv_rounded,
+      label: 'TV',
+      showLiveIndicator: true,
+    ),
+    _MobileNavSpec(
+      tab: MobileNavTab.movies,
+      itemKey: Key('mobile_nav_movies'),
+      icon: Icons.movie_outlined,
+      activeIcon: Icons.movie_rounded,
+      label: 'Películas',
+      compactLabel: 'Pelis',
+    ),
+    _MobileNavSpec(
+      tab: MobileNavTab.series,
+      itemKey: Key('mobile_nav_series'),
+      icon: Icons.video_library_outlined,
+      activeIcon: Icons.video_library_rounded,
+      label: 'Series',
+    ),
+    _MobileNavSpec(
+      tab: MobileNavTab.favorites,
+      itemKey: Key('mobile_nav_favorites'),
+      icon: Icons.star_outline_rounded,
+      activeIcon: Icons.star_rounded,
+      label: 'Favoritos',
+    ),
+  ];
+
+  bool _isDragging = false;
+  double? _dragPillLeft;
+  int? _dragHoveredIndex;
+
+  void _updateDrag(double localDx, double innerWidth, double tabWidth) {
+    final maxLeft = math.max(0.0, innerWidth - tabWidth);
+    final left = (localDx - tabWidth / 2).clamp(0.0, maxLeft);
+    final hovered = (localDx / tabWidth).floor().clamp(0, _tabs.length - 1);
+    if (_dragHoveredIndex != hovered) {
+      HapticFeedback.selectionClick();
+    }
+    setState(() {
+      _isDragging = true;
+      _dragPillLeft = left;
+      _dragHoveredIndex = hovered;
+    });
+  }
+
+  void _endDrag() {
+    final targetIndex = _dragHoveredIndex;
+    setState(() {
+      _isDragging = false;
+      _dragPillLeft = null;
+      _dragHoveredIndex = null;
+    });
+    if (targetIndex != null) {
+      final targetTab = _tabs[targetIndex].tab;
+      if (targetTab != widget.activeTab) {
+        widget.onSelect(targetTab);
+      }
+    }
+  }
+
+  void _cancelDrag() {
+    if (!_isDragging) return;
+    setState(() {
+      _isDragging = false;
+      _dragPillLeft = null;
+      _dragHoveredIndex = null;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
+    final pillDuration = _isDragging
+        ? Duration.zero
+        : AppMotion.duration(context, const Duration(milliseconds: 260));
+    final scaleDuration = AppMotion.duration(
+      context,
+      const Duration(milliseconds: 160),
+    );
+    final visualIndex =
+        _isDragging && _dragHoveredIndex != null
+            ? _dragHoveredIndex!
+            : widget.activeTab.index;
+
+    return SafeArea(
       key: const Key('mobile_bottom_nav_bar'),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            MobileColors.canvas.withValues(alpha: 0.0),
-            MobileColors.canvas.withValues(alpha: 0.42),
-            MobileColors.canvas.withValues(alpha: 0.72),
-          ],
-          stops: const [0.0, 0.55, 1.0],
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 360;
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                compact ? 8 : 12,
-                6,
-                compact ? 8 : 12,
-                8,
+      top: false,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final compact = constraints.maxWidth < 360;
+          final barHeight = compact ? 56.0 : 60.0;
+          final sideMargin = compact ? 8.0 : 12.0;
+          final bottomMargin = compact ? 8.0 : 10.0;
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(
+              sideMargin,
+              0,
+              sideMargin,
+              bottomMargin,
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadii.pill),
+                boxShadow: [
+                  BoxShadow(
+                    color: MobileColors.canvas.withValues(alpha: 0.44),
+                    blurRadius: 24,
+                    spreadRadius: -2,
+                    offset: const Offset(0, 10),
+                  ),
+                  BoxShadow(
+                    color: MobileColors.canvas.withValues(alpha: 0.24),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
               ),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadii.pill),
-                  boxShadow: [
-                    BoxShadow(
-                      color: MobileColors.canvas.withValues(alpha: 0.48),
-                      blurRadius: 20,
-                      offset: const Offset(0, 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadii.pill),
+                child: BackdropFilter(
+                  filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                  child: SizedBox(
+                    height: barHeight,
+                    child: CustomPaint(
+                      foregroundPainter: const _LiquidGlassBorderPainter(),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: MobileColors.canvas.withValues(alpha: 0.46),
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                MobileColors.ink.withValues(alpha: 0.11),
+                                MobileColors.ink.withValues(alpha: 0.03),
+                                MobileColors.ink.withValues(alpha: 0.06),
+                              ],
+                              stops: const [0.0, 0.52, 1.0],
+                            ),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: LayoutBuilder(
+                              builder: (context, innerConstraints) {
+                                final innerWidth = innerConstraints.maxWidth;
+                                final innerHeight = innerConstraints.maxHeight;
+                                final tabWidth = innerWidth / _tabs.length;
+                                final pillLeft =
+                                    _isDragging && _dragPillLeft != null
+                                        ? _dragPillLeft!
+                                        : widget.activeTab.index * tabWidth;
+
+                                return GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragStart: (details) =>
+                                      _updateDrag(
+                                        details.localPosition.dx,
+                                        innerWidth,
+                                        tabWidth,
+                                      ),
+                                  onHorizontalDragUpdate: (details) =>
+                                      _updateDrag(
+                                        details.localPosition.dx,
+                                        innerWidth,
+                                        tabWidth,
+                                      ),
+                                  onHorizontalDragEnd: (_) => _endDrag(),
+                                  onHorizontalDragCancel: _cancelDrag,
+                                  child: Stack(
+                                    clipBehavior: Clip.none,
+                                    children: [
+                                      AnimatedPositioned(
+                                        duration: pillDuration,
+                                        curve: Curves.easeOutCubic,
+                                        left: pillLeft,
+                                        top: 0,
+                                        width: tabWidth,
+                                        height: innerHeight,
+                                        child: IgnorePointer(
+                                          child: AnimatedScale(
+                                            scale: _isDragging ? 1.03 : 1.0,
+                                            duration: scaleDuration,
+                                            curve: Curves.easeOutCubic,
+                                            child: DecoratedBox(
+                                              key: const Key(
+                                                'mobile_nav_active_pill',
+                                              ),
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(
+                                                      AppRadii.pill,
+                                                    ),
+                                                gradient: LinearGradient(
+                                                  begin: Alignment.topCenter,
+                                                  end: Alignment.bottomCenter,
+                                                  colors: [
+                                                    MobileColors.ink
+                                                        .withValues(
+                                                          alpha: _isDragging
+                                                              ? 0.24
+                                                              : 0.19,
+                                                        ),
+                                                    MobileColors.ink
+                                                        .withValues(
+                                                          alpha: _isDragging
+                                                              ? 0.15
+                                                              : 0.12,
+                                                        ),
+                                                  ],
+                                                ),
+                                                border: Border.all(
+                                                  color: MobileColors.ink
+                                                      .withValues(
+                                                        alpha: _isDragging
+                                                            ? 0.30
+                                                            : 0.22,
+                                                      ),
+                                                  width: 0.9,
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: MobileColors.canvas
+                                                        .withValues(
+                                                          alpha: 0.18,
+                                                        ),
+                                                    blurRadius: 8,
+                                                    offset: const Offset(0, 2),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                      Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
+                                        children: [
+                                          for (
+                                            var i = 0;
+                                            i < _tabs.length;
+                                            i++
+                                          )
+                                            Expanded(
+                                              child: _NavItem(
+                                                spec: _tabs[i],
+                                                selected:
+                                                    widget.activeTab ==
+                                                    _tabs[i].tab,
+                                                highlighted: visualIndex == i,
+                                                compact: compact,
+                                                onTap: () => widget.onSelect(
+                                                  _tabs[i].tab,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                  ],
-                ),
-                child: VodGlassSurface(
-                  palette: VodDetailPalette.mobile,
-                  tintColor: MobileColors.surface,
-                  borderRadius: BorderRadius.circular(AppRadii.pill),
-                  height: 54,
-                  padding: const EdgeInsets.all(4),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_home'),
-                        icon: Icons.home_outlined,
-                        activeIcon: Icons.home_rounded,
-                        label: 'Inicio',
-                        selected: activeTab == MobileNavTab.home,
-                        compact: compact,
-                        onTap: () => onSelect(MobileNavTab.home),
-                      ),
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_sports'),
-                        icon: Icons.sports_soccer_outlined,
-                        activeIcon: Icons.sports_soccer_rounded,
-                        label: 'Deportes',
-                        selected: activeTab == MobileNavTab.sports,
-                        compact: compact,
-                        onTap: () => onSelect(MobileNavTab.sports),
-                      ),
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_liveTv'),
-                        icon: Icons.live_tv_outlined,
-                        activeIcon: Icons.live_tv_rounded,
-                        label: 'TV',
-                        selected: activeTab == MobileNavTab.liveTv,
-                        compact: compact,
-                        showLiveIndicator: true,
-                        onTap: () => onSelect(MobileNavTab.liveTv),
-                      ),
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_movies'),
-                        icon: Icons.movie_outlined,
-                        activeIcon: Icons.movie_rounded,
-                        label: 'Películas',
-                        selected: activeTab == MobileNavTab.movies,
-                        compact: compact,
-                        onTap: () => onSelect(MobileNavTab.movies),
-                      ),
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_series'),
-                        icon: Icons.video_library_outlined,
-                        activeIcon: Icons.video_library_rounded,
-                        label: 'Series',
-                        selected: activeTab == MobileNavTab.series,
-                        compact: compact,
-                        onTap: () => onSelect(MobileNavTab.series),
-                      ),
-                      _NavItem(
-                        itemKey: const Key('mobile_nav_favorites'),
-                        icon: Icons.star_outline_rounded,
-                        activeIcon: Icons.star_rounded,
-                        label: 'Favoritos',
-                        selected: activeTab == MobileNavTab.favorites,
-                        compact: compact,
-                        onTap: () => onSelect(MobileNavTab.favorites),
-                      ),
-                    ],
                   ),
                 ),
               ),
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     );
   }
 }
 
+class _LiquidGlassBorderPainter extends CustomPainter {
+  const _LiquidGlassBorderPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(
+      rect.deflate(0.5),
+      Radius.circular(size.height / 2),
+    );
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0
+      ..isAntiAlias = true
+      ..shader = ui.Gradient.linear(
+        Offset(0, rect.top),
+        Offset(0, rect.bottom),
+        [
+          MobileColors.ink.withValues(alpha: 0.30),
+          MobileColors.ink.withValues(alpha: 0.14),
+          MobileColors.ink.withValues(alpha: 0.08),
+        ],
+        const [0.0, 0.45, 1.0],
+      );
+    canvas.drawRRect(rrect, paint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _LiquidGlassBorderPainter oldDelegate) => false;
+}
+
 class _NavItem extends StatelessWidget {
-  final Key itemKey;
-  final IconData icon;
-  final IconData activeIcon;
-  final String label;
+  final _MobileNavSpec spec;
   final bool selected;
+  final bool highlighted;
   final bool compact;
-  final bool showLiveIndicator;
   final VoidCallback onTap;
 
   const _NavItem({
-    required this.itemKey,
-    required this.icon,
-    required this.activeIcon,
-    required this.label,
+    required this.spec,
     required this.selected,
+    required this.highlighted,
     required this.compact,
-    this.showLiveIndicator = false,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
-    final animDuration = AppMotion.duration(
-      context,
-      const Duration(milliseconds: 240),
-    );
-    final iconSize = compact
-        ? (selected ? 19.0 : 20.0)
-        : (selected ? 20.0 : 21.0);
-    final color = selected ? MobileColors.accent : MobileColors.inkSecondary;
+    final iconSize = compact ? 19.0 : 21.0;
+    final color = highlighted
+        ? MobileColors.ink
+        : MobileColors.ink.withValues(alpha: 0.70);
+    final displayLabel =
+        compact && spec.compactLabel != null ? spec.compactLabel! : spec.label;
 
-    final iconWidget = showLiveIndicator
+    final iconWidget = spec.showLiveIndicator
         ? _LiveTvNavBadgeIcon(
-            icon: selected ? activeIcon : icon,
+            icon: highlighted ? spec.activeIcon : spec.icon,
             size: iconSize,
             color: color,
           )
         : Icon(
-            selected ? activeIcon : icon,
+            highlighted ? spec.activeIcon : spec.icon,
             size: iconSize,
             color: color,
           );
@@ -484,85 +716,40 @@ class _NavItem extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: label,
+      label: spec.label,
       excludeSemantics: true,
       child: Tooltip(
-        message: label,
+        message: spec.label,
         child: Material(
-          color: Colors.transparent,
+          type: MaterialType.transparency,
           child: InkWell(
-            key: itemKey,
+            key: spec.itemKey,
             onTap: onTap,
             borderRadius: BorderRadius.circular(AppRadii.pill),
-            splashColor: MobileColors.accent.withValues(alpha: 0.14),
-            highlightColor: MobileColors.accent.withValues(alpha: 0.08),
-            child: AnimatedContainer(
-              duration: animDuration,
-              curve: Curves.easeOutCubic,
-              height: 42,
-              alignment: Alignment.center,
-              constraints: const BoxConstraints(minHeight: 42, maxHeight: 44),
-              padding: EdgeInsets.symmetric(
-                horizontal: selected
-                    ? (compact ? 8 : 11)
-                    : (compact ? 6 : 8),
-                vertical: 8,
-              ),
-              decoration: BoxDecoration(
-                color: selected
-                    ? MobileColors.accent.withValues(alpha: 0.20)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                border: Border.all(
-                  color: selected
-                      ? MobileColors.accent.withValues(alpha: 0.48)
-                      : Colors.transparent,
-                  width: 1,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+            splashColor: MobileColors.ink.withValues(alpha: 0.08),
+            highlightColor: Colors.transparent,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: compact ? 1.5 : 2.0),
+              child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   iconWidget,
-                  TweenAnimationBuilder<double>(
-                    tween: Tween<double>(end: selected ? 1.0 : 0.0),
-                    duration: animDuration,
-                    curve: Curves.easeOutCubic,
-                    builder: (context, factor, child) {
-                      if (factor <= 0.01) return const SizedBox.shrink();
-                      return ClipRect(
-                        child: Align(
-                          alignment: Alignment.centerLeft,
-                          widthFactor: factor,
-                          heightFactor: 1.0,
-                          child: Opacity(
-                            opacity: factor.clamp(0.0, 1.0),
-                            child: child,
-                          ),
-                        ),
-                      );
-                    },
-                    child: Padding(
-                      padding: EdgeInsets.only(left: compact ? 4 : 5),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: compact ? 64 : 80,
-                        ),
-                        child: Text(
-                          label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontFamily: AppFonts.sans,
-                            fontSize: compact ? 11 : 12,
-                            fontWeight: FontWeight.w600,
-                            color: MobileColors.accent,
-                            height: 1.0,
-                          ),
-                        ),
-                      ),
+                  SizedBox(height: compact ? 2 : 3),
+                  Text(
+                    displayLabel,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.sans,
+                      fontSize: compact ? 9.0 : 10.0,
+                      fontWeight: highlighted
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      letterSpacing: -0.2,
+                      color: color,
+                      height: 1.1,
                     ),
                   ),
                 ],
@@ -630,7 +817,7 @@ class _MobileStatusToastOverlay extends ConsumerWidget {
     );
     if (toast == null) return const SizedBox.shrink();
     final bottomOffset = math.max(
-      76.0 + MediaQuery.viewPaddingOf(context).bottom,
+      82.0 + MediaQuery.viewPaddingOf(context).bottom,
       MediaQuery.paddingOf(context).bottom + 12.0,
     );
     return Positioned(
