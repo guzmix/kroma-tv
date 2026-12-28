@@ -14,7 +14,6 @@ import 'package:kroma_tv/features/mobile/mobile_fullscreen_player.dart';
 import 'package:kroma_tv/features/mobile/mobile_live_tv_tab.dart';
 import 'package:kroma_tv/features/mobile/mobile_shell.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
-import 'package:kroma_tv/features/vod/widgets/vod_detail_widgets.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _StubPlatformPlayer extends PlatformPlayer {
@@ -207,9 +206,9 @@ const _sampleMovie = VodItem(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('Barra inferior móvil — Opción C (Cinema OLED)', () {
+  group('Barra inferior móvil — Liquid Glass', () {
     testWidgets(
-      'muestra etiqueta expandida solo en la pestaña activa, cambia al pulsar y exhibe indicador Live aislado',
+      'muestra las 6 etiquetas a la vez, desliza la píldora activa por tap y arrastre horizontal, y exhibe indicador Live aislado',
       (tester) async {
         tester.view.physicalSize = const Size(390, 844);
         tester.view.devicePixelRatio = 1.0;
@@ -237,14 +236,13 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         final navBar = find.byKey(const Key('mobile_bottom_nav_bar'));
+        final activePill = find.byKey(const Key('mobile_nav_active_pill'));
         expect(navBar, findsOneWidget);
+        expect(activePill, findsOneWidget);
 
-        // Solo la pestaña activa ("Inicio") muestra etiqueta de texto dentro del dock.
-        expect(
-          find.descendant(of: navBar, matching: find.text('Inicio')),
-          findsOneWidget,
-        );
-        for (final inactiveLabel in [
+        // Las 6 etiquetas y tooltips están visibles a la vez dentro del dock.
+        for (final label in const [
+          'Inicio',
           'Deportes',
           'TV',
           'Películas',
@@ -252,41 +250,63 @@ void main() {
           'Favoritos',
         ]) {
           expect(
-            find.descendant(of: navBar, matching: find.text(inactiveLabel)),
-            findsNothing,
+            find.descendant(of: navBar, matching: find.text(label)),
+            findsOneWidget,
           );
-          expect(find.byTooltip(inactiveLabel), findsOneWidget);
+          expect(find.byTooltip(label), findsOneWidget);
         }
 
         // Sin canal activo, no aparece el micro-indicador Live en TV.
         expect(find.byKey(const Key('mobile_nav_tv_live_dot')), findsNothing);
 
-        // Al cambiar a Películas, expande "Películas" y colapsa "Inicio".
-        await tester.tap(find.byTooltip('Películas'));
+        final homePillX = tester.getTopLeft(activePill).dx;
+        final homeItemX = tester.getTopLeft(
+          find.byKey(const Key('mobile_nav_home')),
+        ).dx;
+        expect(homePillX, closeTo(homeItemX, 1.0));
+
+        // Al pulsar Películas, la píldora activa se desplaza hasta su columna.
+        await tester.tap(find.byKey(const Key('mobile_nav_movies')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(
-          find.descendant(of: navBar, matching: find.text('Películas')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: navBar, matching: find.text('Inicio')),
-          findsNothing,
-        );
+
+        final moviesPillX = tester.getTopLeft(activePill).dx;
+        final moviesItemX = tester.getTopLeft(
+          find.byKey(const Key('mobile_nav_movies')),
+        ).dx;
+        expect(moviesPillX, greaterThan(homePillX + 120));
+        expect(moviesPillX, closeTo(moviesItemX, 1.0));
 
         // Al activar reproducción en directo, aparece el micro-indicador rojo sobre TV.
         ctrl.setTestState(ctrl.state.copyWith(playingChannel: _sampleChannel));
         await tester.pump();
         expect(find.byKey(const Key('mobile_nav_tv_live_dot')), findsOneWidget);
 
-        // Al pulsar Favoritos, se expande sin overflow.
-        await tester.tap(find.byTooltip('Favoritos'));
+        // Arrastre horizontal sobre mobile_bottom_nav_bar hacia Favoritos mueve la píldora y cambia de pestaña.
+        final moviesCenter = tester.getCenter(
+          find.byKey(const Key('mobile_nav_movies')),
+        );
+        final favoritesCenter = tester.getCenter(
+          find.byKey(const Key('mobile_nav_favorites')),
+        );
+        final drag = await tester.startGesture(moviesCenter);
+        final totalDx = favoritesCenter.dx - moviesCenter.dx;
+        await drag.moveBy(Offset(totalDx * 0.5, 0));
+        await tester.pump();
+        final midDragPillX = tester.getTopLeft(activePill).dx;
+        expect(midDragPillX, greaterThan(moviesPillX));
+        await drag.moveBy(Offset(totalDx * 0.5, 0));
+        await tester.pump();
+        await drag.up();
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(
-          find.descendant(of: navBar, matching: find.text('Favoritos')),
-          findsOneWidget,
-        );
+
+        final favoritesPillX = tester.getTopLeft(activePill).dx;
+        final favoritesItemX = tester.getTopLeft(
+          find.byKey(const Key('mobile_nav_favorites')),
+        ).dx;
+        expect(favoritesPillX, greaterThan(moviesPillX + 80));
+        expect(favoritesPillX, closeTo(favoritesItemX, 1.0));
         expect(tester.takeException(), isNull);
       },
     );
@@ -325,18 +345,36 @@ void main() {
         );
         await tester.pump();
 
-        // Con disableAnimations=true el cambio de pestaña ocurre en 1 frame sin error.
+        final navBar = find.byKey(const Key('mobile_bottom_nav_bar'));
+        final activePill = find.byKey(const Key('mobile_nav_active_pill'));
+
+        // En ancho compacto (< 360px) muestra "Pelis" pero conserva "Películas" en Tooltip/Semantics.
+        for (final label in const [
+          'Inicio',
+          'Deportes',
+          'TV',
+          'Pelis',
+          'Series',
+          'Favoritos',
+        ]) {
+          expect(
+            find.descendant(of: navBar, matching: find.text(label)),
+            findsOneWidget,
+          );
+        }
+        expect(find.byTooltip('Películas'), findsOneWidget);
+
+        final initialPillX = tester.getTopLeft(activePill).dx;
+
+        // Con disableAnimations=true la píldora salta en 1 frame sin error.
         await tester.tap(find.byTooltip('Películas'));
         await tester.pump();
-        final navBar = find.byKey(const Key('mobile_bottom_nav_bar'));
-        expect(
-          find.descendant(of: navBar, matching: find.text('Películas')),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(of: navBar, matching: find.text('Inicio')),
-          findsNothing,
-        );
+        final nextPillX = tester.getTopLeft(activePill).dx;
+        final moviesItemX = tester.getTopLeft(
+          find.byKey(const Key('mobile_nav_movies')),
+        ).dx;
+        expect(nextPillX, greaterThan(initialPillX + 100));
+        expect(nextPillX, closeTo(moviesItemX, 1.0));
         expect(tester.takeException(), isNull);
       },
     );
@@ -392,13 +430,17 @@ void main() {
               find.byKey(const Key('mobile_bottom_nav_bar')),
             );
             final activeSize = tester.getSize(find.byKey(activeItemKey));
+            final pillSize = tester.getSize(
+              find.byKey(const Key('mobile_nav_active_pill')),
+            );
             final bodySize = tester.getSize(find.byType(IndexedStack));
 
             expect(
               navSize.height,
               inInclusiveRange(minNavHeight, maxNavHeight),
             );
-            expect(activeSize.height, lessThanOrEqualTo(46.0));
+            expect(activeSize.height, lessThanOrEqualTo(54.0));
+            expect(pillSize.height, closeTo(activeSize.height, 1.0));
             expect(bodySize.height, greaterThan(minBodyHeight));
             expect(tester.takeException(), isNull);
           }
@@ -424,8 +466,8 @@ void main() {
         await verifyGeometry(
           screenSize: const Size(390, 844),
           padding: EdgeInsets.zero,
-          minNavHeight: 50,
-          maxNavHeight: 84,
+          minNavHeight: 60,
+          maxNavHeight: 80,
           minBodyHeight: 700,
         );
 
@@ -433,8 +475,8 @@ void main() {
         await verifyGeometry(
           screenSize: const Size(340, 640),
           padding: EdgeInsets.zero,
-          minNavHeight: 50,
-          maxNavHeight: 84,
+          minNavHeight: 56,
+          maxNavHeight: 76,
           minBodyHeight: 520,
         );
 
@@ -442,15 +484,15 @@ void main() {
         await verifyGeometry(
           screenSize: const Size(390, 844),
           padding: const EdgeInsets.only(bottom: 34),
-          minNavHeight: 84,
-          maxNavHeight: 120,
+          minNavHeight: 94,
+          maxNavHeight: 118,
           minBodyHeight: 700,
         );
       },
     );
 
     testWidgets(
-      'usa cápsula flotante VodGlassSurface con BackdropFilter, extendBody=true y eleva el toast sobre el dock',
+      'usa cápsula Liquid Glass con BackdropFilter, extendBody=true y eleva el toast sobre el dock',
       (tester) async {
         final prevTv = PlatformCapabilities.isAndroidTv;
         PlatformCapabilities.isAndroidTv = false;
@@ -497,11 +539,14 @@ void main() {
 
         final navBar = find.byKey(const Key('mobile_bottom_nav_bar'));
         expect(
-          find.descendant(of: navBar, matching: find.byType(VodGlassSurface)),
+          find.descendant(of: navBar, matching: find.byType(BackdropFilter)),
           findsOneWidget,
         );
         expect(
-          find.descendant(of: navBar, matching: find.byType(BackdropFilter)),
+          find.descendant(
+            of: navBar,
+            matching: find.byKey(const Key('mobile_nav_active_pill')),
+          ),
           findsOneWidget,
         );
 
@@ -509,7 +554,7 @@ void main() {
         expect(toastFinder, findsOneWidget);
         final toastRect = tester.getRect(toastFinder);
         final navRect = tester.getRect(navBar);
-        expect(toastRect.bottom, lessThanOrEqualTo(navRect.top + 4.0));
+        expect(toastRect.bottom, lessThanOrEqualTo(navRect.top));
         expect(tester.takeException(), isNull);
       },
     );
