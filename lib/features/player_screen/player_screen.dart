@@ -66,6 +66,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _liveGuideNode = FocusNode(debugLabel: 'LiveGuideSurface');
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
   final VodCatalogFocusHandle _vodFocusHandle = VodCatalogFocusHandle();
+  final ValueNotifier<double> _headerScrollProgress =
+      ValueNotifier<double>(0.0);
   final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
   final FocusNode _videoSurfaceNode = FocusNode(debugLabel: 'VideoSurface');
   final FocusNode _osdBarNode = FocusNode(debugLabel: 'OsdControlsBar');
@@ -207,6 +209,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _sportsTabNode.dispose();
     _liveGuideNode.dispose();
     _vodBodyNode.dispose();
+    _headerScrollProgress.dispose();
     _videoSurfaceNode.dispose();
     _osdBarNode.dispose();
     _osdTitleNode.dispose();
@@ -1213,6 +1216,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           isGuideOpen: s.isGuideOpen,
           isLoadingData: s.isLoadingData,
           activeSection: s.activeSection,
+          movieExplorerOpen: s.movieExplorerOpen,
+          seriesExplorerOpen: s.seriesExplorerOpen,
+          moviesTotalCount: s.moviesTotalCount,
+          seriesTotalCount: s.seriesTotalCount,
           isSearchOpen: s.isSearchOpen,
           pendingSearchQuery: s.pendingSearchQuery,
           pendingSearchLiveOnly: s.pendingSearchLiveOnly,
@@ -1231,15 +1238,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
       },
     );
-    ref.listen<({bool hasPlaylists, bool isLoadingData, AppSection activeSection})>(
+    ref.listen<
+      ({
+        bool hasPlaylists,
+        bool isLoadingData,
+        AppSection activeSection,
+        bool movieExplorerOpen,
+        bool seriesExplorerOpen,
+      })
+    >(
       kromaControllerProvider.select(
         (s) => (
           hasPlaylists: s.hasPlaylists,
           isLoadingData: s.isLoadingData,
           activeSection: s.activeSection,
+          movieExplorerOpen: s.movieExplorerOpen,
+          seriesExplorerOpen: s.seriesExplorerOpen,
         ),
       ),
       (previous, next) {
+        if (previous?.activeSection != next.activeSection ||
+            previous?.movieExplorerOpen != next.movieExplorerOpen ||
+            previous?.seriesExplorerOpen != next.seriesExplorerOpen) {
+          if (_headerScrollProgress.value != 0.0) {
+            _headerScrollProgress.value = 0.0;
+          }
+        }
         if (next.hasPlaylists &&
             !next.isLoadingData &&
             next.activeSection == AppSection.home) {
@@ -1265,6 +1289,176 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _wasNextEpisodeVisible = false;
     }
 
+    final overlayTopBar = layout.activeSection == AppSection.home ||
+        (layout.activeSection == AppSection.movies &&
+            !layout.movieExplorerOpen &&
+            layout.moviesTotalCount > 0) ||
+        (layout.activeSection == AppSection.series &&
+            !layout.seriesExplorerOpen &&
+            layout.seriesTotalCount > 0);
+
+    final topHeader = TopHeaderBar(
+      headerFocusNode: _headerBarNode,
+      onHeaderKeyEvent: _handleHeaderKeyEvent,
+      homeTabFocusNode: _homeTabNode,
+      liveTabFocusNode: _liveTabNode,
+      moviesTabFocusNode: _moviesTabNode,
+      seriesTabFocusNode: _seriesTabNode,
+      sportsTabFocusNode: _sportsTabNode,
+      onOpenPlaylists: _openPlaylistDialog,
+      onOpenSearch: () => ctrl.toggleSearch(true),
+      onOpenShortcuts: _openShortcutsDialog,
+      onOpenVpnSettings: () => VpnControlDialog.show(context),
+      onOpenAccount: () => AccountDialog.show(context),
+      onCheckUpdates: () => _checkForUpdates(manual: true),
+      availableUpdateVersion: _availableUpdate?.latestVersion,
+      isOsFullscreen: _isOsFullscreen,
+      onToggleOsFullscreen: _toggleOsFullscreen,
+      overlayOnHero: overlayTopBar,
+      scrollProgress: overlayTopBar ? _headerScrollProgress : null,
+    );
+
+    final sectionBody = switch (layout.activeSection) {
+      AppSection.home => Focus(
+          focusNode: _vodBodyNode,
+          canRequestFocus: false,
+          skipTraversal: true,
+          child: UnifiedHomeView(
+            isMobile: false,
+            topOverlayInset: overlayTopBar ? 56.0 : 0.0,
+            onFocusHeader: _focusHeaderBar,
+            onPlayChannel: (ch) {
+              unawaited(
+                ctrl.playChannel(ch, keepGuideOpen: false),
+              );
+              _kickOsdTimer();
+            },
+            onSearchChannel: (query) =>
+                ctrl.openSearchWithQuery(query, liveOnly: true),
+            onSelectMovie: (movie) {
+              showDialog<void>(
+                context: context,
+                barrierColor: AppColors.canvas,
+                builder: (_) => MovieDetailDialog(movie: movie),
+              );
+            },
+            onSelectSeries: (series) {
+              showDialog<void>(
+                context: context,
+                barrierColor: AppColors.canvas,
+                builder: (_) => SeriesDetailDialog(series: series),
+              );
+            },
+            onResumeVod: (vod) {
+              unawaited(() async {
+                if (vod.contentType == MediaContentType.series) {
+                  final summary = await ctrl.resolveSeriesForVodItem(vod);
+                  final repo = ref.read(iptvRepositoryProvider);
+                  List<VodItem> episodes = const [];
+                  try {
+                    episodes = await repo.getEpisodesForSeries(
+                      summary.seriesName,
+                      playlistId: summary.playlistId,
+                      seriesSummary: summary,
+                    );
+                  } catch (_) {}
+                  await ctrl.playVod(
+                    vod,
+                    seriesEpisodes: episodes,
+                    startFromBeginning: false,
+                  );
+                } else {
+                  await ctrl.playVod(
+                    vod,
+                    startFromBeginning: false,
+                  );
+                }
+                if (mounted) _kickOsdTimer();
+              }());
+            },
+            onSeeAllSports: () => ctrl.setActiveSection(AppSection.sports),
+            onSeeAllTv: () => ctrl.setActiveSection(AppSection.live),
+            onSeeAllMovies: () => ctrl.setActiveSection(AppSection.movies),
+            onSeeAllSeries: () => ctrl.setActiveSection(AppSection.series),
+          ),
+        ),
+      AppSection.live => Focus(
+          focusNode: _liveGuideNode,
+          autofocus: true,
+          onKeyEvent: _handleLiveGuideKeyEvent,
+          child: Listener(
+            onPointerDown: (_) {
+              if (!_liveGuideNode.hasFocus) {
+                _focusLiveGuide();
+              }
+            },
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const GroupsSidebar(),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final heroH =
+                          (constraints.maxHeight * 0.42).clamp(196.0, 405.0);
+                      return Column(
+                        children: [
+                          HeroPreviewSection(
+                            height: heroH,
+                            onEnterMonitorFullscreen:
+                                _enterMonitorFullscreenFromGuide,
+                          ),
+                          const EpgTimelineGrid(),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      AppSection.movies => Focus(
+          focusNode: _vodBodyNode,
+          canRequestFocus: false,
+          skipTraversal: true,
+          child: VodCatalogView(
+            isSeries: false,
+            topOverlayInset: overlayTopBar ? 56.0 : 0.0,
+            focusHandle: _vodFocusHandle,
+            onOpenPlaylists: _openPlaylistDialog,
+          ),
+        ),
+      AppSection.series => Focus(
+          focusNode: _vodBodyNode,
+          canRequestFocus: false,
+          skipTraversal: true,
+          child: VodCatalogView(
+            isSeries: true,
+            topOverlayInset: overlayTopBar ? 56.0 : 0.0,
+            focusHandle: _vodFocusHandle,
+            onOpenPlaylists: _openPlaylistDialog,
+          ),
+        ),
+      AppSection.sports => Focus(
+          focusNode: _vodBodyNode,
+          canRequestFocus: false,
+          skipTraversal: true,
+          child: SportsTabView(
+            isMobile: false,
+            onFocusHeader: _focusHeaderBar,
+            onPlayChannel: (ch) {
+              unawaited(
+                ctrl.playChannel(ch, keepGuideOpen: false),
+              );
+              _kickOsdTimer();
+            },
+            onSearchChannel: (query) =>
+                ctrl.openSearchWithQuery(query, liveOnly: true),
+          ),
+        ),
+    };
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -1283,172 +1477,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         children: [
           // MODE A: Full Dashboard (Live TV Guide | Movies Catalog | Series Catalog)
           if (layout.hasPlaylists && layout.isGuideOpen)
-            Column(
-              children: [
-                TopHeaderBar(
-                  headerFocusNode: _headerBarNode,
-                  onHeaderKeyEvent: _handleHeaderKeyEvent,
-                  homeTabFocusNode: _homeTabNode,
-                  liveTabFocusNode: _liveTabNode,
-                  moviesTabFocusNode: _moviesTabNode,
-                  seriesTabFocusNode: _seriesTabNode,
-                  sportsTabFocusNode: _sportsTabNode,
-                  onOpenPlaylists: _openPlaylistDialog,
-                  onOpenSearch: () => ctrl.toggleSearch(true),
-                  onOpenShortcuts: _openShortcutsDialog,
-                  onOpenVpnSettings: () => VpnControlDialog.show(context),
-                  onOpenAccount: () => AccountDialog.show(context),
-                  onCheckUpdates: () => _checkForUpdates(manual: true),
-                  availableUpdateVersion: _availableUpdate?.latestVersion,
-                  isOsFullscreen: _isOsFullscreen,
-                  onToggleOsFullscreen: _toggleOsFullscreen,
-                ),
-                Expanded(
-                  child: switch (layout.activeSection) {
-                    AppSection.home => Focus(
-                        focusNode: _vodBodyNode,
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        child: UnifiedHomeView(
-                          isMobile: false,
-                          onFocusHeader: _focusHeaderBar,
-                          onPlayChannel: (ch) {
-                            unawaited(
-                              ctrl.playChannel(ch, keepGuideOpen: false),
-                            );
-                            _kickOsdTimer();
-                          },
-                          onSearchChannel: (query) =>
-                              ctrl.openSearchWithQuery(query, liveOnly: true),
-                          onSelectMovie: (movie) {
-                            showDialog<void>(
-                              context: context,
-                              barrierColor: AppColors.canvas,
-                              builder: (_) => MovieDetailDialog(movie: movie),
-                            );
-                          },
-                          onSelectSeries: (series) {
-                            showDialog<void>(
-                              context: context,
-                              barrierColor: AppColors.canvas,
-                              builder: (_) => SeriesDetailDialog(series: series),
-                            );
-                          },
-                          onResumeVod: (vod) {
-                            unawaited(() async {
-                              if (vod.contentType == MediaContentType.series) {
-                                final summary =
-                                    await ctrl.resolveSeriesForVodItem(vod);
-                                final repo = ref.read(iptvRepositoryProvider);
-                                List<VodItem> episodes = const [];
-                                try {
-                                  episodes = await repo.getEpisodesForSeries(
-                                    summary.seriesName,
-                                    playlistId: summary.playlistId,
-                                    seriesSummary: summary,
-                                  );
-                                } catch (_) {}
-                                await ctrl.playVod(
-                                  vod,
-                                  seriesEpisodes: episodes,
-                                  startFromBeginning: false,
-                                );
-                              } else {
-                                await ctrl.playVod(
-                                  vod,
-                                  startFromBeginning: false,
-                                );
-                              }
-                              if (mounted) _kickOsdTimer();
-                            }());
-                          },
-                          onSeeAllSports: () =>
-                              ctrl.setActiveSection(AppSection.sports),
-                          onSeeAllTv: () =>
-                              ctrl.setActiveSection(AppSection.live),
-                          onSeeAllMovies: () =>
-                              ctrl.setActiveSection(AppSection.movies),
-                          onSeeAllSeries: () =>
-                              ctrl.setActiveSection(AppSection.series),
-                        ),
-                      ),
-                    AppSection.live => Focus(
-                        focusNode: _liveGuideNode,
-                        autofocus: true,
-                        onKeyEvent: _handleLiveGuideKeyEvent,
-                        child: Listener(
-                          onPointerDown: (_) {
-                            if (!_liveGuideNode.hasFocus) {
-                              _focusLiveGuide();
+            overlayTopBar
+                ? Stack(
+                    key: const Key('player_overlay_header_stack'),
+                    fit: StackFit.expand,
+                    children: [
+                      NotificationListener<ScrollNotification>(
+                        onNotification: (notification) {
+                          if (notification.depth == 0 &&
+                              notification.metrics.axis == Axis.vertical &&
+                              (notification is ScrollUpdateNotification ||
+                                  notification is ScrollEndNotification)) {
+                            final next = (notification.metrics.pixels / 64.0)
+                                .clamp(0.0, 1.0);
+                            if ((next - _headerScrollProgress.value).abs() >
+                                    0.005 ||
+                                (next == 0.0 &&
+                                    _headerScrollProgress.value != 0.0) ||
+                                (next == 1.0 &&
+                                    _headerScrollProgress.value != 1.0)) {
+                              _headerScrollProgress.value = next;
                             }
-                          },
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              const GroupsSidebar(),
-                              Expanded(
-                                child: LayoutBuilder(
-                                  builder: (context, constraints) {
-                                    final heroH = (constraints.maxHeight * 0.42)
-                                        .clamp(196.0, 405.0);
-                                    return Column(
-                                      children: [
-                                        HeroPreviewSection(
-                                          height: heroH,
-                                          onEnterMonitorFullscreen:
-                                              _enterMonitorFullscreenFromGuide,
-                                        ),
-                                        const EpgTimelineGrid(),
-                                      ],
-                                    );
-                                  },
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                          }
+                          return false;
+                        },
+                        child: sectionBody,
                       ),
-                    AppSection.movies => Focus(
-                        focusNode: _vodBodyNode,
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        child: VodCatalogView(
-                          isSeries: false,
-                          focusHandle: _vodFocusHandle,
-                          onOpenPlaylists: _openPlaylistDialog,
-                        ),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: topHeader,
                       ),
-                    AppSection.series => Focus(
-                        focusNode: _vodBodyNode,
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        child: VodCatalogView(
-                          isSeries: true,
-                          focusHandle: _vodFocusHandle,
-                          onOpenPlaylists: _openPlaylistDialog,
-                        ),
-                      ),
-                    AppSection.sports => Focus(
-                        focusNode: _vodBodyNode,
-                        canRequestFocus: false,
-                        skipTraversal: true,
-                        child: SportsTabView(
-                          isMobile: false,
-                          onFocusHeader: _focusHeaderBar,
-                          onPlayChannel: (ch) {
-                            unawaited(
-                              ctrl.playChannel(ch, keepGuideOpen: false),
-                            );
-                            _kickOsdTimer();
-                          },
-                          onSearchChannel: (query) =>
-                              ctrl.openSearchWithQuery(query, liveOnly: true),
-                        ),
-                      ),
-                  },
-                ),
-              ],
-            ),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      topHeader,
+                      Expanded(child: sectionBody),
+                    ],
+                  ),
 
           // MODE B: Video Only (Windowed Theater OR OS Monitor Fullscreen)
           if (layout.hasPlaylists && !layout.isGuideOpen)

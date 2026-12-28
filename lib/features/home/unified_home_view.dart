@@ -89,6 +89,7 @@ class _HomePalette {
 class UnifiedHomeView extends ConsumerStatefulWidget {
   final bool isMobile;
   final bool autoLoad;
+  final double topOverlayInset;
   final VoidCallback? onFocusHeader;
   final ValueChanged<Channel> onPlayChannel;
   final ValueChanged<String> onSearchChannel;
@@ -105,6 +106,7 @@ class UnifiedHomeView extends ConsumerStatefulWidget {
     super.key,
     required this.isMobile,
     this.autoLoad = true,
+    this.topOverlayInset = 0.0,
     this.onFocusHeader,
     required this.onPlayChannel,
     required this.onSearchChannel,
@@ -264,6 +266,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
         SliverToBoxAdapter(
           child: _HomeHeroSection(
             isMobile: widget.isMobile,
+            topOverlayInset: widget.topOverlayInset,
             palette: palette,
             onFocusHeader: widget.onFocusHeader,
             onPlaySport: _handleSportAction,
@@ -364,6 +367,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
       return RefreshIndicator(
         color: MobileColors.accent,
         backgroundColor: MobileColors.surfaceRaised,
+        edgeOffset: widget.topOverlayInset,
         onRefresh: _handleRefresh,
         child: scrollView,
       );
@@ -382,6 +386,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
 
 class _HomeHeroSection extends ConsumerWidget {
   final bool isMobile;
+  final double topOverlayInset;
   final _HomePalette palette;
   final VoidCallback? onFocusHeader;
   final ValueChanged<SportEvent> onPlaySport;
@@ -392,6 +397,7 @@ class _HomeHeroSection extends ConsumerWidget {
 
   const _HomeHeroSection({
     required this.isMobile,
+    this.topOverlayInset = 0.0,
     required this.palette,
     required this.onFocusHeader,
     required this.onPlaySport,
@@ -435,7 +441,7 @@ class _HomeHeroSection extends ConsumerWidget {
     );
 
     if (slides.isEmpty) {
-      return SizedBox(height: isMobile ? 8 : 16);
+      return SizedBox(height: topOverlayInset + (isMobile ? 8 : 16));
     }
 
     return Padding(
@@ -445,6 +451,7 @@ class _HomeHeroSection extends ConsumerWidget {
         child: _HomeHeroCarousel(
           slides: slides,
           isMobile: isMobile,
+          topOverlayInset: topOverlayInset,
           palette: palette,
           onPlaySport: onPlaySport,
           onTuneChannel: onTuneChannel,
@@ -1281,6 +1288,7 @@ class _HomeTopSeriesSection extends ConsumerWidget {
 class _HomeHeroCarousel extends StatefulWidget {
   final List<HomeHeroItem> slides;
   final bool isMobile;
+  final double topOverlayInset;
   final _HomePalette palette;
   final ValueChanged<SportEvent> onPlaySport;
   final ValueChanged<Channel> onTuneChannel;
@@ -1292,6 +1300,7 @@ class _HomeHeroCarousel extends StatefulWidget {
   const _HomeHeroCarousel({
     required this.slides,
     required this.isMobile,
+    this.topOverlayInset = 0.0,
     required this.palette,
     required this.onPlaySport,
     required this.onTuneChannel,
@@ -1447,9 +1456,10 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   @override
   Widget build(BuildContext context) {
     final viewportH = MediaQuery.sizeOf(context).height;
-    final heroHeight = widget.isMobile
+    final baseHeroHeight = widget.isMobile
         ? 304.0
         : (viewportH * 0.50).clamp(356.0, 464.0).roundToDouble();
+    final heroHeight = baseHeroHeight + widget.topOverlayInset;
     final hasMultiple = widget.slides.length > 1;
     final nowLocal = DateTime.now();
 
@@ -1472,6 +1482,7 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         isActive: idx == _currentIndex,
         hasMultipleSlides: hasMultiple,
         isMobile: widget.isMobile,
+        topOverlayInset: widget.topOverlayInset,
         compactHeight: !widget.isMobile && viewportH < 700,
         nowLocal: nowLocal,
         palette: widget.palette,
@@ -1550,6 +1561,7 @@ class _HomeHeroSlide extends StatelessWidget {
   final bool isActive;
   final bool hasMultipleSlides;
   final bool isMobile;
+  final double topOverlayInset;
   final bool compactHeight;
   final DateTime nowLocal;
   final _HomePalette palette;
@@ -1567,6 +1579,7 @@ class _HomeHeroSlide extends StatelessWidget {
     required this.isActive,
     required this.hasMultipleSlides,
     required this.isMobile,
+    this.topOverlayInset = 0.0,
     this.compactHeight = false,
     required this.nowLocal,
     required this.palette,
@@ -1705,7 +1718,7 @@ class _HomeHeroSlide extends StatelessWidget {
             ),
           ),
         Positioned(
-          top: isMobile ? 18 : 26,
+          top: (isMobile ? 18 : 26) + topOverlayInset,
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : 32,
           child: Row(
@@ -1747,7 +1760,7 @@ class _HomeHeroSlide extends StatelessWidget {
           ),
         ),
         Positioned(
-          top: isMobile ? 60 : (compactHeight ? 68 : 88),
+          top: (isMobile ? 60 : (compactHeight ? 68 : 88)) + topOverlayInset,
           left: isMobile ? 16 : 32,
           right: isMobile ? 16 : 32,
           child: event.hasMatchup

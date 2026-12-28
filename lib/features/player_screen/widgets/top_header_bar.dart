@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -30,6 +32,8 @@ class TopHeaderBar extends ConsumerWidget {
   final String? availableUpdateVersion;
   final bool isOsFullscreen;
   final VoidCallback onToggleOsFullscreen;
+  final bool overlayOnHero;
+  final ValueListenable<double>? scrollProgress;
 
   const TopHeaderBar({
     super.key,
@@ -49,6 +53,8 @@ class TopHeaderBar extends ConsumerWidget {
     this.availableUpdateVersion,
     required this.isOsFullscreen,
     required this.onToggleOsFullscreen,
+    this.overlayOnHero = false,
+    this.scrollProgress,
   });
 
   @override
@@ -78,30 +84,21 @@ class TopHeaderBar extends ConsumerWidget {
                 ? header.playlists.first.name
                 : 'Sin lista'));
 
-    return Focus(
-      focusNode: headerFocusNode,
-      canRequestFocus: false,
-      skipTraversal: true,
-      onKeyEvent: onHeaderKeyEvent,
-      child: FocusTraversalGroup(
-        child: Container(
-          height: 56,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: const BoxDecoration(
-            color: AppColors.canvas,
-            border: Border(
-              bottom: BorderSide(color: AppColors.hairline),
-            ),
-          ),
-          child: Row(
-            children: [
+    final iconColor = overlayOnHero
+        ? AppColors.ink.withValues(alpha: 0.86)
+        : AppColors.inkSecondary;
+
+    final headerContent = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
               // Sidebar toggle when collapsed in Live TV
               if (header.isSidebarCollapsed &&
                   header.activeSection == AppSection.live) ...[
                 IconButton(
                   tooltip: 'Mostrar categorías',
                   icon: const Icon(Icons.menu_rounded, size: 19),
-                  color: AppColors.inkSecondary,
+                  color: iconColor,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -154,6 +151,7 @@ class TopHeaderBar extends ConsumerWidget {
                           focusNode: homeTabFocusNode,
                           label: 'Inicio',
                           active: header.activeSection == AppSection.home,
+                          overlayOnHero: overlayOnHero,
                           onTap: () => ctrl.setActiveSection(AppSection.home),
                         ),
                         const SizedBox(width: 2),
@@ -161,6 +159,7 @@ class TopHeaderBar extends ConsumerWidget {
                           focusNode: liveTabFocusNode,
                           label: 'TV',
                           active: header.activeSection == AppSection.live,
+                          overlayOnHero: overlayOnHero,
                           onTap: () => ctrl.setActiveSection(AppSection.live),
                         ),
                         const SizedBox(width: 2),
@@ -168,6 +167,7 @@ class TopHeaderBar extends ConsumerWidget {
                           focusNode: sportsTabFocusNode,
                           label: 'Deportes',
                           active: header.activeSection == AppSection.sports,
+                          overlayOnHero: overlayOnHero,
                           onTap: () => ctrl.setActiveSection(AppSection.sports),
                         ),
                         const SizedBox(width: 2),
@@ -175,6 +175,7 @@ class TopHeaderBar extends ConsumerWidget {
                           focusNode: moviesTabFocusNode,
                           label: 'Películas',
                           active: header.activeSection == AppSection.movies,
+                          overlayOnHero: overlayOnHero,
                           onTap: () => ctrl.setActiveSection(AppSection.movies),
                         ),
                         const SizedBox(width: 2),
@@ -182,6 +183,7 @@ class TopHeaderBar extends ConsumerWidget {
                           focusNode: seriesTabFocusNode,
                           label: 'Series',
                           active: header.activeSection == AppSection.series,
+                          overlayOnHero: overlayOnHero,
                           onTap: () => ctrl.setActiveSection(AppSection.series),
                         ),
                       ],
@@ -193,12 +195,13 @@ class TopHeaderBar extends ConsumerWidget {
               const SizedBox(width: 10),
 
               // Quiet tabular clock (isolated so minute ticks never rebuild TopHeaderBar)
-              const _HeaderClock(),
+              _HeaderClock(overlayOnHero: overlayOnHero),
 
               const SizedBox(width: 8),
 
               // Quick 1-click Cloudflare WARP VPN toggle switch (isolated ConsumerWidget)
               _HeaderWarpSwitch(
+                overlayOnHero: overlayOnHero,
                 onOpenSettings: onOpenVpnSettings,
               ),
 
@@ -313,15 +316,17 @@ class TopHeaderBar extends ConsumerWidget {
                               fontWeight: FontWeight.w500,
                               color: header.isHydratingVod
                                   ? AppColors.signalAmber
-                                  : AppColors.inkSecondary,
+                                  : iconColor,
                             ),
                           ),
                         ),
                         const SizedBox(width: 3),
-                        const Icon(
+                        Icon(
                           Icons.keyboard_arrow_down_rounded,
                           size: 16,
-                          color: AppColors.inkMuted,
+                          color: overlayOnHero
+                              ? AppColors.ink.withValues(alpha: 0.72)
+                              : AppColors.inkMuted,
                         ),
                       ],
                     ),
@@ -334,7 +339,7 @@ class TopHeaderBar extends ConsumerWidget {
               IconButton(
                 tooltip: 'Buscar (F)',
                 icon: const Icon(Icons.search_rounded, size: 19),
-                color: AppColors.inkSecondary,
+                color: iconColor,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 padding: EdgeInsets.zero,
@@ -353,7 +358,7 @@ class TopHeaderBar extends ConsumerWidget {
                         ),
                       )
                     : const Icon(Icons.sync_rounded, size: 19),
-                color: AppColors.inkSecondary,
+                color: iconColor,
                 visualDensity: VisualDensity.compact,
                 constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                 padding: EdgeInsets.zero,
@@ -364,7 +369,7 @@ class TopHeaderBar extends ConsumerWidget {
                 IconButton(
                   tooltip: 'Atajos de teclado (F1)',
                   icon: const Icon(Icons.keyboard_outlined, size: 19),
-                  color: AppColors.inkSecondary,
+                  color: iconColor,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -380,9 +385,7 @@ class TopHeaderBar extends ConsumerWidget {
                         : Icons.fullscreen_rounded,
                     size: 20,
                   ),
-                  color: isOsFullscreen
-                      ? AppColors.ink
-                      : AppColors.inkSecondary,
+                  color: isOsFullscreen ? AppColors.ink : iconColor,
                   visualDensity: VisualDensity.compact,
                   constraints: const BoxConstraints.tightFor(width: 34, height: 34),
                   padding: EdgeInsets.zero,
@@ -391,7 +394,10 @@ class TopHeaderBar extends ConsumerWidget {
               ],
 
               if (onOpenAccount != null)
-                _HeaderAccountButton(onOpenAccount: onOpenAccount!),
+                _HeaderAccountButton(
+                  onOpenAccount: onOpenAccount!,
+                  overlayOnHero: overlayOnHero,
+                ),
 
               _FocusablePopupWrapper(
                 borderRadius: 20,
@@ -402,10 +408,10 @@ class TopHeaderBar extends ConsumerWidget {
                   icon: Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.settings_outlined,
                         size: 19,
-                        color: AppColors.inkSecondary,
+                        color: iconColor,
                       ),
                       if (availableUpdateVersion != null)
                         Positioned(
@@ -681,14 +687,139 @@ class TopHeaderBar extends ConsumerWidget {
               ),
             ],
           ),
-        ),
+        );
+
+    return Focus(
+      focusNode: headerFocusNode,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: onHeaderKeyEvent,
+      child: FocusTraversalGroup(
+        child: overlayOnHero
+            ? _IntegratedHeaderFrame(
+                scrollProgress: scrollProgress,
+                child: headerContent,
+              )
+            : Container(
+                key: const Key('top_header_solid_surface'),
+                height: 56,
+                decoration: const BoxDecoration(
+                  color: AppColors.canvas,
+                  border: Border(
+                    bottom: BorderSide(color: AppColors.hairline),
+                  ),
+                ),
+                child: headerContent,
+              ),
+      ),
+    );
+  }
+}
+
+class _IntegratedHeaderFrame extends StatelessWidget {
+  final ValueListenable<double>? scrollProgress;
+  final Widget child;
+
+  const _IntegratedHeaderFrame({
+    required this.scrollProgress,
+    required this.child,
+  });
+
+  Widget _buildBackdrop(double rawProgress) {
+    final t = rawProgress.clamp(0.0, 1.0);
+    final scrimOpacity = (1.0 - t).clamp(0.0, 1.0);
+    final useDesktopBlur =
+        PlatformCapabilities.isDesktop && !PlatformCapabilities.isAndroidTv;
+
+    final solidBar = DecoratedBox(
+      key: const Key('top_header_scrolled_bar'),
+      decoration: BoxDecoration(
+        color: AppColors.canvas.withValues(alpha: 0.94 * t),
+        border: t > 0.02
+            ? Border(
+                bottom: BorderSide(
+                  color: AppColors.hairline.withValues(alpha: t),
+                ),
+              )
+            : null,
+      ),
+    );
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        if (scrimOpacity > 0.01)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 74,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                key: const Key('top_header_overlay_scrim'),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    stops: const [0.0, 0.50, 1.0],
+                    colors: [
+                      AppColors.canvas.withValues(alpha: 0.88 * scrimOpacity),
+                      AppColors.canvas.withValues(alpha: 0.62 * scrimOpacity),
+                      AppColors.canvas.withValues(alpha: 0.0),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (t > 0.01)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: useDesktopBlur
+                  ? ClipRect(
+                      child: BackdropFilter(
+                        filter: ui.ImageFilter.blur(
+                          sigmaX: 10.0 * t,
+                          sigmaY: 10.0 * t,
+                        ),
+                        child: solidBar,
+                      ),
+                    )
+                  : solidBar,
+            ),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = scrollProgress;
+    return SizedBox(
+      key: const Key('top_header_overlay_surface'),
+      height: 56,
+      child: Stack(
+        clipBehavior: Clip.none,
+        fit: StackFit.expand,
+        children: [
+          if (listenable != null)
+            ValueListenableBuilder<double>(
+              valueListenable: listenable,
+              builder: (_, progress, _) => _buildBackdrop(progress),
+            )
+          else
+            _buildBackdrop(0.0),
+          child,
+        ],
       ),
     );
   }
 }
 
 class _HeaderClock extends StatefulWidget {
-  const _HeaderClock();
+  final bool overlayOnHero;
+
+  const _HeaderClock({this.overlayOnHero = false});
 
   @override
   State<_HeaderClock> createState() => _HeaderClockState();
@@ -731,11 +862,13 @@ class _HeaderClockState extends State<_HeaderClock> {
         '${_now.hour.toString().padLeft(2, '0')}:${_now.minute.toString().padLeft(2, '0')}';
     return Text(
       timeStr,
-      style: const TextStyle(
+      style: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w500,
-        fontFeatures: [FontFeature.tabularFigures()],
-        color: AppColors.inkMuted,
+        fontFeatures: const [FontFeature.tabularFigures()],
+        color: widget.overlayOnHero
+            ? AppColors.ink.withValues(alpha: 0.78)
+            : AppColors.inkMuted,
       ),
     );
   }
@@ -743,8 +876,12 @@ class _HeaderClockState extends State<_HeaderClock> {
 
 class _HeaderAccountButton extends ConsumerWidget {
   final VoidCallback onOpenAccount;
+  final bool overlayOnHero;
 
-  const _HeaderAccountButton({required this.onOpenAccount});
+  const _HeaderAccountButton({
+    required this.onOpenAccount,
+    this.overlayOnHero = false,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -780,7 +917,9 @@ class _HeaderAccountButton extends ConsumerWidget {
                   size: 20,
                   color: accountSnap.isSignedIn
                       ? AppColors.ink
-                      : AppColors.inkSecondary,
+                      : (overlayOnHero
+                          ? AppColors.ink.withValues(alpha: 0.86)
+                          : AppColors.inkSecondary),
                 ),
                 if (accountSnap.isSignedIn)
                   Positioned(
@@ -870,12 +1009,14 @@ class _HeaderSectionTab extends StatelessWidget {
   final FocusNode? focusNode;
   final String label;
   final bool active;
+  final bool overlayOnHero;
   final VoidCallback onTap;
 
   const _HeaderSectionTab({
     this.focusNode,
     required this.label,
     required this.active,
+    this.overlayOnHero = false,
     required this.onTap,
   });
 
@@ -885,59 +1026,55 @@ class _HeaderSectionTab extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       ensureVisibleOnFocus: false,
-      builder: (context, highlighted, focused) => Stack(
-        alignment: Alignment.center,
-        children: [
-          AnimatedContainer(
-            duration: AppMotion.duration(
-              context,
-              const Duration(milliseconds: 110),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-            decoration: BoxDecoration(
-              color: focused
-                  ? AppColors.surfaceLift
+      builder: (context, highlighted, focused) => AnimatedContainer(
+        duration: AppMotion.duration(
+          context,
+          const Duration(milliseconds: 110),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+        decoration: BoxDecoration(
+          color: focused
+              ? AppColors.surfaceLift
+              : (active
+                  ? AppColors.ink.withValues(alpha: 0.16)
                   : (highlighted
-                      ? AppColors.ink.withValues(alpha: 0.05)
-                      : Colors.transparent),
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: focused ? AppColors.focusRing : Colors.transparent,
-                width: 1.5,
-              ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight:
-                    (active || focused) ? FontWeight.w600 : FontWeight.w500,
-                color: (active || focused || highlighted)
-                    ? AppColors.ink
-                    : AppColors.inkSecondary,
-              ),
-            ),
+                      ? AppColors.ink.withValues(
+                          alpha: overlayOnHero ? 0.10 : 0.06,
+                        )
+                      : Colors.transparent)),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: focused
+                ? AppColors.focusRing
+                : (active
+                    ? AppColors.ink.withValues(alpha: 0.22)
+                    : Colors.transparent),
+            width: focused ? 1.5 : 1.0,
           ),
-          if (active)
-            Positioned(
-              left: 10,
-              right: 10,
-              bottom: 0,
-              child: Container(
-                height: 2,
-                color: AppColors.ink,
-              ),
-            ),
-        ],
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: (active || focused) ? FontWeight.w600 : FontWeight.w500,
+            color: (active || focused || highlighted)
+                ? AppColors.ink
+                : (overlayOnHero
+                    ? AppColors.ink.withValues(alpha: 0.82)
+                    : AppColors.inkSecondary),
+          ),
+        ),
       ),
     );
   }
 }
 
 class _HeaderWarpSwitch extends ConsumerWidget {
+  final bool overlayOnHero;
   final VoidCallback? onOpenSettings;
 
   const _HeaderWarpSwitch({
+    this.overlayOnHero = false,
     this.onOpenSettings,
   });
 
@@ -1045,7 +1182,9 @@ class _HeaderWarpSwitch extends ConsumerWidget {
                     letterSpacing: 0.5,
                     color: (connected || focused || highlighted)
                         ? AppColors.ink
-                        : AppColors.inkSecondary,
+                        : (overlayOnHero
+                            ? AppColors.ink.withValues(alpha: 0.84)
+                            : AppColors.inkSecondary),
                   ),
                 ),
               ],
