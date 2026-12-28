@@ -1390,18 +1390,20 @@ class _SportsGlassPill extends StatelessWidget {
       focusNode: focusNode,
       onTap: onTap,
       builder: (context, highlighted, focused) {
+        final selectedFocused = selected && focused && !isMobile;
         final fgColor = selected
             ? canvas
             : (highlighted || focused ? ink : inkSecondary);
 
         final pill = AnimatedContainer(
+          key: ValueKey('sports_filter_pill_inner_$label'),
           duration: AppMotion.duration(
             context,
             const Duration(milliseconds: 120),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
           decoration: BoxDecoration(
-            gradient: selected
+            gradient: (selected && !selectedFocused)
                 ? LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
@@ -1411,13 +1413,15 @@ class _SportsGlassPill extends StatelessWidget {
                     ],
                   )
                 : null,
-            color: selected
-                ? null
-                : (focused
-                    ? AppColors.surfaceLift
-                    : (highlighted
-                        ? ink.withValues(alpha: 0.08)
-                        : Colors.transparent)),
+            color: selectedFocused
+                ? AppColors.signalAmber
+                : (selected
+                    ? null
+                    : (focused
+                        ? AppColors.surfaceLift
+                        : (highlighted
+                            ? ink.withValues(alpha: 0.08)
+                            : Colors.transparent))),
             borderRadius: BorderRadius.circular(AppRadii.pill),
             border: (!selected && focused)
                 ? Border.all(
@@ -1425,7 +1429,7 @@ class _SportsGlassPill extends StatelessWidget {
                     width: 1.8,
                   )
                 : null,
-            boxShadow: selected
+            boxShadow: (selected && !selectedFocused)
                 ? [
                     BoxShadow(
                       color: ink.withValues(alpha: 0.16),
@@ -1467,7 +1471,9 @@ class _SportsGlassPill extends StatelessWidget {
                 style: TextStyle(
                   fontFamily: AppFonts.sans,
                   fontSize: 13,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: selectedFocused
+                      ? FontWeight.w700
+                      : (selected ? FontWeight.w600 : FontWeight.w500),
                   color: fgColor,
                 ),
               ),
@@ -1485,30 +1491,32 @@ class _SportsGlassPill extends StatelessWidget {
           ),
           curve: Curves.easeOutCubic,
           child: AnimatedContainer(
+            key: ValueKey('sports_filter_pill_ring_$label'),
             duration: AppMotion.duration(
               context,
               const Duration(milliseconds: 120),
             ),
             padding: EdgeInsets.all(selected ? 2.5 : 0.0),
             decoration: BoxDecoration(
-              color: (selected && focused)
-                  ? canvas.withValues(alpha: 0.85)
+              color: selectedFocused
+                  ? canvas.withValues(alpha: 0.90)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(AppRadii.pill),
-              border: (selected && focused)
+              border: selectedFocused
                   ? Border.all(
-                      color: AppColors.signalAmber,
-                      width: 2.0,
+                      color: AppColors.focusRing,
+                      width: 2.2,
                     )
                   : null,
               boxShadow: focused
                   ? [
                       BoxShadow(
-                        color: (selected
+                        color: (selectedFocused
                                 ? AppColors.signalAmber
                                 : AppColors.focusRing)
-                            .withValues(alpha: 0.36),
-                        blurRadius: 12,
+                            .withValues(alpha: selectedFocused ? 0.44 : 0.36),
+                        blurRadius: selectedFocused ? 14 : 12,
+                        spreadRadius: selectedFocused ? 0.5 : 0.0,
                       ),
                     ]
                   : null,

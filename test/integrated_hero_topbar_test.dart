@@ -63,6 +63,7 @@ class _StubPlatformPlayer extends PlatformPlayer {
 
 class _TestKromaController extends KromaController {
   final KromaAppState initial;
+  int refreshEpgCalls = 0;
 
   _TestKromaController(this.initial);
 
@@ -72,6 +73,11 @@ class _TestKromaController extends KromaController {
     debugSkipBoot = true;
     super.build();
     return initial;
+  }
+
+  @override
+  Future<void> refreshAllEpg({bool silent = false}) async {
+    refreshEpgCalls++;
   }
 
   @override
@@ -1311,6 +1317,471 @@ void main() {
         );
         final listPadding = top25List.padding! as EdgeInsets;
         expect(listPadding.bottom, 22.0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '6) Menú Opciones abre con Enter sin overflow (disparador 34x34), navega con flechas y Escape devuelve foco a Opciones',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var playlistsOpened = 0;
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activePlaylistId: 1,
+            activeSection: AppSection.home,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: TopHeaderBar(
+                  overlayOnHero: false,
+                  onOpenPlaylists: () => playlistsOpened++,
+                  onOpenSearch: () {},
+                  onOpenShortcuts: () {},
+                  onOpenAccount: () {},
+                  isOsFullscreen: false,
+                  onToggleOsFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final optionsIcon = find.byIcon(Icons.settings_outlined);
+        final optionsButton = find
+            .ancestor(of: optionsIcon, matching: find.byType(IconButton))
+            .first;
+        expect(tester.getSize(optionsButton), const Size(34.0, 34.0));
+
+        final optionsFocus = Focus.of(tester.element(optionsIcon));
+        optionsFocus.requestFocus();
+        await tester.pump();
+        expect(optionsFocus.hasFocus, isTrue);
+
+        // Abrir Opciones con Enter sin RenderFlex overflow.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final firstOption = find.text('Gestionar listas M3U / Xtream / EPG');
+        expect(firstOption, findsOneWidget);
+        expect(tester.getSize(firstOption).width, greaterThan(150.0));
+
+        // Navegar dentro del menú con ↓ / ↑ y cerrar con Escape devolviendo foco a Opciones.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        final firstItemFocus = FocusManager.instance.primaryFocus;
+        expect(firstItemFocus, isNotNull);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, isNot(firstItemFocus));
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, firstItemFocus);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(firstOption, findsNothing);
+        expect(optionsFocus.hasFocus, isTrue);
+
+        // Reabrir con Espacio y activar la primera opción con Enter.
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(firstOption, findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(playlistsOpened, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '7) Menú Mi Lista IPTV: navegar a Gestionar listas y activar con Enter y con Espacio invoca onOpenPlaylists',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var playlistsOpened = 0;
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activePlaylistId: 1,
+            activeSection: AppSection.home,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: TopHeaderBar(
+                  overlayOnHero: false,
+                  onOpenPlaylists: () => playlistsOpened++,
+                  onOpenSearch: () {},
+                  onOpenShortcuts: () {},
+                  onOpenAccount: () {},
+                  isOsFullscreen: false,
+                  onToggleOsFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final playlistFocus = Focus.of(
+          tester.element(find.text('Lista Principal')),
+        );
+        playlistFocus.requestFocus();
+        await tester.pump();
+        expect(playlistFocus.hasFocus, isTrue);
+
+        // 1.º ciclo: abrir con Enter -> moverse a Gestionar listas -> activar con Enter.
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(find.text('Gestionar listas'), findsOneWidget);
+
+        // Bajar por la lista hasta que Gestionar listas tenga foco primario.
+        final manageFocus = Focus.of(
+          tester.element(find.text('Gestionar listas')),
+        );
+        for (var i = 0; i < 4 && !manageFocus.hasFocus; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pump();
+        }
+        expect(manageFocus.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(find.text('Gestionar listas'), findsNothing);
+        expect(playlistsOpened, 1);
+        expect(playlistFocus.hasFocus, isTrue);
+
+        // 2.º ciclo: abrir con Espacio -> moverse a Gestionar listas -> activar con Espacio.
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(find.text('Gestionar listas'), findsOneWidget);
+
+        final manageFocus2 = Focus.of(
+          tester.element(find.text('Gestionar listas')),
+        );
+        for (var i = 0; i < 4 && !manageFocus2.hasFocus; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+          await tester.pump();
+        }
+        expect(manageFocus2.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(find.text('Gestionar listas'), findsNothing);
+        expect(playlistsOpened, 2);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '8) TopHeaderBar: navegar a Atajos abre el diálogo al primer Enter (y Espacio) con las 5 pestañas actuales 1–5',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activePlaylistId: 1,
+            activeSection: AppSection.home,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StaticSportsNewsNotifier(
+                  SportsNewsState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const PlayerScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        expect(FocusManager.instance.primaryFocus?.debugLabel, 'HomeTab');
+
+        // Navegar con → hasta el botón Atajos de teclado.
+        final shortcutsFocus = Focus.of(
+          tester.element(find.byIcon(Icons.keyboard_outlined)),
+        );
+        for (var i = 0; i < 12 && !shortcutsFocus.hasFocus; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+          await tester.pump();
+        }
+        expect(shortcutsFocus.hasFocus, isTrue);
+
+        // El PRIMER Enter abre el diálogo de Atajos con las 5 pestañas actuales (1–5).
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(find.text('Atajos de teclado'), findsOneWidget);
+        expect(find.text('1–5'), findsOneWidget);
+        expect(
+          find.text('Inicio, TV, Deportes, Películas y Series'),
+          findsOneWidget,
+        );
+        expect(find.text('Subir a la barra superior'), findsOneWidget);
+        expect(find.text('1 / 2 / 3'), findsNothing);
+        expect(find.text('TV, Películas y Series'), findsNothing);
+
+        // Cerrar con Escape y verificar que Espacio también abre el diálogo.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text('Atajos de teclado'), findsNothing);
+        expect(shortcutsFocus.hasFocus, isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pumpAndSettle();
+        expect(find.text('Atajos de teclado'), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '9) TopHeaderBar: todos los botones de acción (Buscar, EPG, Atajos, Pantalla completa, Cuenta) responden al primer Enter y Espacio',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var searchCalls = 0;
+        var shortcutsCalls = 0;
+        var fullscreenCalls = 0;
+        var accountCalls = 0;
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activePlaylistId: 1,
+            activeSection: AppSection.home,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: TopHeaderBar(
+                  overlayOnHero: false,
+                  onOpenPlaylists: () {},
+                  onOpenSearch: () => searchCalls++,
+                  onOpenShortcuts: () => shortcutsCalls++,
+                  onOpenAccount: () => accountCalls++,
+                  isOsFullscreen: false,
+                  onToggleOsFullscreen: () => fullscreenCalls++,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        Future<void> verifyButton(
+          Finder iconFinder,
+          int Function() readCount,
+        ) async {
+          final node = Focus.of(tester.element(iconFinder));
+          node.requestFocus();
+          await tester.pump();
+          expect(node.hasFocus, isTrue);
+
+          final before = readCount();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pump();
+          expect(readCount(), before + 1);
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.space);
+          await tester.pump();
+          expect(readCount(), before + 2);
+        }
+
+        await verifyButton(find.byIcon(Icons.search_rounded), () => searchCalls);
+        await verifyButton(
+          find.byIcon(Icons.sync_rounded),
+          () => ctrl.refreshEpgCalls,
+        );
+        await verifyButton(
+          find.byIcon(Icons.keyboard_outlined),
+          () => shortcutsCalls,
+        );
+        await verifyButton(
+          find.byIcon(Icons.fullscreen_rounded),
+          () => fullscreenCalls,
+        );
+        await verifyButton(
+          find.byIcon(Icons.account_circle_outlined),
+          () => accountCalls,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      '10) Deportes: píldora seleccionada Todos enfocada usa alto contraste ámbar + anillo exterior blanco focusRing',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final nowUtc = DateTime.now().toUtc();
+        final ctrl = _TestKromaController(
+          KromaAppState(
+            isLoadingData: false,
+            playlists: const [_samplePlaylist],
+            activeSection: AppSection.sports,
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(() => ctrl),
+              warpVpnProvider.overrideWith(_TestWarpController.new),
+              accountSyncProvider.overrideWith(_TestAccountController.new),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(
+                  SportsScheduleState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              sportsNewsProvider.overrideWith(
+                () => _StaticSportsNewsNotifier(
+                  SportsNewsState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+              homeLiveMoviesProvider.overrideWith(
+                () => _StaticLiveMoviesNotifier(
+                  HomeLiveMoviesState(lastUpdatedUtc: nowUtc),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: const PlayerScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        // Enfocar el filtro seleccionado "Todos".
+        final todosFocus = Focus.of(tester.element(find.text('Todos')));
+        todosFocus.requestFocus();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(todosFocus.hasFocus, isTrue);
+
+        final innerFocused = tester.widget<AnimatedContainer>(
+          find.byKey(const ValueKey('sports_filter_pill_inner_Todos')),
+        );
+        final innerFocusedDec = innerFocused.decoration! as BoxDecoration;
+        expect(innerFocusedDec.color, AppColors.signalAmber);
+        expect(innerFocusedDec.gradient, isNull);
+
+        final ringFocused = tester.widget<AnimatedContainer>(
+          find.byKey(const ValueKey('sports_filter_pill_ring_Todos')),
+        );
+        final ringFocusedDec = ringFocused.decoration! as BoxDecoration;
+        expect(
+          ringFocusedDec.border,
+          Border.all(color: AppColors.focusRing, width: 2.2),
+        );
+        expect(
+          ringFocusedDec.color,
+          AppColors.canvas.withValues(alpha: 0.90),
+        );
+
+        // Al mover el foco fuera de "Todos", vuelve a su gradiente blanco seleccionado sin borde exterior.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 140));
+        expect(todosFocus.hasFocus, isFalse);
+
+        final innerBlurred = tester.widget<AnimatedContainer>(
+          find.byKey(const ValueKey('sports_filter_pill_inner_Todos')),
+        );
+        final innerBlurredDec = innerBlurred.decoration! as BoxDecoration;
+        expect(innerBlurredDec.gradient, isA<LinearGradient>());
+
+        final ringBlurred = tester.widget<AnimatedContainer>(
+          find.byKey(const ValueKey('sports_filter_pill_ring_Todos')),
+        );
+        final ringBlurredDec = ringBlurred.decoration! as BoxDecoration;
+        expect(ringBlurredDec.border, isNull);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
         expect(tester.takeException(), isNull);
       },
     );

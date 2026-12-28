@@ -521,7 +521,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         child: Material(
           color: Colors.transparent,
           child: Container(
-            width: 560,
+            width: 600,
             padding: const EdgeInsets.all(24),
             decoration: BoxDecoration(
               color: AppColors.surface,
@@ -579,10 +579,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           _ShortcutLine('← / →', 'Categorías, canales y EPG'),
                           _ShortcutLine('Enter', '1.º reproduce, 2.º solo vídeo'),
                           _ShortcutLine('RePág / AvPág', 'Saltar 8 canales'),
-                          _ShortcutLine('1 / 2 / 3', 'TV, Películas y Series'),
+                          _ShortcutLine(
+                            '1–5',
+                            'Inicio, TV, Deportes, Películas y Series',
+                          ),
                           _ShortcutLine('S', 'Añadir o quitar favorito'),
                           _ShortcutLine('F', 'Búsqueda global'),
-                          _ShortcutLine('Esc', 'Subir a barra TV / Pelis / Series'),
+                          _ShortcutLine(
+                            'Esc',
+                            'Subir a la barra superior',
+                          ),
                           _ShortcutLine('Mantener Esc', 'Volver al canal en reproducción'),
                         ],
                       ),
