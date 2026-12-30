@@ -74,6 +74,8 @@ class SubtitleSettings {
   static const TextAlign mediaKitDefaultTextAlign = TextAlign.center;
   static const double mediaKitDefaultHorizontalPadding = 16.0;
   static const double mediaKitDefaultBottomPadding = 24.0;
+  static const double desktopOsdBottomClearance = 172.0;
+  static const double mobileOsdBottomClearance = 132.0;
 
   final SubtitleSize size;
   final SubtitlePosition position;
@@ -90,6 +92,26 @@ class SubtitleSettings {
         position.bottomPadding,
       );
 
+  /// Computes the active subtitle viewport padding. When playing VOD with the
+  /// bottom OSD controls visible, lifts the bottom margin above
+  /// [osdBottomClearance] so subtitles never hide behind the player bar.
+  EdgeInsets effectivePadding({
+    required bool isVod,
+    required bool osdVisible,
+    double osdBottomClearance = desktopOsdBottomClearance,
+  }) {
+    if (!isVod || !osdVisible) return padding;
+    final bottom = padding.bottom >= osdBottomClearance
+        ? padding.bottom
+        : osdBottomClearance;
+    return EdgeInsets.fromLTRB(
+      padding.left,
+      padding.top,
+      padding.right,
+      bottom,
+    );
+  }
+
   TextStyle get textStyle => TextStyle(
         height: mediaKitDefaultHeight,
         fontSize: size.fontSize,
@@ -100,12 +122,20 @@ class SubtitleSettings {
         backgroundColor: mediaKitDefaultBackgroundColor,
       );
 
-  SubtitleViewConfiguration toSubtitleViewConfiguration() {
+  SubtitleViewConfiguration toSubtitleViewConfiguration({
+    bool isVod = false,
+    bool osdVisible = false,
+    double osdBottomClearance = desktopOsdBottomClearance,
+  }) {
     return SubtitleViewConfiguration(
       visible: true,
       style: textStyle,
       textAlign: mediaKitDefaultTextAlign,
-      padding: padding,
+      padding: effectivePadding(
+        isVod: isVod,
+        osdVisible: osdVisible,
+        osdBottomClearance: osdBottomClearance,
+      ),
     );
   }
 

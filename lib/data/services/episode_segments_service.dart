@@ -35,17 +35,23 @@ class EpisodeSegments {
   });
 
   static const EpisodeSegments empty = EpisodeSegments();
+  static const Duration skipIntroDisplayDuration = Duration(seconds: 5);
 
   bool get hasIntro => intro != null && intro!.isValid;
   bool get hasOutro => outro != null && outro!.isValid;
 
-  /// Only shows "Saltar introducción" when real intro metadata exists (never guessed).
+  /// Only shows "Saltar introducción" when real intro metadata exists (never
+  /// guessed), and only during the opening [skipIntroDisplayDuration] window
+  /// (5s) so it auto-dismisses cleanly if the viewer does not press it.
   bool shouldShowSkipIntro(Duration position) {
     final seg = intro;
     if (seg == null || !seg.isValid) return false;
     final hideCutoff = seg.end - const Duration(seconds: 1);
     final effectiveEnd = hideCutoff > seg.start ? hideCutoff : seg.end;
-    return position >= seg.start && position < effectiveEnd;
+    final maxVisibleEnd = seg.start + skipIntroDisplayDuration;
+    final visibleEnd =
+        effectiveEnd < maxVisibleEnd ? effectiveEnd : maxVisibleEnd;
+    return position >= seg.start && position < visibleEnd;
   }
 
   /// Shows "Siguiente episodio" during real outro/credits, or within the last 45s

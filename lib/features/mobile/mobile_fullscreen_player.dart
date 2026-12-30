@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../../data/db/app_database.dart';
+import '../../data/models/subtitle_settings.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/cast_service.dart';
 import '../../player/iptv_player_controller.dart';
@@ -22,10 +23,12 @@ import 'mobile_theme.dart';
 /// restores portrait orientation cleanly on exit.
 class MobileFullscreenPlayerScreen extends ConsumerStatefulWidget {
   final bool stopVodOnExit;
+  final ValueChanged<EdgeInsets>? debugOnSubtitlePaddingApplied;
 
   const MobileFullscreenPlayerScreen({
     super.key,
     this.stopVodOnExit = true,
+    this.debugOnSubtitlePaddingApplied,
   });
 
   static Future<void> open(
@@ -83,6 +86,7 @@ class _MobileFullscreenPlayerScreenState
     onBeforeHide: () => mounted,
   );
   ValueNotifier<bool> get _osdVisible => _osdAutoHide.visible;
+  final GlobalKey<VideoState> _videoKey = GlobalKey<VideoState>();
   bool _isLocked = false;
   bool _isScrubbing = false;
   bool _isExiting = false;
@@ -91,15 +95,30 @@ class _MobileFullscreenPlayerScreenState
   final ValueNotifier<double> _dismissDragOffset = ValueNotifier<double>(0.0);
   double _dragDownAccumulator = 0.0;
 
+  void _syncSubtitlePadding() {
+    if (!mounted) return;
+    final s = ref.read(kromaControllerProvider);
+    final next = s.subtitleSettings.effectivePadding(
+      isVod: s.playingVod != null,
+      osdVisible: _osdVisible.value && !_isLocked,
+      osdBottomClearance: SubtitleSettings.mobileOsdBottomClearance,
+    );
+    _videoKey.currentState?.setSubtitleViewPadding(next);
+    widget.debugOnSubtitlePaddingApplied?.call(next);
+  }
+
   @override
   void initState() {
     super.initState();
     unawaited(PlatformCapabilities.enterMobileLandscapeFullscreen());
+    _osdVisible.addListener(_syncSubtitlePadding);
     _kickOsdTimer(force: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSubtitlePadding());
   }
 
   @override
   void dispose() {
+    _osdVisible.removeListener(_syncSubtitlePadding);
     _dismissDragOffset.dispose();
     _osdAutoHide.dispose();
     unawaited(PlatformCapabilities.enterMobilePortraitMode());
@@ -207,8 +226,22 @@ class _MobileFullscreenPlayerScreenState
               : null,
           isPlaying: s.isPlaying,
           isMuted: s.isMuted,
+          subtitleSettings: s.subtitleSettings,
         ),
       ),
+    );
+    ref.listen<({EdgeInsets padding, bool isVod})>(
+      kromaControllerProvider.select(
+        (s) => (
+          padding: s.subtitleSettings.padding,
+          isVod: s.playingVod != null,
+        ),
+      ),
+      (previous, next) {
+        if (previous != next) {
+          _syncSubtitlePadding();
+        }
+      },
     );
     final ctrl = ref.read(kromaControllerProvider.notifier);
     final isVod = playerState.playingVod != null;
@@ -255,9 +288,17 @@ class _MobileFullscreenPlayerScreenState
                 child: RepaintBoundary(
                   child: ctrl.hasVideoController
                       ? Video(
+                          key: _videoKey,
                           controller: ctrl.videoController,
                           controls: NoVideoControls,
                           fill: Colors.black,
+                          subtitleViewConfiguration: playerState.subtitleSettings
+                              .toSubtitleViewConfiguration(
+                            isVod: isVod,
+                            osdVisible: _osdVisible.value && !_isLocked,
+                            osdBottomClearance:
+                                SubtitleSettings.mobileOsdBottomClearance,
+                          ),
                         )
                       : const ColoredBox(color: Colors.black),
                 ),
@@ -410,6 +451,7 @@ class _MobileFullscreenPlayerScreenState
           child: FilledButton.icon(
             onPressed: () {
               setState(() => _isLocked = false);
+              _syncSubtitlePadding();
               _kickOsdTimer(force: true);
             },
             style: FilledButton.styleFrom(
@@ -549,6 +591,7 @@ class _MobileFullscreenPlayerScreenState
                   IconButton(
                     onPressed: () {
                       setState(() => _isLocked = true);
+                      _syncSubtitlePadding();
                       _kickOsdTimer(force: true);
                     },
                     tooltip: 'Bloquear pantalla',
