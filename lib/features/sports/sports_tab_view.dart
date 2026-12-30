@@ -37,7 +37,10 @@ class SportsTabView extends ConsumerStatefulWidget {
   ConsumerState<SportsTabView> createState() => _SportsTabViewState();
 }
 
-class _SportsTabViewState extends ConsumerState<SportsTabView> {
+class _SportsTabViewState extends ConsumerState<SportsTabView>
+    with WidgetsBindingObserver {
+  static const Duration _liveRefreshInterval = Duration(seconds: 45);
+
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _newsBannerFocusNode = FocusNode(debugLabel: 'SportsNewsHero');
   final FocusNode _firstFilterFocusNode =
@@ -47,9 +50,63 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   final FocusNode _emptyActionFocusNode =
       FocusNode(debugLabel: 'SportsEmptyAction');
 
+  Timer? _liveRefreshTimer;
+  bool _isAppForeground = true;
+  ProviderSubscription<List<SportEvent>>? _liveEventsSub;
+
+  static bool _hasLiveOrImminentEvent(
+    List<SportEvent> events,
+    DateTime nowUtc,
+  ) {
+    final imminentCutoff = nowUtc.add(const Duration(minutes: 10));
+    for (final e in events) {
+      if (e.isLive) return true;
+      if (e.isUpcoming && !e.startTimeUtc.isAfter(imminentCutoff)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _syncLiveRefreshTimer(List<SportEvent> events) {
+    final shouldRun = mounted &&
+        _isAppForeground &&
+        _hasLiveOrImminentEvent(events, DateTime.now().toUtc());
+    if (!shouldRun) {
+      _liveRefreshTimer?.cancel();
+      _liveRefreshTimer = null;
+      return;
+    }
+    _liveRefreshTimer ??= Timer.periodic(_liveRefreshInterval, (_) {
+      if (!mounted || !_isAppForeground) {
+        _liveRefreshTimer?.cancel();
+        _liveRefreshTimer = null;
+        return;
+      }
+      final currentEvents = ref.read(sportsScheduleProvider).events;
+      if (!_hasLiveOrImminentEvent(currentEvents, DateTime.now().toUtc())) {
+        _liveRefreshTimer?.cancel();
+        _liveRefreshTimer = null;
+        return;
+      }
+      unawaited(
+        ref.read(sportsScheduleProvider.notifier).refreshLiveScoresSilently(),
+      );
+    });
+  }
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _isAppForeground =
+        lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    _liveEventsSub = ref.listenManual<List<SportEvent>>(
+      sportsScheduleProvider.select((s) => s.events),
+      (_, events) => _syncLiveRefreshTimer(events),
+      fireImmediately: true,
+    );
     if (widget.autoLoad) {
       Future.microtask(() {
         if (!mounted) return;
@@ -66,7 +123,22 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final isForeground = state == AppLifecycleState.resumed;
+    if (_isAppForeground == isForeground) return;
+    _isAppForeground = isForeground;
+    if (mounted) {
+      _syncLiveRefreshTimer(ref.read(sportsScheduleProvider).events);
+    }
+  }
+
+  @override
   void dispose() {
+    _liveRefreshTimer?.cancel();
+    _liveRefreshTimer = null;
+    _liveEventsSub?.close();
+    _liveEventsSub = null;
+    WidgetsBinding.instance.removeObserver(this);
     _scrollCtrl.dispose();
     _newsBannerFocusNode.dispose();
     _firstFilterFocusNode.dispose();

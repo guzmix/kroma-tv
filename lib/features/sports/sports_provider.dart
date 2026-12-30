@@ -6,6 +6,7 @@ import '../../core/utils/app_log.dart';
 import '../../core/utils/platform_capabilities.dart';
 import '../../data/db/app_database.dart';
 import '../../data/models/channel.dart';
+import '../../data/models/epg_program.dart';
 import '../../data/models/sport_event.dart';
 import '../../data/models/sport_news_item.dart';
 import '../../data/services/sports_events_service.dart';
@@ -300,6 +301,12 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
   bool _hasLoadedOnce = false;
   bool _loadedFullWeek = false;
   DateTime? _lastLoadCompletedAtUtc;
+  Map<String, List<EpgProgram>>? _cachedSportsEpgMap;
+  List<Channel>? _cachedSportsChannels;
+  DateTime? _cachedEpgFetchedAtUtc;
+  int? _cachedEpgPlaylistId;
+  bool _silentRefreshInFlight = false;
+  static const Duration _epgReuseTtl = Duration(minutes: 15);
 
   bool hasFreshData({bool fullWeek = true}) {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
@@ -399,6 +406,11 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         );
       }
       if (token != _loadToken) return;
+
+      _cachedSportsEpgMap = sportsEpgMap;
+      _cachedSportsChannels = channels;
+      _cachedEpgFetchedAtUtc = nowUtc;
+      _cachedEpgPlaylistId = activePlId;
 
       // Stale-while-revalidate: emit persisted snapshot merged with local EPG
       // immediately (<100 ms) while network APIs refresh in the background.
@@ -506,6 +518,89 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         isLoading: false,
         errorMessage: 'No se pudo actualizar la agenda deportiva.',
       );
+    }
+  }
+
+  /// Silently refreshes live scores and match clocks without setting
+  /// `isLoading: true` or flickering the UI, reusing recent EPG/channels when
+  /// fresh to avoid redundant SQLite queries.
+  Future<void> refreshLiveScoresSilently() async {
+    if (_silentRefreshInFlight || state.isLoading) return;
+    if (state.events.isEmpty && !_hasLoadedOnce) return;
+
+    final token = _loadToken;
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    final service = ref.read(sportsEventsServiceProvider);
+    _silentRefreshInFlight = true;
+
+    try {
+      final nowUtc = DateTime.now().toUtc();
+      Map<String, List<EpgProgram>> sportsEpgMap;
+      List<Channel> channels;
+
+      final canReuseEpg = _cachedSportsEpgMap != null &&
+          _cachedSportsChannels != null &&
+          _cachedEpgFetchedAtUtc != null &&
+          _cachedEpgPlaylistId == activePlId &&
+          nowUtc.difference(_cachedEpgFetchedAtUtc!) < _epgReuseTtl;
+
+      if (canReuseEpg) {
+        sportsEpgMap = _cachedSportsEpgMap!;
+        channels = _cachedSportsChannels!;
+      } else {
+        final repo = ref.read(iptvRepositoryProvider);
+        final epgToUtc = _loadedFullWeek
+            ? nowUtc.add(const Duration(days: 7))
+            : nowUtc.add(const Duration(hours: 26));
+        sportsEpgMap = await repo.getSportsEpgWindowMap(
+          nowUtc.subtract(const Duration(hours: 2)),
+          epgToUtc,
+        );
+        if (token != _loadToken) return;
+
+        if (sportsEpgMap.isEmpty) {
+          channels = const <Channel>[];
+        } else {
+          final lookupKeys =
+              AppDatabase.extractEpgLookupKeys(sportsEpgMap.keys);
+          channels = await repo.getChannelsMatchingEpgKeys(
+            exactTvgIds: lookupKeys.exactTvgIds,
+            normalizedKeys: lookupKeys.normalizedKeys,
+            playlistId: activePlId,
+          );
+        }
+        if (token != _loadToken) return;
+
+        _cachedSportsEpgMap = sportsEpgMap;
+        _cachedSportsChannels = channels;
+        _cachedEpgFetchedAtUtc = nowUtc;
+        _cachedEpgPlaylistId = activePlId;
+      }
+
+      final snap = await service.refreshLiveEvents(
+        channels: channels,
+        sportsEpgWindowMap: sportsEpgMap,
+        currentEvents: state.events,
+      );
+      if (token != _loadToken || snap == null || !snap.apiAvailable) return;
+
+      _hasLoadedOnce = true;
+      _loadedPlaylistId = activePlId;
+      _lastLoadCompletedAtUtc = DateTime.now().toUtc();
+      state = state.copyWith(
+        events: snap.events,
+        lastUpdatedUtc: snap.fetchedAtUtc,
+        apiAvailable: true,
+        clearError: true,
+      );
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/features/sports/sports_provider.dart: silent live refresh failed',
+        e,
+        st,
+      );
+    } finally {
+      _silentRefreshInFlight = false;
     }
   }
 }

@@ -32,7 +32,7 @@ final class SportEventPickerSearch extends SportEventPickerResult {
 /// Broadcast Match Center dialog for Desktop / Android TV / Fire TV:
 /// two-column layout with the visual matchup, standings, and recent form on
 /// the left, and a flat, D-Pad-ready IPTV signal switcher on the right.
-class SportMatchCenterDialog extends StatefulWidget {
+class SportMatchCenterDialog extends ConsumerStatefulWidget {
   final SportEvent event;
   final ValueChanged<Channel> onSelect;
   final VoidCallback onSearch;
@@ -47,10 +47,12 @@ class SportMatchCenterDialog extends StatefulWidget {
   });
 
   @override
-  State<SportMatchCenterDialog> createState() => _SportMatchCenterDialogState();
+  ConsumerState<SportMatchCenterDialog> createState() =>
+      _SportMatchCenterDialogState();
 }
 
-class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
+class _SportMatchCenterDialogState
+    extends ConsumerState<SportMatchCenterDialog> {
   SportEventMatchContext? _matchContext;
   bool _loadingContext = false;
   bool _didAct = false;
@@ -82,13 +84,16 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
       _loadingContext = true;
       Future.microtask(_loadStandingsContext);
     }
+    Future.microtask(() {
+      if (!mounted) return;
+      _maybeTriggerLiveRefreshOnOpen(ref, widget.event);
+    });
   }
 
   Future<void> _loadStandingsContext() async {
     if (!mounted) return;
     try {
-      final container = ProviderScope.containerOf(context, listen: false);
-      final service = container.read(sportsEventsServiceProvider);
+      final service = ref.read(sportsEventsServiceProvider);
       final fetched = await service.fetchMatchContext(widget.event);
       if (!mounted) return;
       setState(() {
@@ -105,11 +110,21 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final liveEvent = ref.watch(
+      sportsScheduleProvider.select((state) {
+        for (final e in state.events) {
+          if (e.id == widget.event.id) return e;
+        }
+        return null;
+      }),
+    );
+    final currentEvent = liveEvent ?? widget.event;
+
     final screenSize = MediaQuery.sizeOf(context);
     final useTwoColumns = screenSize.width >= 680;
     final maxWidth = useTwoColumns ? 780.0 : 520.0;
     final maxHeight = (screenSize.height * 0.84).clamp(420.0, 580.0);
-    final twoColHeight = widget.event.hasChannels
+    final twoColHeight = currentEvent.hasChannels
         ? (screenSize.height * 0.72).clamp(400.0, 500.0)
         : (screenSize.height * 0.62).clamp(340.0, 420.0);
 
@@ -124,17 +139,17 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight),
         child: useTwoColumns
-            ? _buildTwoColumnBody(twoColHeight)
-            : _buildStackedBody(),
+            ? _buildTwoColumnBody(currentEvent, twoColHeight)
+            : _buildStackedBody(currentEvent),
       ),
     );
   }
 
-  Widget _buildTwoColumnBody(double height) {
-    final clubColors = widget.event.hasMatchup
+  Widget _buildTwoColumnBody(SportEvent event, double height) {
+    final clubColors = event.hasMatchup
         ? resolveDiagonalTeamColors(
-            homeColorHex: widget.event.homeColorHex,
-            awayColorHex: widget.event.awayColorHex,
+            homeColorHex: event.homeColorHex,
+            awayColorHex: event.awayColorHex,
             isMobile: false,
           )
         : (left: AppColors.surfaceElevated, right: AppColors.surface);
@@ -161,7 +176,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
               ),
               child: SingleChildScrollView(
                 child: _MatchupBroadcastColumn(
-                  event: widget.event,
+                  event: event,
                   matchContext: _matchContext,
                   isLoadingContext: _loadingContext,
                   isMobile: false,
@@ -184,7 +199,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
                 ),
               ),
               child: _SignalSwitcherPanel(
-                event: widget.event,
+                event: event,
                 isMobile: false,
                 onSelect: _handleSelect,
                 onSearch: _handleSearch,
@@ -197,7 +212,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
     );
   }
 
-  Widget _buildStackedBody() {
+  Widget _buildStackedBody(SportEvent event) {
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -206,7 +221,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
           Stack(
             children: [
               _MatchupBroadcastColumn(
-                event: widget.event,
+                event: event,
                 matchContext: _matchContext,
                 isLoadingContext: _loadingContext,
                 isMobile: false,
@@ -229,7 +244,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
           ),
           Container(height: 1, color: AppColors.hairline),
           _SignalSwitcherPanel(
-            event: widget.event,
+            event: event,
             isMobile: false,
             showHeaderClose: false,
             shrinkWrapList: true,
@@ -245,7 +260,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
 
 /// Broadcast Match Center bottom sheet for Mobile OLED:
 /// stacked matchup header + standings/form strip + flat signal switcher.
-class SportMatchCenterMobileSheet extends StatefulWidget {
+class SportMatchCenterMobileSheet extends ConsumerStatefulWidget {
   final SportEvent event;
   final ValueChanged<Channel> onSelect;
   final VoidCallback onSearch;
@@ -260,12 +275,12 @@ class SportMatchCenterMobileSheet extends StatefulWidget {
   });
 
   @override
-  State<SportMatchCenterMobileSheet> createState() =>
+  ConsumerState<SportMatchCenterMobileSheet> createState() =>
       _SportMatchCenterMobileSheetState();
 }
 
 class _SportMatchCenterMobileSheetState
-    extends State<SportMatchCenterMobileSheet> {
+    extends ConsumerState<SportMatchCenterMobileSheet> {
   SportEventMatchContext? _matchContext;
   bool _loadingContext = false;
   bool _didAct = false;
@@ -297,13 +312,16 @@ class _SportMatchCenterMobileSheetState
       _loadingContext = true;
       Future.microtask(_loadStandingsContext);
     }
+    Future.microtask(() {
+      if (!mounted) return;
+      _maybeTriggerLiveRefreshOnOpen(ref, widget.event);
+    });
   }
 
   Future<void> _loadStandingsContext() async {
     if (!mounted) return;
     try {
-      final container = ProviderScope.containerOf(context, listen: false);
-      final service = container.read(sportsEventsServiceProvider);
+      final service = ref.read(sportsEventsServiceProvider);
       final fetched = await service.fetchMatchContext(widget.event);
       if (!mounted) return;
       setState(() {
@@ -320,6 +338,16 @@ class _SportMatchCenterMobileSheetState
 
   @override
   Widget build(BuildContext context) {
+    final liveEvent = ref.watch(
+      sportsScheduleProvider.select((state) {
+        for (final e in state.events) {
+          if (e.id == widget.event.id) return e;
+        }
+        return null;
+      }),
+    );
+    final currentEvent = liveEvent ?? widget.event;
+
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -346,7 +374,7 @@ class _SportMatchCenterMobileSheetState
               Stack(
                 children: [
                   _MatchupBroadcastColumn(
-                    event: widget.event,
+                    event: currentEvent,
                     matchContext: _matchContext,
                     isLoadingContext: _loadingContext,
                     isMobile: true,
@@ -369,7 +397,7 @@ class _SportMatchCenterMobileSheetState
               ),
               Container(height: 1, color: MobileColors.hairline),
               _SignalSwitcherPanel(
-                event: widget.event,
+                event: currentEvent,
                 isMobile: true,
                 showHeaderClose: false,
                 shrinkWrapList: true,
@@ -381,6 +409,23 @@ class _SportMatchCenterMobileSheetState
           ),
         ),
       ),
+    );
+  }
+}
+
+void _maybeTriggerLiveRefreshOnOpen(WidgetRef ref, SportEvent event) {
+  final nowUtc = DateTime.now().toUtc();
+  final recentlyStarted = !nowUtc.isBefore(event.startTimeUtc) &&
+      nowUtc.difference(event.startTimeUtc) <= const Duration(hours: 3);
+  if (!event.isLive && !recentlyStarted) return;
+
+  final schedule = ref.read(sportsScheduleProvider);
+  final lastUpdated = schedule.lastUpdatedUtc;
+  final isStale = lastUpdated == null ||
+      nowUtc.difference(lastUpdated) > const Duration(seconds: 30);
+  if (isStale) {
+    unawaited(
+      ref.read(sportsScheduleProvider.notifier).refreshLiveScoresSilently(),
     );
   }
 }
@@ -988,9 +1033,14 @@ class _TeamStandingRow extends StatelessWidget {
     final group = standing?.groupName;
     final points = standing?.points;
     final record = standing?.record;
+    final statSummary = standing?.statSummary;
     final formTokens = standing?.formTokens ?? const <String>[];
 
-    final metricLabel = _buildMetricLabel(points: points, record: record);
+    final metricLabel = _buildMetricLabel(
+      points: points,
+      record: record,
+      statSummary: statSummary,
+    );
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
@@ -1041,36 +1091,49 @@ class _TeamStandingRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (metricLabel != null)
-              Text(
-                metricLabel,
-                style: TextStyle(
-                  fontFamily: AppFonts.sans,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                  color: inkSecondary,
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: isMobile ? 132 : 148),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (metricLabel != null)
+                Text(
+                  metricLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AppFonts.sans,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: inkSecondary,
+                  ),
                 ),
-              ),
-            if (formTokens.isNotEmpty) ...[
-              if (metricLabel != null) const SizedBox(height: 4),
-              _FormStrip(tokens: formTokens, isMobile: isMobile),
+              if (formTokens.isNotEmpty) ...[
+                if (metricLabel != null) const SizedBox(height: 4),
+                _FormStrip(tokens: formTokens, isMobile: isMobile),
+              ],
             ],
-          ],
+          ),
         ),
       ],
     );
   }
 
-  static String? _buildMetricLabel({int? points, String? record}) {
-    final hasRec = record != null && record.isNotEmpty;
-    if (points != null && hasRec) return '$points pts · $record';
-    if (points != null) return '$points pts';
-    if (hasRec) return record;
-    return null;
+  static String? _buildMetricLabel({
+    int? points,
+    String? record,
+    String? statSummary,
+  }) {
+    final parts = <String>[];
+    if (points != null) parts.add('$points pts');
+    if (record != null && record.isNotEmpty) parts.add(record);
+    final cleanStat = statSummary?.trim();
+    if (cleanStat != null && cleanStat.isNotEmpty && cleanStat != record) {
+      parts.add(cleanStat);
+    }
+    if (parts.isEmpty) return null;
+    return parts.join(' · ');
   }
 }
 

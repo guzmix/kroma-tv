@@ -1568,6 +1568,114 @@ class SportsEventsService {
     );
   }
 
+  /// Lightweight live-score refresh: re-fetches only the feeds that currently
+  /// have live or imminent (starting within 15 min) events when a cached API
+  /// batch exists, falling back to a full batch refresh otherwise. Returns
+  /// `null` if no feed succeeds so callers keep existing UI state intact.
+  Future<SportsScheduleSnapshot?> refreshLiveEvents({
+    required List<Channel> channels,
+    required Map<String, List<EpgProgram>> sportsEpgWindowMap,
+    List<SportEvent>? currentEvents,
+  }) async {
+    final nowUtc = _clock().toUtc();
+    final cached = _apiCache;
+    final sourceEvents = cached?.events ?? currentEvents ?? const <SportEvent>[];
+
+    if (cached == null || sourceEvents.isEmpty) {
+      final batch = await _fetchEspnBatch(nowUtc, forceRefresh: true);
+      if (!batch.anySucceeded) return null;
+      var events = await _mergeApiAndEpgEventsOffMainThread(
+        apiEvents: batch.events,
+        channels: channels,
+        sportsEpgWindowMap: sportsEpgWindowMap,
+        nowUtc: nowUtc,
+      );
+      events = applyCachedLogos(events);
+      return SportsScheduleSnapshot(
+        events: events,
+        fetchedAtUtc: nowUtc,
+        apiAvailable: true,
+      );
+    }
+
+    final imminentCutoff = nowUtc.add(const Duration(minutes: 15));
+    var refreshEuroLeague = false;
+    var refreshAcb = false;
+    var refreshMotoGp = false;
+    final activeEspnSlugs = <String>{};
+
+    for (final ev in sourceEvents) {
+      final isActiveOrImminent = ev.isLive ||
+          (ev.isUpcoming && !ev.startTimeUtc.isAfter(imminentCutoff));
+      if (!isActiveOrImminent) continue;
+      final compNorm = normalizeSearchText(ev.competition);
+      if (ev.id.startsWith('euroleague_') || compNorm.contains('euroliga')) {
+        refreshEuroLeague = true;
+      } else if (ev.id.startsWith('acb_') ||
+          compNorm.contains('acb') ||
+          compNorm.contains('liga endesa')) {
+        refreshAcb = true;
+      } else if (ev.id.startsWith('motogp_') || compNorm.contains('motogp')) {
+        refreshMotoGp = true;
+      } else {
+        final slug = _resolveEspnSlugForEvent(ev);
+        if (slug != null) activeEspnSlugs.add(slug);
+      }
+    }
+
+    final client = httpClient ?? _sharedClient;
+    final tasks = <Future<({List<SportEvent> events, bool ok})> Function()>[
+      if (refreshEuroLeague) () => _fetchEuroLeagueGames(client, nowUtc),
+      if (refreshAcb) () => _fetchAcbGames(client, nowUtc),
+      if (refreshMotoGp) () => _fetchMotoGpEvents(client, nowUtc),
+      for (final cfg in competitions)
+        if (activeEspnSlugs.contains(cfg.slug))
+          () => _fetchSingleCompetition(client, cfg, nowUtc),
+    ];
+
+    if (tasks.isEmpty) return null;
+
+    final results = await _mapPool(tasks, httpConcurrency);
+    var anyOk = false;
+    final mergedById = <String, SportEvent>{
+      for (final e in cached.events) e.id: e,
+    };
+    for (final res in results) {
+      if (!res.ok) continue;
+      anyOk = true;
+      for (final ev in res.events) {
+        mergedById[ev.id] = ev;
+      }
+    }
+    if (!anyOk) return null;
+
+    final updatedApiEvents = _refreshCachedEventStatuses(
+      mergedById.values.toList(growable: false),
+      nowUtc: nowUtc,
+    );
+    final nextBatch = _CachedApiBatch(
+      events: updatedApiEvents,
+      fetchedAtUtc: nowUtc,
+      anySucceeded: true,
+    );
+    _apiCache = nextBatch;
+    unawaited(_saveApiBatchToDisk(nextBatch));
+
+    var events = await _mergeApiAndEpgEventsOffMainThread(
+      apiEvents: updatedApiEvents,
+      channels: channels,
+      sportsEpgWindowMap: sportsEpgWindowMap,
+      nowUtc: nowUtc,
+    );
+    events = applyCachedLogos(events);
+
+    return SportsScheduleSnapshot(
+      events: events,
+      fetchedAtUtc: nowUtc,
+      apiAvailable: true,
+    );
+  }
+
   bool get dynamicLogoLookupEnabled => _enableDynamicLogoLookup;
 
   List<SportEvent> applyCachedLogos(List<SportEvent> events) {
