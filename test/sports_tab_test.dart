@@ -372,7 +372,9 @@ void main() {
         );
 
         expect(snap.apiAvailable, isTrue);
-        expect(apiCalls, SportsEventsService.totalApiFeeds);
+        // Primary feeds + 1 fallback call when EuroLeague /rounds lacks data
+        // and falls back safely to v2 /games?limit=500.
+        expect(apiCalls, SportsEventsService.totalApiFeeds + 1);
 
         // Must have El Clásico once (hybrid) + F1 GP once (with suggested DAZN F1)
         expect(snap.events, hasLength(2));
