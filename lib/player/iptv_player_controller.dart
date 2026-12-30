@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -492,6 +493,12 @@ class KromaController extends Notifier<KromaAppState> {
   Future<StreamMetrics> Function()? debugPollMetricsOverride;
   @visibleForTesting
   Duration debugDeferredLoadDelay = _defaultDeferredLoadDelay;
+  @visibleForTesting
+  Duration liveStartupWatchdogTimeout = const Duration(seconds: 14);
+  @visibleForTesting
+  bool debugEnableLiveStartupWatchdog = true;
+  @visibleForTesting
+  bool? debugForceAndroidSurfaceWait;
 
   bool get _isDesktopPlatform =>
       debugIsDesktopOverride ?? PlatformCapabilities.isDesktop;
@@ -526,6 +533,7 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _epgRefreshTimer;
   Timer? _reconnectTimer;
   Timer? _codecFallbackTimer;
+  Timer? _liveStartupWatchdogTimer;
   Timer? _resumeSaveTimer;
   Timer? _toastTimer;
   Timer? _moviePeopleRefreshTimer;
@@ -739,6 +747,10 @@ class KromaController extends Notifier<KromaAppState> {
     return KromaAppState();
   }
 
+  /// Ensures the native libmpv/video controller baseline is warmed up.
+  /// Safe to call repeatedly; shares a single in-flight future.
+  Future<void> ensurePlayerEngineReady() => _ensurePlayerEngineReady();
+
   Future<void> _ensurePlayerEngineReady() {
     final existing = _playerBaselineFuture;
     if (existing != null) return existing;
@@ -874,6 +886,12 @@ class KromaController extends Notifier<KromaAppState> {
       player.stream.playing.listen((playing) {
         if (playing) {
           _reconnectTimer?.cancel();
+          final vp = player.state.videoParams;
+          if (!player.state.buffering &&
+              (((vp.w ?? 0) > 0 && (vp.h ?? 0) > 0) ||
+                  player.state.position > Duration.zero)) {
+            _cancelLiveStartupWatchdog();
+          }
           if (state.vodPlaybackCompleted || !state.isPlaying) {
             state = state.copyWith(
               vodPlaybackCompleted: false,
@@ -897,6 +915,7 @@ class KromaController extends Notifier<KromaAppState> {
           _reconnectAttempts = 0;
           _reconnectTimer?.cancel();
           _codecFallbackTimer?.cancel();
+          _cancelLiveStartupWatchdog();
           if (state.errorMessage != null) {
             state = state.copyWith(clearError: true);
           }
@@ -919,13 +938,15 @@ class KromaController extends Notifier<KromaAppState> {
           state = state.copyWith(playbackPosition: pos);
         }
         if (pos >= const Duration(seconds: 2) &&
-            state.playingChannel != null &&
-            (_reconnectAttempts > 0 || state.errorMessage != null)) {
-          _reconnectAttempts = 0;
-          _reconnectTimer?.cancel();
-          _codecFallbackTimer?.cancel();
-          if (state.errorMessage != null) {
-            state = state.copyWith(clearError: true);
+            state.playingChannel != null) {
+          _cancelLiveStartupWatchdog();
+          if (_reconnectAttempts > 0 || state.errorMessage != null) {
+            _reconnectAttempts = 0;
+            _reconnectTimer?.cancel();
+            _codecFallbackTimer?.cancel();
+            if (state.errorMessage != null) {
+              state = state.copyWith(clearError: true);
+            }
           }
         }
       }),
@@ -991,6 +1012,7 @@ class KromaController extends Notifier<KromaAppState> {
           return;
         }
 
+        _cancelLiveStartupWatchdog();
         state = state.copyWith(errorMessage: msg);
         if (state.playingChannel != null && isReconnectableStreamError(msg)) {
           _scheduleAutoReconnect();
@@ -2773,6 +2795,7 @@ class KromaController extends Notifier<KromaAppState> {
     await _persistActiveVodResume();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
+    _cancelLiveStartupWatchdog();
     _resetQualityRuntimeForNewStream();
     final epoch = ++_streamLoadEpoch;
     if (isSoftwareFallback) {
@@ -3284,6 +3307,7 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> exitVodToCatalog() async {
     _initialMetricsTimer?.cancel();
     _initialMetricsTimer = null;
+    _cancelLiveStartupWatchdog();
     final vod = state.playingVod;
     await _persistActiveVodResume();
     await player.pause();
@@ -3897,6 +3921,67 @@ class KromaController extends Notifier<KromaAppState> {
     await playChannel(channel, keepGuideOpen: true, selectedProgram: program);
   }
 
+  void _cancelLiveStartupWatchdog() {
+    _liveStartupWatchdogTimer?.cancel();
+    _liveStartupWatchdogTimer = null;
+  }
+
+  Future<void> _waitForMountedVideoFrame() async {
+    try {
+      final binding = WidgetsBinding.instance;
+      if (binding.rootElement == null) return;
+      binding.scheduleFrame();
+      await binding.endOfFrame.timeout(const Duration(milliseconds: 250));
+    } catch (_) {}
+  }
+
+  void _startLiveStartupWatchdog({
+    required int epoch,
+    required Channel channel,
+    required EpgProgram? program,
+    required bool isReconnect,
+  }) {
+    _cancelLiveStartupWatchdog();
+    if (!debugEnableLiveStartupWatchdog) return;
+    _liveStartupWatchdogTimer = Timer(liveStartupWatchdogTimeout, () {
+      _liveStartupWatchdogTimer = null;
+      if (_isDisposed ||
+          _streamLoadEpoch != epoch ||
+          state.playingChannel?.id != channel.id ||
+          state.playingVod != null) {
+        return;
+      }
+      final vp = player.state.videoParams;
+      if ((vp.w ?? 0) > 0 && (vp.h ?? 0) > 0) return;
+      if (!state.isBuffering &&
+          player.state.playing &&
+          player.state.position >= const Duration(seconds: 2)) {
+        return;
+      }
+      if (state.errorMessage != null) return;
+
+      if (!isReconnect && _reconnectAttempts == 0) {
+        _reconnectAttempts = 1;
+        showToast('La señal tarda en responder. Reintentando...');
+        unawaited(
+          playChannel(
+            channel,
+            keepGuideOpen: state.isGuideOpen,
+            selectedProgram: program,
+            isReconnect: true,
+          ),
+        );
+        return;
+      }
+
+      state = state.copyWith(
+        isBuffering: false,
+        errorMessage:
+            'No se pudo cargar la señal del canal. Pulsa Reintentar o elige otra señal.',
+      );
+    });
+  }
+
   Future<void> playChannel(
     Channel channel, {
     bool keepGuideOpen = false,
@@ -3905,9 +3990,12 @@ class KromaController extends Notifier<KromaAppState> {
     bool isSoftwareFallback = false,
   }) async {
     _vodExtraHeaders.clear();
-    await _persistActiveVodResume();
+    if (state.playingVod != null) {
+      await _persistActiveVodResume();
+    }
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
+    _cancelLiveStartupWatchdog();
     if (!isReconnect) {
       _reconnectAttempts = 0;
     }
@@ -3919,10 +4007,7 @@ class KromaController extends Notifier<KromaAppState> {
     _pendingResumeVodId = null;
     _pendingResumeSec = 0;
     final wasGuideOpen = state.isGuideOpen;
-
-    // Stop the previous media before exposing the new channel's loading surface.
-    await player.stop();
-    if (_streamLoadEpoch != epoch) return;
+    final wasInOtherSection = state.activeSection != AppSection.live;
 
     final prog =
         selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
@@ -3938,6 +4023,8 @@ class KromaController extends Notifier<KromaAppState> {
         state.playingChannel!.normalizedName == channel.normalizedName &&
         state.playingChannelVariants.isNotEmpty;
 
+    // Emit loading & fullscreen section state immediately before slow player
+    // stop/baseline awaits so UI mounts MODE B (Video) on the very first frame.
     state = state.copyWith(
       activeSection: AppSection.live,
       clearPlayingVod: true,
@@ -3993,6 +4080,9 @@ class KromaController extends Notifier<KromaAppState> {
       }),
     );
 
+    await player.stop();
+    if (_isDisposed || _streamLoadEpoch != epoch) return;
+
     await _waitForPlayerBaselineReady();
     if (_isDisposed || _streamLoadEpoch != epoch) return;
 
@@ -4016,16 +4106,29 @@ class KromaController extends Notifier<KromaAppState> {
     await _applySilentAutoQuality();
     if (_isDisposed || _streamLoadEpoch != epoch) return;
 
-    if (PlatformCapabilities.isAndroid && _hasVideoController) {
+    final shouldWaitAndroidSurface =
+        debugForceAndroidSurfaceWait ?? PlatformCapabilities.isAndroid;
+    final enteringFullscreenFromUi =
+        (wasGuideOpen || wasInOtherSection) && !state.isGuideOpen;
+    if (shouldWaitAndroidSurface) {
+      if (enteringFullscreenFromUi) {
+        await _waitForMountedVideoFrame();
+        if (_isDisposed || _streamLoadEpoch != epoch) return;
+      }
       try {
-        await videoController.platform.future
-            .timeout(const Duration(seconds: 4));
+        final waitOverride = debugWaitVideoPlatformOverride;
+        if (waitOverride != null) {
+          await waitOverride().timeout(const Duration(seconds: 4));
+        } else if (_hasVideoController) {
+          await videoController.platform.future
+              .timeout(const Duration(seconds: 4));
+        }
       } catch (e, st) {
         AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       }
       if (_isDisposed || _streamLoadEpoch != epoch) return;
-      if (wasGuideOpen && !state.isGuideOpen) {
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+      if (enteringFullscreenFromUi) {
+        await _waitForMountedVideoFrame();
       }
     }
     if (_isDisposed || _streamLoadEpoch != epoch) return;
@@ -4044,6 +4147,12 @@ class KromaController extends Notifier<KromaAppState> {
     );
     if (_isDisposed || _streamLoadEpoch != epoch) return;
     _scheduleInitialAndroidMetricsPoll(epoch);
+    _startLiveStartupWatchdog(
+      epoch: epoch,
+      channel: channel,
+      program: prog,
+      isReconnect: isReconnect,
+    );
   }
 
   Future<void> zapRelative(int delta) async {
@@ -4289,6 +4398,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (state.playingChannel == null) return;
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
+    _cancelLiveStartupWatchdog();
     _reconnectAttempts = 0;
     _resetQualityRuntimeForNewStream();
     _streamLoadEpoch++;
@@ -4563,6 +4673,7 @@ class KromaController extends Notifier<KromaAppState> {
     _epgRefreshTimer?.cancel();
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
+    _cancelLiveStartupWatchdog();
     _resumeSaveTimer?.cancel();
     _toastTimer?.cancel();
     _moviePeopleRefreshTimer?.cancel();

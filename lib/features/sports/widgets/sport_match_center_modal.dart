@@ -12,6 +12,23 @@ import '../sports_provider.dart';
 import '../../mobile/mobile_theme.dart';
 import 'sports_visual_widgets.dart';
 
+/// Typed result emitted by [SportMatchCenterDialog] and
+/// [SportMatchCenterMobileSheet] so callers trigger playback/search strictly
+/// after the modal route has popped cleanly.
+sealed class SportEventPickerResult {
+  const SportEventPickerResult();
+}
+
+final class SportEventPickerPlayChannel extends SportEventPickerResult {
+  final Channel channel;
+
+  const SportEventPickerPlayChannel(this.channel);
+}
+
+final class SportEventPickerSearch extends SportEventPickerResult {
+  const SportEventPickerSearch();
+}
+
 /// Broadcast Match Center dialog for Desktop / Android TV / Fire TV:
 /// two-column layout with the visual matchup, standings, and recent form on
 /// the left, and a flat, D-Pad-ready IPTV signal switcher on the right.
@@ -36,6 +53,25 @@ class SportMatchCenterDialog extends StatefulWidget {
 class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
   SportEventMatchContext? _matchContext;
   bool _loadingContext = false;
+  bool _didAct = false;
+
+  void _handleSelect(Channel channel) {
+    if (_didAct) return;
+    _didAct = true;
+    widget.onSelect(channel);
+  }
+
+  void _handleSearch() {
+    if (_didAct) return;
+    _didAct = true;
+    widget.onSearch();
+  }
+
+  void _handleClose() {
+    if (_didAct) return;
+    _didAct = true;
+    Navigator.of(context).pop();
+  }
 
   @override
   void initState() {
@@ -150,9 +186,9 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
               child: _SignalSwitcherPanel(
                 event: widget.event,
                 isMobile: false,
-                onSelect: widget.onSelect,
-                onSearch: widget.onSearch,
-                onClose: () => Navigator.of(context).pop(),
+                onSelect: _handleSelect,
+                onSearch: _handleSearch,
+                onClose: _handleClose,
               ),
             ),
           ),
@@ -181,7 +217,7 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
                 child: IconButton(
                   tooltip: 'Cerrar',
                   visualDensity: VisualDensity.compact,
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: _handleClose,
                   icon: const Icon(
                     Icons.close_rounded,
                     size: 19,
@@ -197,9 +233,9 @@ class _SportMatchCenterDialogState extends State<SportMatchCenterDialog> {
             isMobile: false,
             showHeaderClose: false,
             shrinkWrapList: true,
-            onSelect: widget.onSelect,
-            onSearch: widget.onSearch,
-            onClose: () => Navigator.of(context).pop(),
+            onSelect: _handleSelect,
+            onSearch: _handleSearch,
+            onClose: _handleClose,
           ),
         ],
       ),
@@ -232,6 +268,25 @@ class _SportMatchCenterMobileSheetState
     extends State<SportMatchCenterMobileSheet> {
   SportEventMatchContext? _matchContext;
   bool _loadingContext = false;
+  bool _didAct = false;
+
+  void _handleSelect(Channel channel) {
+    if (_didAct) return;
+    _didAct = true;
+    widget.onSelect(channel);
+  }
+
+  void _handleSearch() {
+    if (_didAct) return;
+    _didAct = true;
+    widget.onSearch();
+  }
+
+  void _handleClose() {
+    if (_didAct) return;
+    _didAct = true;
+    Navigator.of(context).pop();
+  }
 
   @override
   void initState() {
@@ -302,7 +357,7 @@ class _SportMatchCenterMobileSheetState
                     child: IconButton(
                       tooltip: 'Cerrar',
                       visualDensity: VisualDensity.compact,
-                      onPressed: () => Navigator.of(context).pop(),
+                      onPressed: _handleClose,
                       icon: const Icon(
                         Icons.close_rounded,
                         size: 19,
@@ -318,9 +373,9 @@ class _SportMatchCenterMobileSheetState
                 isMobile: true,
                 showHeaderClose: false,
                 shrinkWrapList: true,
-                onSelect: widget.onSelect,
-                onSearch: widget.onSearch,
-                onClose: () => Navigator.of(context).pop(),
+                onSelect: _handleSelect,
+                onSearch: _handleSearch,
+                onClose: _handleClose,
               ),
             ],
           ),
