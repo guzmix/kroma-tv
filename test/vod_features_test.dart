@@ -348,13 +348,38 @@ void main() {
         isFalse,
       );
       expect(
-        withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 30)),
+        withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 10)),
         isTrue,
+      );
+      expect(
+        withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 14)),
+        isTrue,
+      );
+      expect(
+        withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 15)),
+        isFalse,
+      );
+      expect(
+        withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 30)),
+        isFalse,
       );
       expect(
         withIntroAndOutro.shouldShowSkipIntro(const Duration(seconds: 90)),
         isFalse,
       );
+
+      // Short intros (< 5s) must still respect their own end cutoff
+      const shortIntro = EpisodeSegments(
+        intro: SegmentInterval(
+          start: Duration(seconds: 10),
+          end: Duration(seconds: 13),
+        ),
+        source: 'introdb',
+      );
+      expect(shortIntro.shouldShowSkipIntro(const Duration(seconds: 10)), isTrue);
+      expect(shortIntro.shouldShowSkipIntro(const Duration(seconds: 11)), isTrue);
+      expect(shortIntro.shouldShowSkipIntro(const Duration(seconds: 12)), isFalse);
+      expect(shortIntro.shouldShowSkipIntro(const Duration(seconds: 13)), isFalse);
 
       expect(
         withIntroAndOutro.shouldShowNextEpisode(

@@ -135,7 +135,10 @@ class _NoopSportsNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => SportsScheduleState();
 
   @override
-  Future<void> ensureLoaded({bool fullWeek = true}) async {}
+  Future<void> ensureLoaded({
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {}
 }
 
 const _samplePlaylist = PlaylistSource(

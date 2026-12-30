@@ -2140,7 +2140,9 @@ void main() {
         final moviesGate = Completer<void>();
         final seriesGate = Completer<void>();
         final sportsGate = Completer<void>();
+        final newsGate = Completer<void>();
         final liveMoviesGate = Completer<void>();
+        final engineGate = Completer<void>();
 
         final ctrl = _SplashStubKromaController(
           KromaAppState(
@@ -2149,8 +2151,10 @@ void main() {
           ),
           moviesFuture: () => moviesGate.future,
           seriesFuture: () => seriesGate.future,
+          engineFuture: () => engineGate.future,
         );
         final sports = _SplashStubSportsNotifier(() => sportsGate.future);
+        final news = _SplashStubSportsNewsNotifier(() => newsGate.future);
         final liveMovies = _SplashStubLiveMoviesNotifier(
           (awaitEnrich) => liveMoviesGate.future,
         );
@@ -2160,6 +2164,7 @@ void main() {
             overrides: [
               kromaControllerProvider.overrideWith(() => ctrl),
               sportsScheduleProvider.overrideWith(() => sports),
+              sportsNewsProvider.overrideWith(() => news),
               homeLiveMoviesProvider.overrideWith(() => liveMovies),
             ],
             child: const MaterialApp(
@@ -2199,7 +2204,11 @@ void main() {
         expect(find.text('HOME_READY'), findsNothing);
         expect(ctrl.moviesCalls, 1);
         expect(ctrl.seriesCalls, 1);
+        expect(ctrl.engineReadyCalls, 1);
         expect(sports.ensureCalls, 1);
+        expect(sports.lastFullWeek, isTrue);
+        expect(sports.lastAwaitFresh, isTrue);
+        expect(news.ensureCalls, 1);
         expect(liveMovies.ensureCalls, 1);
         expect(liveMovies.lastAwaitEnrichment, isTrue);
 
@@ -2207,7 +2216,9 @@ void main() {
         moviesGate.complete();
         seriesGate.complete();
         sportsGate.complete();
+        newsGate.complete();
         liveMoviesGate.complete();
+        engineGate.complete();
         await tester.pump();
         await tester.pumpAndSettle();
 
@@ -2226,6 +2237,7 @@ void main() {
           ),
         );
         final sports = _SplashStubSportsNotifier(() async {});
+        final news = _SplashStubSportsNewsNotifier(() async {});
         final liveMovies = _SplashStubLiveMoviesNotifier((_) async {});
 
         await tester.pumpWidget(
@@ -2233,6 +2245,7 @@ void main() {
             overrides: [
               kromaControllerProvider.overrideWith(() => ctrl),
               sportsScheduleProvider.overrideWith(() => sports),
+              sportsNewsProvider.overrideWith(() => news),
               homeLiveMoviesProvider.overrideWith(() => liveMovies),
             ],
             child: const MaterialApp(
@@ -2258,7 +2271,9 @@ void main() {
         expect(ctrl.moviesCalls, 0);
         expect(ctrl.seriesCalls, 0);
         expect(sports.ensureCalls, 0);
+        expect(news.ensureCalls, 0);
         expect(liveMovies.ensureCalls, 0);
+        expect(ctrl.engineReadyCalls, 0);
       },
     );
 
@@ -2280,6 +2295,7 @@ void main() {
           ),
         );
         final sports = _SplashStubSportsNotifier(() => hangingSports.future);
+        final news = _SplashStubSportsNewsNotifier(() async {});
         final liveMovies = _SplashStubLiveMoviesNotifier((_) async {});
 
         await tester.pumpWidget(
@@ -2287,6 +2303,7 @@ void main() {
             overrides: [
               kromaControllerProvider.overrideWith(() => ctrl),
               sportsScheduleProvider.overrideWith(() => sports),
+              sportsNewsProvider.overrideWith(() => news),
               homeLiveMoviesProvider.overrideWith(() => liveMovies),
             ],
             child: const MaterialApp(
@@ -2318,13 +2335,16 @@ class _SplashStubKromaController extends KromaController {
   final KromaAppState initial;
   final Future<void> Function()? moviesFuture;
   final Future<void> Function()? seriesFuture;
+  final Future<void> Function()? engineFuture;
   int moviesCalls = 0;
   int seriesCalls = 0;
+  int engineReadyCalls = 0;
 
   _SplashStubKromaController(
     this.initial, {
     this.moviesFuture,
     this.seriesFuture,
+    this.engineFuture,
   });
 
   @override
@@ -2337,6 +2357,14 @@ class _SplashStubKromaController extends KromaController {
 
   void setTestState(KromaAppState next) {
     state = next;
+  }
+
+  @override
+  Future<void> ensurePlayerEngineReady() async {
+    engineReadyCalls++;
+    if (engineFuture != null) {
+      await engineFuture!();
+    }
   }
 
   @override
@@ -2369,6 +2397,9 @@ class _SplashStubKromaController extends KromaController {
 class _SplashStubSportsNotifier extends SportsScheduleNotifier {
   final Future<void> Function() onEnsure;
   int ensureCalls = 0;
+  bool? lastFullWeek;
+  bool? lastAwaitFresh;
+  bool _freshFullWeek = false;
 
   _SplashStubSportsNotifier(this.onEnsure);
 
@@ -2376,9 +2407,39 @@ class _SplashStubSportsNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => SportsScheduleState();
 
   @override
-  Future<void> ensureLoaded({bool fullWeek = true}) async {
+  bool hasFreshData({bool fullWeek = true}) => _freshFullWeek;
+
+  @override
+  Future<void> ensureLoaded({
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {
+    ensureCalls++;
+    lastFullWeek = fullWeek;
+    lastAwaitFresh = awaitFresh;
+    await onEnsure();
+    if (fullWeek) _freshFullWeek = true;
+  }
+}
+
+class _SplashStubSportsNewsNotifier extends SportsNewsNotifier {
+  final Future<void> Function() onEnsure;
+  int ensureCalls = 0;
+  bool _fresh = false;
+
+  _SplashStubSportsNewsNotifier(this.onEnsure);
+
+  @override
+  SportsNewsState build() => const SportsNewsState();
+
+  @override
+  bool get hasFreshData => _fresh;
+
+  @override
+  Future<void> ensureLoaded() async {
     ensureCalls++;
     await onEnsure();
+    _fresh = true;
   }
 }
 

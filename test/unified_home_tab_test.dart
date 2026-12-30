@@ -110,10 +110,17 @@ class _StaticSportsNotifier extends SportsScheduleNotifier {
   SportsScheduleState build() => initial;
 
   @override
-  Future<void> ensureLoaded({bool fullWeek = true}) async {}
+  Future<void> ensureLoaded({
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {}
 
   @override
-  Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {}
+  Future<void> refresh({
+    bool forceApi = true,
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {}
 }
 
 class _StaticLiveMoviesNotifier extends HomeLiveMoviesNotifier {
