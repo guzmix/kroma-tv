@@ -8,6 +8,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/models/subtitle_settings.dart';
 import '../../data/models/vod_item.dart';
 import '../../data/services/app_update_service.dart';
 import '../../player/iptv_player_controller.dart';
@@ -32,7 +33,12 @@ import 'widgets/vod_segment_overlay.dart';
 import 'widgets/volume_scroll_listener.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
-  const PlayerScreen({super.key});
+  final ValueChanged<EdgeInsets>? debugOnSubtitlePaddingApplied;
+
+  const PlayerScreen({
+    super.key,
+    this.debugOnSubtitlePaddingApplied,
+  });
 
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
@@ -65,6 +71,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final FocusNode _sportsTabNode = FocusNode(debugLabel: 'SportsTab');
   final FocusNode _liveGuideNode = FocusNode(debugLabel: 'LiveGuideSurface');
   final FocusNode _vodBodyNode = FocusNode(debugLabel: 'VodBodyGroup');
+  final HomeFocusHandle _homeFocusHandle = HomeFocusHandle();
   final VodCatalogFocusHandle _vodFocusHandle = VodCatalogFocusHandle();
   final ValueNotifier<double> _headerScrollProgress =
       ValueNotifier<double>(0.0);
@@ -152,10 +159,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       key == LogicalKeyboardKey.mediaRewind ||
       key == LogicalKeyboardKey.mediaTrackPrevious;
 
+  void _syncSubtitlePadding() {
+    if (!mounted) return;
+    final s = ref.read(kromaControllerProvider);
+    final next = s.subtitleSettings.effectivePadding(
+      isVod: s.playingVod != null,
+      osdVisible: _osdVisibleNotifier.value,
+      osdBottomClearance: SubtitleSettings.desktopOsdBottomClearance,
+    );
+    _videoKey.currentState?.setSubtitleViewPadding(next);
+    widget.debugOnSubtitlePaddingApplied?.call(next);
+  }
+
   @override
   void initState() {
     super.initState();
+    _osdVisibleNotifier.addListener(_syncSubtitlePadding);
     _kickOsdTimer();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSubtitlePadding());
     _headerBarNode.addListener(_onHeaderFocusChanged);
     _requestInitialHomeFocusIfNeeded();
     _startupUpdateTimer = Timer(
@@ -188,6 +209,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   void dispose() {
+    _osdVisibleNotifier.removeListener(_syncSubtitlePadding);
     _headerBarNode.removeListener(_onHeaderFocusChanged);
     if (_windowListenerId != null) {
       try {
@@ -374,9 +396,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final visible = allFocusable
         .where((n) => n.rect.width > 0 && n.rect.height > 0)
         .toList();
-    final target = visible.isNotEmpty ? visible.first : allFocusable.first;
-    target.requestFocus();
+    if (visible.isNotEmpty) {
+      visible.sort((a, b) {
+        final dy = a.rect.top - b.rect.top;
+        if (dy.abs() > 8.0) return dy < 0 ? -1 : 1;
+        return a.rect.left.compareTo(b.rect.left);
+      });
+      visible.first.requestFocus();
+      return true;
+    }
+    allFocusable.first.requestFocus();
     return true;
+  }
+
+  bool _focusActiveNonLiveBody() {
+    final section = ref.read(kromaControllerProvider).activeSection;
+    if (section == AppSection.home && _homeFocusHandle.focusHero()) {
+      return true;
+    }
+    if ((section == AppSection.movies || section == AppSection.series) &&
+        _vodFocusHandle.focusHero()) {
+      return true;
+    }
+    return _focusFirstVodChild();
   }
 
   void _kickOsdTimer({
@@ -424,7 +466,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (section == AppSection.live) {
         _focusLiveGuide();
       } else {
-        _focusFirstVodChild();
+        _focusActiveNonLiveBody();
       }
     });
   }
@@ -812,7 +854,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (state.activeSection == AppSection.live) {
           _focusLiveGuide();
         } else {
-          _focusFirstVodChild();
+          _focusActiveNonLiveBody();
         }
       } else {
         _focusHeaderBar();
@@ -853,7 +895,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (key == LogicalKeyboardKey.digit1 && !isRepeat) {
       ctrl.setActiveSection(AppSection.home);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusFirstVodChild();
+        if (mounted) _focusActiveNonLiveBody();
       });
       return KeyEventResult.handled;
     }
@@ -874,14 +916,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (key == LogicalKeyboardKey.digit4 && !isRepeat) {
       ctrl.setActiveSection(AppSection.movies);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusFirstVodChild();
+        if (mounted) _focusActiveNonLiveBody();
       });
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.digit5 && !isRepeat) {
       ctrl.setActiveSection(AppSection.series);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _focusFirstVodChild();
+        if (mounted) _focusActiveNonLiveBody();
       });
       return KeyEventResult.handled;
     }
@@ -903,7 +945,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             key == LogicalKeyboardKey.arrowUp ||
             key == LogicalKeyboardKey.arrowLeft ||
             key == LogicalKeyboardKey.arrowRight)) {
-      if (_focusFirstVodChild()) {
+      if (_focusActiveNonLiveBody()) {
         return KeyEventResult.handled;
       }
     }
@@ -954,10 +996,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _focusLiveGuide();
         return KeyEventResult.handled;
       }
-      final focusedVodHero = (state.activeSection == AppSection.movies ||
-              state.activeSection == AppSection.series) &&
-          _vodFocusHandle.focusHero();
-      if (focusedVodHero || _focusFirstVodChild()) {
+      if (_focusActiveNonLiveBody()) {
         return KeyEventResult.handled;
       }
     }
@@ -1240,17 +1279,29 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           pendingSearchQuery: s.pendingSearchQuery,
           pendingSearchLiveOnly: s.pendingSearchLiveOnly,
           hasActivePlayback: s.hasActivePlayback,
+          isPlayingVod: s.playingVod != null,
           subtitleSettings: s.subtitleSettings,
         ),
       ),
     );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    ref.listen<EdgeInsets>(
-      kromaControllerProvider.select((s) => s.subtitleSettings.padding),
+    ref.listen<({EdgeInsets padding, bool isVod, bool isGuideOpen})>(
+      kromaControllerProvider.select(
+        (s) => (
+          padding: s.subtitleSettings.padding,
+          isVod: s.playingVod != null,
+          isGuideOpen: s.isGuideOpen,
+        ),
+      ),
       (previous, next) {
         if (previous != next) {
-          _videoKey.currentState?.setSubtitleViewPadding(next);
+          _syncSubtitlePadding();
+          if (previous?.isGuideOpen == true && !next.isGuideOpen) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              _syncSubtitlePadding();
+            });
+          }
         }
       },
     );
@@ -1342,6 +1393,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           child: UnifiedHomeView(
             isMobile: false,
             topOverlayInset: overlayTopBar ? 56.0 : 0.0,
+            focusHandle: _homeFocusHandle,
             onFocusHeader: _focusHeaderBar,
             onPlayChannel: (ch) {
               unawaited(
@@ -1562,7 +1614,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                     onDoubleTap: _toggleOsFullscreen,
                     child: Container(
                       color: Colors.black,
-                      child: layout.hasActivePlayback
+                      child: layout.hasActivePlayback && ctrl.hasVideoController
                           ? RepaintBoundary(
                               child: Video(
                                 key: _videoKey,
@@ -1570,7 +1622,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 controls: NoVideoControls,
                                 fill: Colors.black,
                                 subtitleViewConfiguration: layout.subtitleSettings
-                                    .toSubtitleViewConfiguration(),
+                                    .toSubtitleViewConfiguration(
+                                  isVod: layout.isPlayingVod,
+                                  osdVisible: _osdVisibleNotifier.value,
+                                  osdBottomClearance:
+                                      SubtitleSettings.desktopOsdBottomClearance,
+                                ),
                               ),
                             )
                           : const SizedBox.shrink(),

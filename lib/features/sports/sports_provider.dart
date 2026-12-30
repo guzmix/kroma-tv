@@ -59,14 +59,15 @@ class SportsNewsNotifier extends Notifier<SportsNewsState> {
   @override
   SportsNewsState build() => const SportsNewsState();
 
+  bool get hasFreshData =>
+      !state.isLoading &&
+      state.items.isNotEmpty &&
+      state.lastUpdatedUtc != null &&
+      DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
+          const Duration(minutes: 10);
+
   Future<void> ensureLoaded() async {
-    if (state.isLoading) return;
-    if (state.items.isNotEmpty &&
-        state.lastUpdatedUtc != null &&
-        DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
-            const Duration(minutes: 10)) {
-      return;
-    }
+    if (state.isLoading || hasFreshData) return;
     await refresh(force: false);
   }
 
@@ -298,6 +299,19 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
   int? _loadedPlaylistId;
   bool _hasLoadedOnce = false;
   bool _loadedFullWeek = false;
+  DateTime? _lastLoadCompletedAtUtc;
+
+  bool hasFreshData({bool fullWeek = true}) {
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    final freshnessAnchor = _lastLoadCompletedAtUtc ?? state.lastUpdatedUtc;
+    return _hasLoadedOnce &&
+        _loadedPlaylistId == activePlId &&
+        (!fullWeek || _loadedFullWeek) &&
+        !state.isLoading &&
+        freshnessAnchor != null &&
+        DateTime.now().toUtc().difference(freshnessAnchor) <
+            const Duration(minutes: 3);
+  }
 
   @override
   SportsScheduleState build() {
@@ -333,21 +347,25 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         : state.copyWith(selectedDay: normalized);
   }
 
-  Future<void> ensureLoaded({bool fullWeek = true}) async {
-    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
-    if (_hasLoadedOnce &&
-        _loadedPlaylistId == activePlId &&
-        (!fullWeek || _loadedFullWeek) &&
-        !state.isLoading &&
-        state.lastUpdatedUtc != null &&
-        DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
-            const Duration(minutes: 3)) {
+  Future<void> ensureLoaded({
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {
+    if (hasFreshData(fullWeek: fullWeek)) {
       return;
     }
-    await refresh(forceApi: false, fullWeek: fullWeek);
+    await refresh(
+      forceApi: false,
+      fullWeek: fullWeek,
+      awaitFresh: awaitFresh,
+    );
   }
 
-  Future<void> refresh({bool forceApi = true, bool fullWeek = true}) async {
+  Future<void> refresh({
+    bool forceApi = true,
+    bool fullWeek = true,
+    bool awaitFresh = false,
+  }) async {
     final token = ++_loadToken;
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
     final repo = ref.read(iptvRepositoryProvider);
@@ -395,7 +413,11 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
           emittedCached = true;
           _hasLoadedOnce = true;
           _loadedPlaylistId = activePlId;
-          _loadedFullWeek = fullWeek;
+          _loadedFullWeek = _loadedFullWeek || fullWeek;
+          final cacheAge = nowUtc.difference(cachedSnap.fetchedAtUtc);
+          if (!forceApi && cacheAge < service.cacheTtl) {
+            _lastLoadCompletedAtUtc = nowUtc;
+          }
           state = state.copyWith(
             isLoading: false,
             events: cachedSnap.events,
@@ -403,7 +425,6 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
             apiAvailable: cachedSnap.apiAvailable,
             clearError: true,
           );
-          final cacheAge = nowUtc.difference(cachedSnap.fetchedAtUtc);
           if (!forceApi && cacheAge < service.cacheTtl) {
             return;
           }
@@ -421,7 +442,8 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
 
           _hasLoadedOnce = true;
           _loadedPlaylistId = activePlId;
-          _loadedFullWeek = fullWeek;
+          _loadedFullWeek = _loadedFullWeek || fullWeek;
+          _lastLoadCompletedAtUtc = DateTime.now().toUtc();
           final keepCachedOnOffline =
               !snap.apiAvailable && emittedCached && state.events.isNotEmpty;
           state = state.copyWith(
@@ -472,7 +494,7 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         }
       }
 
-      if (emittedCached && !forceApi) {
+      if (emittedCached && !forceApi && !awaitFresh) {
         unawaited(fetchFresh());
       } else {
         await fetchFresh();

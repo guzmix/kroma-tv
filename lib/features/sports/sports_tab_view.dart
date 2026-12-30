@@ -53,12 +53,14 @@ class _SportsTabViewState extends ConsumerState<SportsTabView> {
     if (widget.autoLoad) {
       Future.microtask(() {
         if (!mounted) return;
-        unawaited(
-          ref.read(sportsScheduleProvider.notifier).ensureLoaded(fullWeek: true),
-        );
-        unawaited(
-          ref.read(sportsNewsProvider.notifier).ensureLoaded(),
-        );
+        final scheduleNotifier = ref.read(sportsScheduleProvider.notifier);
+        if (!scheduleNotifier.hasFreshData(fullWeek: true)) {
+          unawaited(scheduleNotifier.ensureLoaded(fullWeek: true));
+        }
+        final newsNotifier = ref.read(sportsNewsProvider.notifier);
+        if (!newsNotifier.hasFreshData) {
+          unawaited(newsNotifier.ensureLoaded());
+        }
       });
     }
   }
@@ -1702,8 +1704,9 @@ Future<void> showSportEventChannelPicker(
   required ValueChanged<String> onSearchChannel,
   SportEventMatchContext? initialContextOverride,
 }) async {
+  final SportEventPickerResult? result;
   if (isMobile) {
-    await showModalBottomSheet<void>(
+    result = await showModalBottomSheet<SportEventPickerResult>(
       context: context,
       backgroundColor: MobileColors.canvas,
       clipBehavior: Clip.antiAlias,
@@ -1714,33 +1717,32 @@ Future<void> showSportEventChannelPicker(
       builder: (sheetCtx) => SportMatchCenterMobileSheet(
         event: event,
         initialContextOverride: initialContextOverride,
-        onSelect: (ch) {
-          Navigator.of(sheetCtx).pop();
-          onPlayChannel(ch);
-        },
-        onSearch: () {
-          Navigator.of(sheetCtx).pop();
-          onSearchChannel(event.searchQuery);
-        },
+        onSelect: (ch) =>
+            Navigator.of(sheetCtx).pop(SportEventPickerPlayChannel(ch)),
+        onSearch: () =>
+            Navigator.of(sheetCtx).pop(const SportEventPickerSearch()),
       ),
     );
-    return;
+  } else {
+    result = await showDialog<SportEventPickerResult>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.76),
+      builder: (dialogCtx) => SportMatchCenterDialog(
+        event: event,
+        initialContextOverride: initialContextOverride,
+        onSelect: (ch) =>
+            Navigator.of(dialogCtx).pop(SportEventPickerPlayChannel(ch)),
+        onSearch: () =>
+            Navigator.of(dialogCtx).pop(const SportEventPickerSearch()),
+      ),
+    );
   }
 
-  await showDialog<void>(
-    context: context,
-    barrierColor: Colors.black.withValues(alpha: 0.76),
-    builder: (dialogCtx) => SportMatchCenterDialog(
-      event: event,
-      initialContextOverride: initialContextOverride,
-      onSelect: (ch) {
-        Navigator.of(dialogCtx).pop();
-        onPlayChannel(ch);
-      },
-      onSearch: () {
-        Navigator.of(dialogCtx).pop();
-        onSearchChannel(event.searchQuery);
-      },
-    ),
-  );
+  if (!context.mounted || result == null) return;
+  switch (result) {
+    case SportEventPickerPlayChannel(:final channel):
+      onPlayChannel(channel);
+    case SportEventPickerSearch():
+      onSearchChannel(event.searchQuery);
+  }
 }

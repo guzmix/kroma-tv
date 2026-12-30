@@ -83,6 +83,17 @@ class _HomePalette {
   }
 }
 
+/// Focus & scroll control handle for [UnifiedHomeView] (mirrors
+/// [VodCatalogFocusHandle]) so [PlayerScreen] can deterministically land focus
+/// on the active Hero CTA and scroll back to top (`0.0`).
+class HomeFocusHandle {
+  bool Function()? _focusHero;
+  VoidCallback? _scrollToTop;
+
+  bool focusHero() => _focusHero?.call() ?? false;
+  void scrollToTop() => _scrollToTop?.call();
+}
+
 /// Unified Live-First Home view ("En Emisión") shared across Android Mobile,
 /// Windows Desktop, and Android TV. Uses lazy slivers with section-isolated
 /// Riverpod subscriptions and a rotating canvas-blended Hero carousel.
@@ -90,6 +101,7 @@ class UnifiedHomeView extends ConsumerStatefulWidget {
   final bool isMobile;
   final bool autoLoad;
   final double topOverlayInset;
+  final HomeFocusHandle? focusHandle;
   final VoidCallback? onFocusHeader;
   final ValueChanged<Channel> onPlayChannel;
   final ValueChanged<String> onSearchChannel;
@@ -107,6 +119,7 @@ class UnifiedHomeView extends ConsumerStatefulWidget {
     required this.isMobile,
     this.autoLoad = true,
     this.topOverlayInset = 0.0,
+    this.focusHandle,
     this.onFocusHeader,
     required this.onPlayChannel,
     required this.onSearchChannel,
@@ -125,28 +138,184 @@ class UnifiedHomeView extends ConsumerStatefulWidget {
 }
 
 class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
+  final ScrollController _scrollCtrl = ScrollController();
+  final FocusNode _continueWatchingSectionNode = FocusNode(
+    debugLabel: 'HomeContinueWatchingSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _sportsSectionNode = FocusNode(
+    debugLabel: 'HomeSportsSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _liveMoviesSectionNode = FocusNode(
+    debugLabel: 'HomeLiveMoviesSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _liveChannelsSectionNode = FocusNode(
+    debugLabel: 'HomeLiveChannelsSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _latestQualitySectionNode = FocusNode(
+    debugLabel: 'HomeLatestQualitySection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _topMoviesSectionNode = FocusNode(
+    debugLabel: 'HomeTopMoviesSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final FocusNode _topSeriesSectionNode = FocusNode(
+    debugLabel: 'HomeTopSeriesSection',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  late final List<FocusNode> _belowHeroSectionNodes = [
+    _continueWatchingSectionNode,
+    _sportsSectionNode,
+    _liveMoviesSectionNode,
+    _liveChannelsSectionNode,
+    _latestQualitySectionNode,
+    _topMoviesSectionNode,
+    _topSeriesSectionNode,
+  ];
+  bool Function()? _focusHeroCta;
   Timer? _deferredLiveMoviesTimer;
+
+  void _attachFocusHandle(HomeFocusHandle? handle) {
+    if (handle == null) return;
+    handle._focusHero = _focusHero;
+    handle._scrollToTop = _scrollToTop;
+  }
+
+  void _detachFocusHandle(HomeFocusHandle? handle) {
+    if (handle == null) return;
+    if (handle._focusHero == _focusHero) handle._focusHero = null;
+    if (handle._scrollToTop == _scrollToTop) handle._scrollToTop = null;
+  }
+
+  void _scrollToTop() {
+    if (!_scrollCtrl.hasClients || _scrollCtrl.offset <= 0.5) return;
+    final disableAnim = mounted && MediaQuery.disableAnimationsOf(context);
+    if (disableAnim) {
+      _scrollCtrl.jumpTo(0.0);
+    } else {
+      unawaited(
+        _scrollCtrl.animateTo(
+          0.0,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  void _handleFocusHeader() {
+    _scrollToTop();
+    widget.onFocusHeader?.call();
+  }
+
+  List<FocusNode> _visibleFocusablesIn(FocusNode container) {
+    return container.descendants
+        .where(
+          (n) =>
+              n is! FocusScopeNode &&
+              n.canRequestFocus &&
+              !n.skipTraversal &&
+              n.context != null &&
+              n.rect.width > 0 &&
+              n.rect.height > 0,
+        )
+        .toList();
+  }
+
+  bool _focusFirstItemInSection(FocusNode sectionNode) {
+    final visible = _visibleFocusablesIn(sectionNode);
+    if (visible.isEmpty) return false;
+    // Prefer leftmost rail card over top-right "Ver todo" header action.
+    visible.sort((a, b) {
+      final dx = a.rect.left - b.rect.left;
+      if (dx.abs() > 16.0) return dx < 0 ? -1 : 1;
+      return a.rect.top.compareTo(b.rect.top);
+    });
+    visible.first.requestFocus();
+    return true;
+  }
+
+  bool _focusFirstBelowHero() {
+    for (final sectionNode in _belowHeroSectionNodes) {
+      if (_focusFirstItemInSection(sectionNode)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _isFirstVisibleBelowHeroSection(FocusNode targetSection) {
+    for (final sectionNode in _belowHeroSectionNodes) {
+      if (sectionNode == targetSection) return true;
+      if (_visibleFocusablesIn(sectionNode).isNotEmpty) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  bool _focusHero() {
+    _scrollToTop();
+    if (_focusHeroCta?.call() == true) {
+      return true;
+    }
+    return _focusFirstBelowHero();
+  }
+
+  Widget _wrapBelowHeroSection(FocusNode sectionNode, Widget child) {
+    if (widget.isMobile) return child;
+    return Focus(
+      focusNode: sectionNode,
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, event) {
+        if (event is KeyDownEvent &&
+            event.logicalKey == LogicalKeyboardKey.arrowUp &&
+            _isFirstVisibleBelowHeroSection(sectionNode)) {
+          _scrollToTop();
+          if (_focusHeroCta?.call() == true) {
+            return KeyEventResult.handled;
+          }
+          widget.onFocusHeader?.call();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: child,
+    );
+  }
 
   @override
   void initState() {
     super.initState();
+    _attachFocusHandle(widget.focusHandle);
     if (widget.autoLoad) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         final ctrl = ref.read(kromaControllerProvider.notifier);
         final nowUtc = DateTime.now().toUtc();
 
-        final sportsState = ref.read(sportsScheduleProvider);
-        final sportsFresh = !sportsState.isLoading &&
-            sportsState.lastUpdatedUtc != null &&
-            nowUtc.difference(sportsState.lastUpdatedUtc!) <
-                const Duration(minutes: 3);
-        if (!sportsFresh) {
-          unawaited(
-            ref
-                .read(sportsScheduleProvider.notifier)
-                .ensureLoaded(fullWeek: false),
-          );
+        final sportsNotifier = ref.read(sportsScheduleProvider.notifier);
+        if (!sportsNotifier.hasFreshData(fullWeek: false)) {
+          final sportsState = ref.read(sportsScheduleProvider);
+          final sportsFresh = !sportsState.isLoading &&
+              sportsState.lastUpdatedUtc != null &&
+              nowUtc.difference(sportsState.lastUpdatedUtc!) <
+                  const Duration(minutes: 3);
+          if (!sportsFresh) {
+            unawaited(sportsNotifier.ensureLoaded(fullWeek: false));
+          }
         }
 
         unawaited(
@@ -188,8 +357,22 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
   }
 
   @override
+  void didUpdateWidget(covariant UnifiedHomeView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusHandle != widget.focusHandle) {
+      _detachFocusHandle(oldWidget.focusHandle);
+      _attachFocusHandle(widget.focusHandle);
+    }
+  }
+
+  @override
   void dispose() {
+    _detachFocusHandle(widget.focusHandle);
     _deferredLiveMoviesTimer?.cancel();
+    _scrollCtrl.dispose();
+    for (final node in _belowHeroSectionNodes) {
+      node.dispose();
+    }
     super.dispose();
   }
 
@@ -255,6 +438,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
 
     final scrollView = CustomScrollView(
       key: const Key('unified_home_scroll'),
+      controller: _scrollCtrl,
       scrollCacheExtent: PlatformCapabilities.isAndroidTv
           ? const ScrollCacheExtent.pixels(100)
           : null,
@@ -268,7 +452,10 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
             isMobile: widget.isMobile,
             topOverlayInset: widget.topOverlayInset,
             palette: palette,
-            onFocusHeader: widget.onFocusHeader,
+            onFocusHeader: _handleFocusHeader,
+            onMoveDown: _focusFirstBelowHero,
+            onHeroFocused: _scrollToTop,
+            onRegisterFocusHero: (fn) => _focusHeroCta = fn,
             onPlaySport: _handleSportAction,
             onTuneChannel: widget.onPlayChannel,
             onSelectMovie: widget.onSelectMovie,
@@ -279,77 +466,98 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
 
         // 1. Seguir viendo (isolated rebuilds)
         SliverToBoxAdapter(
-          child: _HomeContinueWatchingSection(
-            isMobile: widget.isMobile,
-            autoLoad: widget.autoLoad,
-            palette: palette,
-            onResumeVod: widget.onResumeVod,
-            onSelectMovie: widget.onSelectMovie,
-            onSelectSeries: widget.onSelectSeries,
+          child: _wrapBelowHeroSection(
+            _continueWatchingSectionNode,
+            _HomeContinueWatchingSection(
+              isMobile: widget.isMobile,
+              autoLoad: widget.autoLoad,
+              palette: palette,
+              onResumeVod: widget.onResumeVod,
+              onSelectMovie: widget.onSelectMovie,
+              onSelectSeries: widget.onSelectSeries,
+            ),
           ),
         ),
 
         // 2. Deportes en directo y hoy (isolated rebuilds)
         SliverToBoxAdapter(
-          child: _HomeSportsSection(
-            isMobile: widget.isMobile,
-            palette: palette,
-            onPlaySport: _handleSportAction,
-            onSeeAllSports: widget.onSeeAllSports,
+          child: _wrapBelowHeroSection(
+            _sportsSectionNode,
+            _HomeSportsSection(
+              isMobile: widget.isMobile,
+              palette: palette,
+              onPlaySport: _handleSportAction,
+              onSeeAllSports: widget.onSeeAllSports,
+            ),
           ),
         ),
 
         // 3. Películas ahora en tus canales TV (isolated rebuilds)
         SliverToBoxAdapter(
-          child: _HomeLiveMoviesSection(
-            isMobile: widget.isMobile,
-            palette: palette,
-            onPlayChannel: widget.onPlayChannel,
-            onSeeAllTv: widget.onSeeAllTv,
+          child: _wrapBelowHeroSection(
+            _liveMoviesSectionNode,
+            _HomeLiveMoviesSection(
+              isMobile: widget.isMobile,
+              palette: palette,
+              onPlayChannel: widget.onPlayChannel,
+              onSeeAllTv: widget.onSeeAllTv,
+            ),
           ),
         ),
 
         // 4. Tus canales en directo — deduplicados por orden de grupos IPTV
         SliverToBoxAdapter(
-          child: _HomeLiveChannelsSection(
-            isMobile: widget.isMobile,
-            palette: palette,
-            onPlayChannel: widget.onPlayChannel,
-            onSeeAllTv: widget.onSeeAllTv,
+          child: _wrapBelowHeroSection(
+            _liveChannelsSectionNode,
+            _HomeLiveChannelsSection(
+              isMobile: widget.isMobile,
+              palette: palette,
+              onPlayChannel: widget.onPlayChannel,
+              onSeeAllTv: widget.onSeeAllTv,
+            ),
           ),
         ),
 
         // 5. Últimas novedades curadas (películas + series de calidad)
         SliverToBoxAdapter(
-          child: _HomeLatestQualitySection(
-            isMobile: widget.isMobile,
-            autoLoad: widget.autoLoad,
-            palette: palette,
-            onSelectMovie: widget.onSelectMovie,
-            onSelectSeries: widget.onSelectSeries,
-            onSeeAllMovies: widget.onSeeAllMovies,
+          child: _wrapBelowHeroSection(
+            _latestQualitySectionNode,
+            _HomeLatestQualitySection(
+              isMobile: widget.isMobile,
+              autoLoad: widget.autoLoad,
+              palette: palette,
+              onSelectMovie: widget.onSelectMovie,
+              onSelectSeries: widget.onSelectSeries,
+              onSeeAllMovies: widget.onSeeAllMovies,
+            ),
           ),
         ),
 
         // 6. Películas en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
-          child: _HomeTopMoviesSection(
-            isMobile: widget.isMobile,
-            autoLoad: widget.autoLoad,
-            palette: palette,
-            onSelectMovie: widget.onSelectMovie,
-            onSeeAllMovies: widget.onSeeAllMovies,
+          child: _wrapBelowHeroSection(
+            _topMoviesSectionNode,
+            _HomeTopMoviesSection(
+              isMobile: widget.isMobile,
+              autoLoad: widget.autoLoad,
+              palette: palette,
+              onSelectMovie: widget.onSelectMovie,
+              onSeeAllMovies: widget.onSeeAllMovies,
+            ),
           ),
         ),
 
         // 7. Series en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
-          child: _HomeTopSeriesSection(
-            isMobile: widget.isMobile,
-            autoLoad: widget.autoLoad,
-            palette: palette,
-            onSelectSeries: widget.onSelectSeries,
-            onSeeAllSeries: widget.onSeeAllSeries,
+          child: _wrapBelowHeroSection(
+            _topSeriesSectionNode,
+            _HomeTopSeriesSection(
+              isMobile: widget.isMobile,
+              autoLoad: widget.autoLoad,
+              palette: palette,
+              onSelectSeries: widget.onSelectSeries,
+              onSeeAllSeries: widget.onSeeAllSeries,
+            ),
           ),
         ),
 
@@ -389,6 +597,9 @@ class _HomeHeroSection extends ConsumerWidget {
   final double topOverlayInset;
   final _HomePalette palette;
   final VoidCallback? onFocusHeader;
+  final bool Function()? onMoveDown;
+  final VoidCallback? onHeroFocused;
+  final ValueChanged<bool Function()?>? onRegisterFocusHero;
   final ValueChanged<SportEvent> onPlaySport;
   final ValueChanged<Channel> onTuneChannel;
   final ValueChanged<VodItem> onSelectMovie;
@@ -400,6 +611,9 @@ class _HomeHeroSection extends ConsumerWidget {
     this.topOverlayInset = 0.0,
     required this.palette,
     required this.onFocusHeader,
+    this.onMoveDown,
+    this.onHeroFocused,
+    this.onRegisterFocusHero,
     required this.onPlaySport,
     required this.onTuneChannel,
     required this.onSelectMovie,
@@ -441,6 +655,7 @@ class _HomeHeroSection extends ConsumerWidget {
     );
 
     if (slides.isEmpty) {
+      onRegisterFocusHero?.call(null);
       return SizedBox(height: topOverlayInset + (isMobile ? 8 : 16));
     }
 
@@ -448,11 +663,14 @@ class _HomeHeroSection extends ConsumerWidget {
       padding: EdgeInsets.only(bottom: isMobile ? 18 : 22),
       child: _HomeFocusUpGuard(
         onMoveUp: isMobile ? null : onFocusHeader,
+        onMoveDown: isMobile ? null : onMoveDown,
         child: _HomeHeroCarousel(
           slides: slides,
           isMobile: isMobile,
           topOverlayInset: topOverlayInset,
           palette: palette,
+          onHeroFocused: onHeroFocused,
+          onRegisterFocusHero: onRegisterFocusHero,
           onPlaySport: onPlaySport,
           onTuneChannel: onTuneChannel,
           onSelectMovie: onSelectMovie,
@@ -1290,6 +1508,8 @@ class _HomeHeroCarousel extends StatefulWidget {
   final bool isMobile;
   final double topOverlayInset;
   final _HomePalette palette;
+  final VoidCallback? onHeroFocused;
+  final ValueChanged<bool Function()?>? onRegisterFocusHero;
   final ValueChanged<SportEvent> onPlaySport;
   final ValueChanged<Channel> onTuneChannel;
   final ValueChanged<VodItem> onSelectMovie;
@@ -1302,6 +1522,8 @@ class _HomeHeroCarousel extends StatefulWidget {
     required this.isMobile,
     this.topOverlayInset = 0.0,
     required this.palette,
+    this.onHeroFocused,
+    this.onRegisterFocusHero,
     required this.onPlaySport,
     required this.onTuneChannel,
     required this.onSelectMovie,
@@ -1337,6 +1559,37 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         () => FocusNode(debugLabel: 'HomeHeroPrimaryCta_$idx'),
       );
 
+  bool _focusActiveSlideCta() {
+    if (!mounted || widget.isMobile || widget.slides.isEmpty) return false;
+    final idx = _currentIndex.clamp(0, widget.slides.length - 1);
+    final node = _slidePrimaryFocusNodes[idx];
+    if (node != null && node.canRequestFocus) {
+      node.requestFocus();
+      return true;
+    }
+    final fallback = _carouselFocusNode.descendants
+        .where(
+          (n) =>
+              n is! FocusScopeNode &&
+              n.canRequestFocus &&
+              !n.skipTraversal &&
+              n.context != null,
+        )
+        .firstOrNull;
+    if (fallback != null) {
+      fallback.requestFocus();
+      return true;
+    }
+    _scheduleSlideCtaFocus(idx);
+    return false;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onRegisterFocusHero?.call(_focusActiveSlideCta);
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -1350,6 +1603,10 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
   @override
   void didUpdateWidget(covariant _HomeHeroCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.onRegisterFocusHero != widget.onRegisterFocusHero) {
+      oldWidget.onRegisterFocusHero?.call(null);
+      widget.onRegisterFocusHero?.call(_focusActiveSlideCta);
+    }
     final staleKeys = _slidePrimaryFocusNodes.keys
         .where((idx) => idx >= widget.slides.length)
         .toList();
@@ -1374,6 +1631,7 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
 
   @override
   void dispose() {
+    widget.onRegisterFocusHero?.call(null);
     _autoTimer?.cancel();
     _carouselFocusNode.dispose();
     for (final node in _slidePrimaryFocusNodes.values) {
@@ -1602,7 +1860,9 @@ class _HomeHeroCarouselState extends State<_HomeHeroCarousel> {
         skipTraversal: true,
         onFocusChange: (focused) {
           _hasFocus = focused;
-          if (!focused && _pendingFocusSlideIndex == null) {
+          if (focused) {
+            widget.onHeroFocused?.call();
+          } else if (_pendingFocusSlideIndex == null) {
             _syncAutoRotateTimer();
           }
         },
@@ -4835,20 +5095,31 @@ class _HomeEmptyBanner extends StatelessWidget {
 
 class _HomeFocusUpGuard extends StatelessWidget {
   final VoidCallback? onMoveUp;
+  final bool Function()? onMoveDown;
   final Widget child;
 
-  const _HomeFocusUpGuard({this.onMoveUp, required this.child});
+  const _HomeFocusUpGuard({
+    this.onMoveUp,
+    this.onMoveDown,
+    required this.child,
+  });
 
   @override
   Widget build(BuildContext context) {
-    if (onMoveUp == null) return child;
+    if (onMoveUp == null && onMoveDown == null) return child;
     return Focus(
       canRequestFocus: false,
       skipTraversal: true,
       onKeyEvent: (_, event) {
-        if (event is KeyDownEvent &&
-            event.logicalKey == LogicalKeyboardKey.arrowUp) {
+        if (event is! KeyDownEvent) return KeyEventResult.ignored;
+        if (event.logicalKey == LogicalKeyboardKey.arrowUp &&
+            onMoveUp != null) {
           onMoveUp!();
+          return KeyEventResult.handled;
+        }
+        if (event.logicalKey == LogicalKeyboardKey.arrowDown &&
+            onMoveDown != null &&
+            onMoveDown!()) {
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;

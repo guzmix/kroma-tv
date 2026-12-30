@@ -14,27 +14,35 @@ import '../sports/sports_provider.dart';
 import 'home_live_movies_provider.dart';
 
 /// Startup gate that displays a lightweight KromaTV splash while preloading
-/// the library, Home feeds (VOD lite, Sports, Live Movies + enrichment), and
-/// up to 3 Hero artwork images under a strict global cap ([maxWait]).
+/// the library, Home/Sports feeds (VOD lite, full-week Sports + News, Live
+/// Movies + enrichment), the native player engine baseline, and Hero/Sports
+/// cover artwork under a strict global cap ([maxWait]).
 class KromaStartupGate extends ConsumerStatefulWidget {
   final Widget child;
-  final Duration maxWait;
+  final Duration? maxWait;
   final bool debugSkipImagePrecache;
 
   const KromaStartupGate({
     super.key,
     required this.child,
-    this.maxWait = const Duration(seconds: 8),
+    this.maxWait,
     this.debugSkipImagePrecache = false,
   });
+
+  static Duration defaultMaxWaitForPlatform({bool? isAndroidTvOverride}) {
+    final isTv = isAndroidTvOverride ?? PlatformCapabilities.isAndroidTv;
+    return isTv ? const Duration(seconds: 20) : const Duration(seconds: 12);
+  }
 
   @override
   ConsumerState<KromaStartupGate> createState() => _KromaStartupGateState();
 }
 
 class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
-  static const Duration _heroPrecacheTimeout = Duration(milliseconds: 1500);
-  static const int _maxHeroPrecacheUrls = 3;
+  static const Duration _heroPrecacheTimeout = Duration(milliseconds: 3500);
+
+  Duration get _effectiveMaxWait =>
+      widget.maxWait ?? KromaStartupGate.defaultMaxWaitForPlatform();
 
   bool _unlocked = false;
   bool _preloadStarted = false;
@@ -56,7 +64,7 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
       return;
     }
 
-    _deadlineTimer = Timer(widget.maxWait, _unlock);
+    _deadlineTimer = Timer(_effectiveMaxWait, _unlock);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _unlocked || _preloadStarted) return;
       _preloadStarted = true;
@@ -130,7 +138,8 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
       return;
     }
 
-    // Phase 2: preload Home rails in parallel (each isolated against errors).
+    // Phase 2: preload Home & Sports rails + player engine baseline in parallel
+    // (each task isolated against errors).
     _setPhase('Preparando Inicio...', 0.65);
     final ctrl = ref.read(kromaControllerProvider.notifier);
     await Future.wait([
@@ -152,9 +161,14 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
       ),
       _safeRun(
         'sportsSchedule.ensureLoaded',
-        () => ref
-            .read(sportsScheduleProvider.notifier)
-            .ensureLoaded(fullWeek: false),
+        () => ref.read(sportsScheduleProvider.notifier).ensureLoaded(
+              fullWeek: true,
+              awaitFresh: true,
+            ),
+      ),
+      _safeRun(
+        'sportsNews.ensureLoaded',
+        () => ref.read(sportsNewsProvider.notifier).ensureLoaded(),
       ),
       _safeRun(
         'homeLiveMovies.ensureLoaded',
@@ -162,12 +176,17 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
             .read(homeLiveMoviesProvider.notifier)
             .ensureLoaded(awaitEnrichment: true),
       ),
+      _safeRun(
+        'ensurePlayerEngineReady',
+        () => ctrl.ensurePlayerEngineReady(),
+      ),
     ]);
     if (!mounted || _unlocked) return;
 
-    // Phase 3: opportunistically precache up to 3 Hero images if budget remains.
+    // Phase 3: opportunistically precache Home Hero + Sports News banner images
+    // if budget remains.
     final elapsed = DateTime.now().difference(_startedAt);
-    final remaining = widget.maxWait - elapsed;
+    final remaining = _effectiveMaxWait - elapsed;
     if (!widget.debugSkipImagePrecache &&
         remaining > const Duration(milliseconds: 250)) {
       final urls = _collectHeroImageUrls();
@@ -187,7 +206,9 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
   List<String> _collectHeroImageUrls() {
     final kroma = ref.read(kromaControllerProvider);
     final sportsEvents = ref.read(sportsScheduleProvider).events;
+    final sportsNews = ref.read(sportsNewsProvider).items;
     final liveMovies = ref.read(homeLiveMoviesProvider).movies;
+    final maxHeroUrls = PlatformCapabilities.isAndroidTv ? 4 : 6;
 
     final continueWatching = <VodItem>[
       ...kroma.movieHomeData.continueWatching,
@@ -201,14 +222,14 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
       topMovies: kroma.movieHomeData.topMovies.take(12).toList(growable: false),
       topSeries:
           kroma.seriesHomeData.topSeries.take(12).toList(growable: false),
-      maxSlides: PlatformCapabilities.isAndroidTv ? 4 : 6,
+      maxSlides: maxHeroUrls,
     );
 
     final urls = <String>[];
     final seen = <String>{};
 
-    void tryAdd(String? raw) {
-      if (urls.length >= _maxHeroPrecacheUrls) return;
+    void tryAdd(String? raw, {required int limit}) {
+      if (urls.length >= limit) return;
       final trimmed = raw?.trim();
       if (trimmed == null || trimmed.isEmpty) return;
       if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
@@ -220,19 +241,25 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
     }
 
     for (final slide in slides) {
-      if (urls.length >= _maxHeroPrecacheUrls) break;
+      if (urls.length >= maxHeroUrls) break;
       switch (slide) {
         case LiveTvMovieHeroItem(:final movie):
-          tryAdd(movie.backdropUrl ?? movie.posterUrl);
+          tryAdd(movie.backdropUrl ?? movie.posterUrl, limit: maxHeroUrls);
         case ContinueWatchingHeroItem(:final item):
-          tryAdd(item.backdropUrl ?? item.posterUrl);
+          tryAdd(item.backdropUrl ?? item.posterUrl, limit: maxHeroUrls);
         case FeaturedVodHeroItem(:final movie):
-          tryAdd(movie.backdropUrl ?? movie.posterUrl);
+          tryAdd(movie.backdropUrl ?? movie.posterUrl, limit: maxHeroUrls);
         case FeaturedSeriesHeroItem(:final series):
-          tryAdd(series.backdropUrl ?? series.posterUrl);
+          tryAdd(series.backdropUrl ?? series.posterUrl, limit: maxHeroUrls);
         case LiveSportHeroItem():
           break;
       }
+    }
+
+    // Also precache the lead Sports News hero image so opening Deportes renders
+    // immediately without a blank cover flash.
+    if (sportsNews.isNotEmpty) {
+      tryAdd(sportsNews.first.imageUrl, limit: maxHeroUrls + 1);
     }
     return urls;
   }
@@ -240,7 +267,11 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
   Future<void> _safePrecacheImage(String url) async {
     if (!mounted || _unlocked) return;
     try {
-      await precacheImage(CachedNetworkImageProvider(url), context);
+      final provider = CachedNetworkImageProvider(
+        url,
+        maxWidth: PlatformCapabilities.isAndroidTv ? 960 : null,
+      );
+      await precacheImage(provider, context);
     } catch (e, st) {
       AppLog.swallowed(
         'lib/features/home/startup_splash_gate.dart: hero precache failed',
