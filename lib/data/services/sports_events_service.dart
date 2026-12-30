@@ -41,7 +41,7 @@ class _CachedStandingsTable {
 
   TeamStandingInfo? lookup({String? teamId, String? teamName}) {
     if (teamId != null && teamId.isNotEmpty) {
-      final exact = byTeamId[teamId];
+      final exact = byTeamId[teamId] ?? byTeamId[teamId.toUpperCase()];
       if (exact != null) return exact;
     }
     if (teamName != null && teamName.isNotEmpty) {
@@ -406,6 +406,8 @@ class SportsEventsService {
   Future<_CachedApiBatch>? _inFlightBatch;
   final Map<String, _CachedStandingsTable> _standingsCache = {};
   final Map<String, Future<_CachedStandingsTable?>> _inFlightStandings = {};
+  final Map<String, ({int round, DateTime fetchedAtUtc})>
+      _euroLeagueRsRoundCache = {};
   final LinkedHashMap<String, SportTeamBranding?> _dynamicLogoCache =
       LinkedHashMap<String, SportTeamBranding?>();
   final _HttpGate _httpGate = _HttpGate(httpConcurrency);
@@ -430,6 +432,7 @@ class SportsEventsService {
   void clearCache() {
     _apiCache = null;
     _standingsCache.clear();
+    _euroLeagueRsRoundCache.clear();
   }
 
   /// Lazily fetches standings/record/form context for a matchup [event],
@@ -762,13 +765,30 @@ class SportsEventsService {
     return clean;
   }
 
-  Future<_CachedStandingsTable?> _fetchEuroLeagueStandingsTable(
+  static String? _formatSignedDiff(Object? raw) {
+    if (raw == null) return null;
+    if (raw is num) {
+      final n = raw.round();
+      return n > 0 ? '+$n' : '$n';
+    }
+    final s = raw.toString().trim();
+    if (s.isEmpty) return null;
+    final parsed = num.tryParse(s);
+    if (parsed != null) {
+      final n = parsed.round();
+      return n > 0 ? '+$n' : '$n';
+    }
+    return s;
+  }
+
+  Future<({List<int> activeRounds, int? latestRsRound})?>
+      _fetchEuroLeagueRounds(
+    http.Client client,
     String seasonCode,
     DateTime nowUtc,
   ) async {
-    final client = httpClient ?? _sharedClient;
     final uri = Uri.parse(
-      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/standings',
+      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/rounds?limit=60',
     );
     try {
       final resp = await _gatedGet(
@@ -779,17 +799,20 @@ class SportsEventsService {
       );
       if (resp.statusCode != 200) return null;
       final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
-      if (decoded is! Map<String, dynamic>) return null;
-      final parsed = parseEuroLeagueStandingsJson(decoded);
-      if (parsed.byCanonicalName.isEmpty) return null;
-      return _CachedStandingsTable(
-        byTeamId: const {},
-        byCanonicalName: parsed.byCanonicalName,
-        fetchedAtUtc: nowUtc,
-      );
+      if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
+        return null;
+      }
+      final parsed = parseEuroLeagueRoundsJson(decoded, nowUtc: nowUtc);
+      if (parsed.latestRsRound != null) {
+        _euroLeagueRsRoundCache[seasonCode] = (
+          round: parsed.latestRsRound!,
+          fetchedAtUtc: nowUtc,
+        );
+      }
+      return parsed;
     } catch (e, st) {
       AppLog.swallowed(
-        'lib/data/services/sports_events_service.dart: euroleague standings fetch failed',
+        'lib/data/services/sports_events_service.dart: euroleague rounds fetch failed',
         e,
         st,
       );
@@ -797,56 +820,239 @@ class SportsEventsService {
     }
   }
 
-  /// Parses EuroLeague v2 standings JSON into canonical-name keyed standings.
-  static ({Map<String, TeamStandingInfo> byCanonicalName})
-      parseEuroLeagueStandingsJson(Map<String, dynamic> payload) {
+  /// Parses EuroLeague v2 `rounds` response to discover active rounds covering
+  /// `[nowUtc - 2d, nowUtc + 8d]` and the latest started Regular Season (`RS`)
+  /// round for standings queries.
+  static ({List<int> activeRounds, int? latestRsRound})
+      parseEuroLeagueRoundsJson(
+    Map<String, dynamic> payload, {
+    required DateTime nowUtc,
+  }) {
+    final rawData = payload['data'];
+    if (rawData is! List) {
+      return (activeRounds: const <int>[], latestRsRound: null);
+    }
+
+    final windowStart = nowUtc.subtract(const Duration(days: 2));
+    final windowEnd = nowUtc.add(const Duration(days: 8));
+    final rsCutoff = nowUtc.add(const Duration(days: 1));
+
+    final activeSet = <int>{};
+    int? maxStartedRs;
+    int? minRs;
+
+    for (final raw in rawData) {
+      if (raw is! Map<String, dynamic>) continue;
+      final rawRound = raw['round'] ?? raw['roundNumber'];
+      final roundNum = rawRound is num
+          ? rawRound.toInt()
+          : (rawRound is String ? int.tryParse(rawRound.trim()) : null);
+      if (roundNum == null || roundNum <= 0) continue;
+
+      final minDate = DateTime.tryParse(
+        (raw['minGameStartDate'] as String?)?.trim() ?? '',
+      )?.toUtc();
+      final maxDate = DateTime.tryParse(
+        (raw['maxGameStartDate'] as String?)?.trim() ?? '',
+      )?.toUtc();
+
+      if (minDate != null) {
+        final effectiveMax = maxDate ?? minDate.add(const Duration(days: 4));
+        if (!effectiveMax.isBefore(windowStart) && !minDate.isAfter(windowEnd)) {
+          activeSet.add(roundNum);
+        }
+      }
+
+      final phase = (raw['phaseTypeCode'] as String? ?? '').trim().toUpperCase();
+      if (phase == 'RS') {
+        if (minRs == null || roundNum < minRs) {
+          minRs = roundNum;
+        }
+        if (minDate != null && !minDate.isAfter(rsCutoff)) {
+          if (maxStartedRs == null || roundNum > maxStartedRs) {
+            maxStartedRs = roundNum;
+          }
+        }
+      }
+    }
+
+    final activeRounds = activeSet.toList()..sort();
+    return (
+      activeRounds: activeRounds,
+      latestRsRound: maxStartedRs ?? minRs,
+    );
+  }
+
+  Future<int?> _resolveEuroLeagueStandingsRound(
+    http.Client client,
+    String seasonCode,
+    DateTime nowUtc,
+  ) async {
+    final cached = _euroLeagueRsRoundCache[seasonCode];
+    if (cached != null &&
+        nowUtc.difference(cached.fetchedAtUtc) < standingsCacheTtl) {
+      return cached.round;
+    }
+    final rounds = await _fetchEuroLeagueRounds(client, seasonCode, nowUtc);
+    return rounds?.latestRsRound;
+  }
+
+  Future<_CachedStandingsTable?> _fetchEuroLeagueStandingsTable(
+    String seasonCode,
+    DateTime nowUtc,
+  ) async {
+    final client = httpClient ?? _sharedClient;
+    final roundNumber = await _resolveEuroLeagueStandingsRound(
+      client,
+      seasonCode,
+      nowUtc,
+    );
+    if (roundNumber == null) return null;
+
+    final uris = [
+      Uri.parse(
+        'https://api-live.euroleague.net/v3/competitions/E/seasons/$seasonCode/rounds/$roundNumber/basicstandings',
+      ),
+      Uri.parse(
+        'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/rounds/$roundNumber/standings',
+      ),
+    ];
+
+    for (final uri in uris) {
+      try {
+        final resp = await _gatedGet(
+          client,
+          uri,
+          headers: sportsHeaders,
+          requestTimeout: const Duration(seconds: 5),
+        );
+        if (resp.statusCode != 200) continue;
+        final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
+        if (decoded == null) continue;
+        final parsed = parseEuroLeagueStandingsJson(decoded);
+        if (parsed.byTeamId.isEmpty && parsed.byCanonicalName.isEmpty) {
+          continue;
+        }
+        return _CachedStandingsTable(
+          byTeamId: parsed.byTeamId,
+          byCanonicalName: parsed.byCanonicalName,
+          fetchedAtUtc: nowUtc,
+        );
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/data/services/sports_events_service.dart: euroleague standings fetch failed',
+          e,
+          st,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Parses EuroLeague v3 `basicstandings` and v2 `standings` JSON into
+  /// team-ID and canonical-name keyed standings maps.
+  static ({
+    Map<String, TeamStandingInfo> byTeamId,
+    Map<String, TeamStandingInfo> byCanonicalName,
+  }) parseEuroLeagueStandingsJson(Object payload) {
+    final byId = <String, TeamStandingInfo>{};
     final byName = <String, TeamStandingInfo>{};
-    final rawTeams = payload['teams'] ?? payload['data'];
-    if (rawTeams is! List) return (byCanonicalName: byName);
 
-    for (var i = 0; i < rawTeams.length; i++) {
-      final item = rawTeams[i];
-      if (item is! Map<String, dynamic>) continue;
+    void recordEntry(Map<String, dynamic> item, int fallbackIndex) {
       final club = (item['club'] as Map<String, dynamic>?) ?? item;
-      final name = sanitizeDisplayText(
-        (club['name'] as String?) ??
-            (club['abbreviatedName'] as String?) ??
-            '',
-      );
-      if (name.isEmpty) continue;
+      final stats = (item['data'] is Map<String, dynamic>)
+          ? (item['data'] as Map<String, dynamic>)
+          : item;
 
-      final posRaw = item['position'] ?? item['rank'];
-      final rank = posRaw is num ? posRaw.toInt() : (i + 1);
-      final wins = item['gamesWon'] ?? item['wins'];
-      final losses = item['gamesLost'] ?? item['losses'];
-      final record = (wins is num && losses is num)
-          ? '${wins.toInt()}-${losses.toInt()}'
+      final posRaw =
+          stats['position'] ?? stats['rank'] ?? item['position'] ?? item['rank'];
+      final rank = posRaw is num ? posRaw.toInt() : (fallbackIndex + 1);
+
+      final winsRaw =
+          stats['gamesWon'] ?? stats['wins'] ?? item['gamesWon'] ?? item['wins'];
+      final lossesRaw = stats['gamesLost'] ??
+          stats['losses'] ??
+          item['gamesLost'] ??
+          item['losses'];
+      final record = (winsRaw is num && lossesRaw is num)
+          ? '${winsRaw.toInt()}-${lossesRaw.toInt()}'
           : null;
-      final last5Raw = item['last5Form'];
+
+      final last5Raw = stats['last5Form'] ?? item['last5Form'];
       String? form;
       if (last5Raw is List) {
-        form = last5Raw.map((e) => e.toString().trim()).join();
+        final joined = last5Raw.map((e) => e.toString().trim()).join();
+        if (joined.isNotEmpty) form = joined;
       } else if (last5Raw is String && last5Raw.trim().isNotEmpty) {
         form = last5Raw.trim();
       }
+
+      final diffRaw = stats['pointsDifference'] ?? item['pointsDifference'];
+      final diffLabel = _formatSignedDiff(diffRaw);
 
       final info = TeamStandingInfo(
         rank: rank,
         groupName: 'Euroliga',
         record: record,
         form: form,
+        statSummary: diffLabel,
       );
-      final canon = canonicalTeamName(name);
-      if (canon.isNotEmpty) byName[canon] = info;
-      final abbrName = sanitizeDisplayText(
-        (club['abbreviatedName'] as String?) ?? '',
-      );
-      if (abbrName.isNotEmpty) {
-        final canonAbbr = canonicalTeamName(abbrName);
-        if (canonAbbr.isNotEmpty) byName.putIfAbsent(canonAbbr, () => info);
+
+      final code = (club['code'] as String?)?.trim().toUpperCase();
+      final tvCode = (club['tvCode'] as String?)?.trim().toUpperCase();
+      if (code != null && code.isNotEmpty) {
+        byId.putIfAbsent(code, () => info);
+      }
+      if (tvCode != null && tvCode.isNotEmpty) {
+        byId.putIfAbsent(tvCode, () => info);
+      }
+
+      final candidateNames = [
+        club['name'],
+        club['abbreviatedName'],
+        club['editorialName'],
+      ];
+      for (final rawName in candidateNames) {
+        if (rawName is! String) continue;
+        final clean = sanitizeDisplayText(rawName);
+        if (clean.isEmpty) continue;
+        final canon = canonicalTeamName(clean);
+        if (canon.isNotEmpty) {
+          byName.putIfAbsent(canon, () => info);
+        }
       }
     }
-    return (byCanonicalName: byName);
+
+    void visitGroupsOrEntries(Object? rawList) {
+      if (rawList is! List) return;
+      for (var i = 0; i < rawList.length; i++) {
+        final item = rawList[i];
+        if (item is! Map<String, dynamic>) continue;
+        final nestedStandings = item['standings'];
+        if (nestedStandings is List) {
+          for (var j = 0; j < nestedStandings.length; j++) {
+            final row = nestedStandings[j];
+            if (row is Map<String, dynamic>) {
+              recordEntry(row, j);
+            }
+          }
+        } else {
+          recordEntry(item, i);
+        }
+      }
+    }
+
+    if (payload is List) {
+      visitGroupsOrEntries(payload);
+    } else if (payload is Map<String, dynamic>) {
+      final rawList = payload['teams'] ??
+          payload['standings'] ??
+          payload['groups'] ??
+          payload['data'];
+      visitGroupsOrEntries(rawList);
+    }
+
+    return (byTeamId: byId, byCanonicalName: byName);
   }
 
   /// Reads the latest persisted API batch (stale-while-revalidate) and merges
@@ -1132,14 +1338,46 @@ class SportsEventsService {
     return batch;
   }
 
+  static final RegExp _euroLeagueGameCodeRegex = RegExp(r'_(\d+)$');
+
   Future<({List<SportEvent> events, bool ok})> _fetchEuroLeagueGames(
     http.Client client,
     DateTime nowUtc,
   ) async {
     final seasonYear = nowUtc.month >= 7 ? nowUtc.year : nowUtc.year - 1;
     final seasonCode = 'E$seasonYear';
+
+    // 1. Primary path: discover active rounds and query the live InCrowd Sports
+    // feed per round so live scores, quarter, and remaining clock are real-time.
+    final roundsInfo = await _fetchEuroLeagueRounds(client, seasonCode, nowUtc);
+    if (roundsInfo != null && roundsInfo.activeRounds.isNotEmpty) {
+      final roundTasks = <Future<({List<SportEvent> events, bool ok})> Function()>[
+        for (final round in roundsInfo.activeRounds)
+          () => _fetchEuroLeagueInCrowdRound(
+                client,
+                seasonCode: seasonCode,
+                roundNumber: round,
+                nowUtc: nowUtc,
+              ),
+      ];
+      final roundResults = await _mapPool(roundTasks, 2);
+      final byId = <String, SportEvent>{};
+      var anyOk = false;
+      for (final res in roundResults) {
+        if (res.ok) anyOk = true;
+        for (final ev in res.events) {
+          byId[ev.id] = ev;
+        }
+      }
+      if (anyOk && byId.isNotEmpty) {
+        return (events: byId.values.toList(growable: false), ok: true);
+      }
+    }
+
+    // 2. Safe fallback: v2 games list (limit=500) + targeted Header live score
+    // enrichment for any live game showing 0-0 / missing score.
     final uri = Uri.parse(
-      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/games?limit=400',
+      'https://api-live.euroleague.net/v2/competitions/E/seasons/$seasonCode/games?limit=500',
     );
     try {
       final resp = await _gatedGet(client, uri, headers: sportsHeaders);
@@ -1151,11 +1389,419 @@ class SportsEventsService {
         return (events: const <SportEvent>[], ok: false);
       }
       final parsed = parseEuroLeagueGamesJson(decoded, nowUtc: nowUtc);
-      return (events: parsed, ok: true);
+      final enriched = await _enrichEuroLeagueLiveGamesWithHeader(
+        client,
+        parsed,
+        seasonCode: seasonCode,
+      );
+      return (events: enriched, ok: true);
     } catch (e, st) {
       AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       return (events: const <SportEvent>[], ok: false);
     }
+  }
+
+  Future<({List<SportEvent> events, bool ok})> _fetchEuroLeagueInCrowdRound(
+    http.Client client, {
+    required String seasonCode,
+    required int roundNumber,
+    required DateTime nowUtc,
+  }) async {
+    final uri = Uri.parse(
+      'https://feeds.incrowdsports.com/provider/euroleague-feeds/v2/competitions/E/seasons/$seasonCode/games?seasonCode=$seasonCode&roundNumber=$roundNumber',
+    );
+    try {
+      final resp = await _gatedGet(client, uri, headers: sportsHeaders);
+      if (resp.statusCode != 200) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final decoded = await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
+      if (decoded is! Map<String, dynamic> || decoded['data'] is! List) {
+        return (events: const <SportEvent>[], ok: false);
+      }
+      final parsed = parseEuroLeagueInCrowdGamesJson(decoded, nowUtc: nowUtc);
+      return (events: parsed, ok: true);
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: incrowd euroleague round fetch failed',
+        e,
+        st,
+      );
+      return (events: const <SportEvent>[], ok: false);
+    }
+  }
+
+  Future<List<SportEvent>> _enrichEuroLeagueLiveGamesWithHeader(
+    http.Client client,
+    List<SportEvent> events, {
+    required String seasonCode,
+  }) async {
+    final needsHeaderIndices = <int>[];
+    for (var i = 0; i < events.length; i++) {
+      final e = events[i];
+      if (!e.isLive) continue;
+      final missingOrZero = e.homeScore == null ||
+          e.awayScore == null ||
+          (e.homeScore == '0' && e.awayScore == '0');
+      if (missingOrZero && _euroLeagueGameCodeRegex.hasMatch(e.id)) {
+        needsHeaderIndices.add(i);
+      }
+    }
+    if (needsHeaderIndices.isEmpty) return events;
+
+    final updated = List<SportEvent>.of(events);
+    final tasks = <Future<void> Function()>[
+      for (final idx in needsHeaderIndices)
+        () async {
+          final ev = updated[idx];
+          final code = _euroLeagueGameCodeRegex.firstMatch(ev.id)?.group(1);
+          if (code == null) return;
+          final uri = Uri.parse(
+            'https://live.euroleague.net/api/Header?gamecode=$code&seasoncode=$seasonCode',
+          );
+          try {
+            final resp = await _gatedGet(
+              client,
+              uri,
+              headers: sportsHeaders,
+              requestTimeout: const Duration(seconds: 4),
+            );
+            if (resp.statusCode != 200) return;
+            final decoded =
+                await _decodeJsonOffMainThread(_decodeUtf8Body(resp));
+            if (decoded is Map<String, dynamic>) {
+              updated[idx] = applyEuroLeagueHeaderJson(ev, decoded);
+            }
+          } catch (e, st) {
+            AppLog.swallowed(
+              'lib/data/services/sports_events_service.dart: euroleague header fallback failed',
+              e,
+              st,
+            );
+          }
+        },
+    ];
+    await _mapPool(tasks, 2);
+    return updated;
+  }
+
+  /// Applies a live `live.euroleague.net/api/Header` payload onto a fallback
+  /// EuroLeague [SportEvent], updating score, quarter/clock, and live status.
+  static SportEvent applyEuroLeagueHeaderJson(
+    SportEvent event,
+    Map<String, dynamic> header,
+  ) {
+    final scoreA = _cleanScore(header['ScoreA']);
+    final scoreB = _cleanScore(header['ScoreB']);
+    if (scoreA == null || scoreB == null) return event;
+
+    final isLiveFlag = header['Live'] == true;
+    final remTime = (header['RemainingPartialTime'] as String?)?.trim() ?? '';
+    final gameTime = (header['GameTime'] as String?)?.trim() ?? '';
+    final quarterRaw = header['Quarter'];
+    final quarterInt = quarterRaw is num
+        ? quarterRaw.toInt()
+        : (quarterRaw is String ? int.tryParse(quarterRaw.trim()) : null);
+    final totalPts = (int.tryParse(scoreA) ?? 0) + (int.tryParse(scoreB) ?? 0);
+
+    SportEventStatus status = event.status;
+    if (isLiveFlag) {
+      status = SportEventStatus.live;
+    } else if (header['Live'] == false &&
+        totalPts > 0 &&
+        (remTime == '00:00' || remTime == '0:00' || remTime.isEmpty) &&
+        ((quarterInt != null && quarterInt >= 4) || gameTime == '40:00')) {
+      status = SportEventStatus.finished;
+    }
+
+    final statusDetail = status == SportEventStatus.finished
+        ? 'Final'
+        : _formatEuroLeagueLiveStatusDetail(
+            minuteRaw: gameTime,
+            remainingTimeRaw: remTime,
+            quarterRaw: quarterRaw,
+          );
+
+    return event.copyWith(
+      homeScore: scoreA,
+      awayScore: scoreB,
+      status: status,
+      statusDetail: statusDetail,
+    );
+  }
+
+  static String _formatEuroLeagueLiveStatusDetail({
+    String rawStatus = '',
+    Object? minuteRaw,
+    Object? remainingTimeRaw,
+    Object? quarterRaw,
+    Map<String, dynamic>? homeQuarters,
+    Map<String, dynamic>? awayQuarters,
+  }) {
+    final minuteStr = minuteRaw?.toString().trim() ?? '';
+    final remStr = remainingTimeRaw?.toString().trim() ?? '';
+
+    int qScore(Map<String, dynamic>? qMap, String key) {
+      final v = qMap?[key];
+      if (v is num) return v.toInt();
+      if (v is String) return int.tryParse(v.trim()) ?? 0;
+      return 0;
+    }
+
+    final isRemZero = remStr == '00:00' || remStr == '0:00';
+    final q3Zero =
+        qScore(homeQuarters, 'q3') == 0 && qScore(awayQuarters, 'q3') == 0;
+    final q4Zero =
+        qScore(homeQuarters, 'q4') == 0 && qScore(awayQuarters, 'q4') == 0;
+
+    if (rawStatus == 'halftime' ||
+        ((minuteStr == '20:00' || minuteStr == '20') &&
+            (isRemZero || remStr.isEmpty) &&
+            q3Zero &&
+            q4Zero)) {
+      return 'Descanso';
+    }
+
+    int? quarter;
+    if (quarterRaw is num && quarterRaw.toInt() > 0) {
+      quarter = quarterRaw.toInt();
+    } else if (quarterRaw is String) {
+      final parsed = int.tryParse(quarterRaw.trim());
+      if (parsed != null && parsed > 0) quarter = parsed;
+    }
+
+    if (quarter == null) {
+      int? fromQuarters;
+      for (var ot = 5; ot >= 1; ot--) {
+        final key = 'ot$ot';
+        if (qScore(homeQuarters, key) > 0 || qScore(awayQuarters, key) > 0) {
+          fromQuarters = 4 + ot;
+          break;
+        }
+      }
+      if (fromQuarters == null) {
+        if (qScore(homeQuarters, 'q4') > 0 || qScore(awayQuarters, 'q4') > 0) {
+          fromQuarters = 4;
+        } else if (qScore(homeQuarters, 'q3') > 0 ||
+            qScore(awayQuarters, 'q3') > 0) {
+          fromQuarters = 3;
+        } else if (qScore(homeQuarters, 'q2') > 0 ||
+            qScore(awayQuarters, 'q2') > 0) {
+          fromQuarters = 2;
+        } else if (qScore(homeQuarters, 'q1') > 0 ||
+            qScore(awayQuarters, 'q1') > 0) {
+          fromQuarters = 1;
+        }
+      }
+
+      int? fromMinute;
+      if (minuteStr.isNotEmpty) {
+        final parts = minuteStr.split(':');
+        final mins = int.tryParse(parts[0].trim());
+        final secs =
+            parts.length > 1 ? (int.tryParse(parts[1].trim()) ?? 0) : 0;
+        if (mins != null && mins >= 0) {
+          final totalSecs = mins * 60 + secs;
+          if (totalSecs > 2400) {
+            fromMinute = 4 + ((totalSecs - 2401) ~/ 300) + 1;
+          } else if (totalSecs > 1800) {
+            fromMinute = 4;
+          } else if (totalSecs > 1200) {
+            fromMinute = 3;
+          } else if (totalSecs > 600) {
+            fromMinute = 2;
+          } else if (totalSecs > 0 || (remStr.isNotEmpty && !isRemZero)) {
+            fromMinute = 1;
+          }
+        }
+      }
+
+      if (fromQuarters != null && fromMinute != null) {
+        quarter = fromQuarters > fromMinute ? fromQuarters : fromMinute;
+      } else {
+        quarter = fromQuarters ?? fromMinute;
+      }
+    }
+
+    if (quarter != null && quarter > 0) {
+      final period = quarter > 4 ? 'PR${quarter - 4}' : 'Q$quarter';
+      if (remStr.isNotEmpty && !isRemZero) {
+        return '$period · $remStr';
+      }
+      return period;
+    }
+    return 'En directo';
+  }
+
+  /// Parses EuroLeague live InCrowd Sports per-round `games` payload into
+  /// [SportEvent] items with real-time live scores, quarter/clock, club IDs,
+  /// and crests.
+  static List<SportEvent> parseEuroLeagueInCrowdGamesJson(
+    Map<String, dynamic> payload, {
+    required DateTime nowUtc,
+  }) {
+    final rawData = payload['data'];
+    if (rawData is! List) return const [];
+
+    const maxFuture = Duration(days: 7);
+    const maxFinishedAge = Duration(hours: 6);
+    const gameDuration = Duration(hours: 2, minutes: 15);
+    final compLogo = SportsBrandingCatalog.lookupCompetitionLogo('euroliga');
+
+    final out = <SportEvent>[];
+    for (final raw in rawData) {
+      if (raw is! Map<String, dynamic>) continue;
+      final rawDate = (raw['date'] as String?)?.trim() ??
+          (raw['utcDate'] as String?)?.trim() ??
+          '';
+      final startUtc = DateTime.tryParse(rawDate)?.toUtc();
+      if (startUtc == null) continue;
+
+      final statusStr = (raw['status'] as String? ?? '').trim().toLowerCase();
+      SportEventStatus status;
+      if (statusStr == 'live' ||
+          statusStr == 'in_progress' ||
+          statusStr == 'playing' ||
+          statusStr == 'halftime') {
+        status = SportEventStatus.live;
+      } else if (statusStr == 'result' ||
+          statusStr == 'finished' ||
+          statusStr == 'final') {
+        status = SportEventStatus.finished;
+      } else if (!nowUtc.isBefore(startUtc) &&
+          nowUtc.isBefore(startUtc.add(gameDuration))) {
+        status = SportEventStatus.live;
+      } else if (nowUtc.isAfter(startUtc.add(gameDuration))) {
+        status = SportEventStatus.finished;
+      } else {
+        status = SportEventStatus.upcoming;
+      }
+
+      if (status == SportEventStatus.finished) {
+        if (nowUtc.difference(startUtc) > maxFinishedAge) continue;
+      } else if (status == SportEventStatus.upcoming) {
+        if (startUtc.difference(nowUtc) > maxFuture) continue;
+      }
+
+      final homeMap = raw['home'] as Map<String, dynamic>?;
+      final awayMap = raw['away'] as Map<String, dynamic>?;
+      if (homeMap == null || awayMap == null) continue;
+
+      final homeName = sanitizeDisplayText(
+        (homeMap['abbreviatedName'] as String?) ??
+            (homeMap['name'] as String?) ??
+            '',
+      );
+      final awayName = sanitizeDisplayText(
+        (awayMap['abbreviatedName'] as String?) ??
+            (awayMap['name'] as String?) ??
+            '',
+      );
+      if (homeName.isEmpty || awayName.isEmpty) continue;
+
+      final sanitizedHomeFull =
+          sanitizeDisplayText((homeMap['name'] as String?) ?? '');
+      final sanitizedAwayFull =
+          sanitizeDisplayText((awayMap['name'] as String?) ?? '');
+      final homeFullName =
+          sanitizedHomeFull.isNotEmpty ? sanitizedHomeFull : homeName;
+      final awayFullName =
+          sanitizedAwayFull.isNotEmpty ? sanitizedAwayFull : awayName;
+
+      final homeCode = (homeMap['code'] as String?)?.trim().toUpperCase();
+      final awayCode = (awayMap['code'] as String?)?.trim().toUpperCase();
+
+      final homeBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(homeFullName),
+        SportKind.basketball,
+      );
+      final awayBrand = SportsBrandingCatalog.lookupTeam(
+        canonicalTeamName(awayFullName),
+        SportKind.basketball,
+      );
+
+      final homeImages = (homeMap['imageUrls'] as Map<String, dynamic>?) ??
+          (homeMap['images'] as Map<String, dynamic>?);
+      final awayImages = (awayMap['imageUrls'] as Map<String, dynamic>?) ??
+          (awayMap['images'] as Map<String, dynamic>?);
+      final homeLogo = _normalizeHttpsUrl(homeImages?['crest'] as String?) ??
+          homeBrand?.logoUrl;
+      final awayLogo = _normalizeHttpsUrl(awayImages?['crest'] as String?) ??
+          awayBrand?.logoUrl;
+
+      final rawHomeAbbr = (homeMap['tla'] as String?)?.trim();
+      final rawAwayAbbr = (awayMap['tla'] as String?)?.trim();
+      final homeAbbr = (rawHomeAbbr != null && rawHomeAbbr.isNotEmpty)
+          ? rawHomeAbbr.toUpperCase()
+          : ((homeCode != null && homeCode.isNotEmpty)
+              ? homeCode
+              : (homeBrand?.abbr ??
+                  SportsBrandingCatalog.buildMonogram(homeName)));
+      final awayAbbr = (rawAwayAbbr != null && rawAwayAbbr.isNotEmpty)
+          ? rawAwayAbbr.toUpperCase()
+          : ((awayCode != null && awayCode.isNotEmpty)
+              ? awayCode
+              : (awayBrand?.abbr ??
+                  SportsBrandingCatalog.buildMonogram(awayName)));
+
+      final showScores =
+          status == SportEventStatus.live || status == SportEventStatus.finished;
+      final homeScore = showScores ? _cleanScore(homeMap['score']) : null;
+      final awayScore = showScores ? _cleanScore(awayMap['score']) : null;
+
+      final statusDetail = status == SportEventStatus.live
+          ? _formatEuroLeagueLiveStatusDetail(
+              rawStatus: statusStr,
+              minuteRaw: raw['minute'],
+              remainingTimeRaw: raw['remainingTime'],
+              quarterRaw: raw['quarter'],
+              homeQuarters: homeMap['quarters'] as Map<String, dynamic>?,
+              awayQuarters: awayMap['quarters'] as Map<String, dynamic>?,
+            )
+          : (status == SportEventStatus.finished ? 'Final' : null);
+
+      final venueMap = raw['venue'] as Map<String, dynamic>?;
+      final venue = _formatVenueTitle((venueMap?['name'] as String?)?.trim());
+
+      final id =
+          'euroleague_${raw['identifier'] ?? raw['code'] ?? out.length}';
+      out.add(
+        SportEvent(
+          id: id,
+          sport: SportKind.basketball,
+          source: SportEventSource.espn,
+          competition: 'Euroliga',
+          competitionLogoUrl: compLogo,
+          title: '$homeName - $awayName',
+          homeTeam: homeName,
+          awayTeam: awayName,
+          homeTeamId:
+              (homeCode != null && homeCode.isNotEmpty) ? homeCode : null,
+          awayTeamId:
+              (awayCode != null && awayCode.isNotEmpty) ? awayCode : null,
+          homeAbbr: homeAbbr,
+          awayAbbr: awayAbbr,
+          homeLogoUrl: homeLogo,
+          awayLogoUrl: awayLogo,
+          homeColorHex: homeBrand?.colorHex,
+          awayColorHex: awayBrand?.colorHex,
+          homeScore: homeScore,
+          awayScore: awayScore,
+          statusDetail: statusDetail,
+          venue: venue,
+          startTimeUtc: startUtc,
+          endTimeUtc: startUtc.add(gameDuration),
+          status: status,
+          officialBroadcasts: resolveOfficialBroadcasts(
+            rawEspnBroadcasts: const [],
+            competitionLabel: 'Euroliga',
+            sport: SportKind.basketball,
+          ),
+          searchQuery: homeName,
+        ),
+      );
+    }
+    return out;
   }
 
   /// Parses EuroLeague v2 official `games` payload into [SportEvent] items with
@@ -1264,6 +1910,8 @@ class SportsEventsService {
       final venueMap = raw['venue'] as Map<String, dynamic>?;
       final venue = _formatVenueTitle((venueMap?['name'] as String?)?.trim());
 
+      final localCode = (localClub['code'] as String?)?.trim().toUpperCase();
+      final roadCode = (roadClub['code'] as String?)?.trim().toUpperCase();
       final id = 'euroleague_${raw['identifier'] ?? raw['id'] ?? out.length}';
       out.add(
         SportEvent(
@@ -1275,6 +1923,10 @@ class SportsEventsService {
           title: '$homeName - $awayName',
           homeTeam: homeName,
           awayTeam: awayName,
+          homeTeamId:
+              (localCode != null && localCode.isNotEmpty) ? localCode : null,
+          awayTeamId:
+              (roadCode != null && roadCode.isNotEmpty) ? roadCode : null,
           homeAbbr: homeAbbr,
           awayAbbr: awayAbbr,
           homeLogoUrl: homeLogo,

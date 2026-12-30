@@ -86,7 +86,8 @@ class TeamStandingInfo {
       rank != null ||
       (record != null && record!.isNotEmpty) ||
       points != null ||
-      (form != null && form!.isNotEmpty);
+      (form != null && form!.isNotEmpty) ||
+      (statSummary != null && statSummary!.isNotEmpty);
 
   /// Parsed recent form characters normalized to `'W'`, `'D'`, `'L'` (up to 5).
   List<String> get formTokens {
@@ -271,6 +272,8 @@ class SportEvent {
     String? awayLogoUrl,
     String? homeColorHex,
     String? awayColorHex,
+    String? homeScore,
+    String? awayScore,
     String? homeRecord,
     String? awayRecord,
     String? homeForm,
@@ -300,8 +303,8 @@ class SportEvent {
       awayLogoUrl: awayLogoUrl ?? this.awayLogoUrl,
       homeColorHex: homeColorHex ?? this.homeColorHex,
       awayColorHex: awayColorHex ?? this.awayColorHex,
-      homeScore: homeScore,
-      awayScore: awayScore,
+      homeScore: homeScore ?? this.homeScore,
+      awayScore: awayScore ?? this.awayScore,
       homeRecord: homeRecord ?? this.homeRecord,
       awayRecord: awayRecord ?? this.awayRecord,
       homeForm: homeForm ?? this.homeForm,
