@@ -447,6 +447,7 @@ class SportsEventsService {
     _CachedStandingsTable? table;
 
     final slug = _resolveEspnSlugForEvent(event);
+    final compNorm = normalizeSearchText(event.competition);
     if (slug != null && _supportsStandingsSlug(slug)) {
       table = await _getOrFetchStandings(
         cacheKey: 'espn:$slug',
@@ -454,13 +455,21 @@ class SportsEventsService {
         loader: () => _fetchEspnStandingsTable(slug, event.competition, nowUtc),
       );
     } else if (event.id.startsWith('euroleague_') ||
-        normalizeSearchText(event.competition).contains('euroliga')) {
+        compNorm.contains('euroliga')) {
       final seasonYear = nowUtc.month >= 7 ? nowUtc.year : nowUtc.year - 1;
       final seasonCode = 'E$seasonYear';
       table = await _getOrFetchStandings(
         cacheKey: 'euroleague:$seasonCode',
         nowUtc: nowUtc,
         loader: () => _fetchEuroLeagueStandingsTable(seasonCode, nowUtc),
+      );
+    } else if (event.id.startsWith('acb_') ||
+        compNorm.contains('acb') ||
+        compNorm.contains('liga endesa')) {
+      table = await _getOrFetchStandings(
+        cacheKey: 'acb:clasificacion',
+        nowUtc: nowUtc,
+        loader: () => _fetchAcbStandingsTable(nowUtc),
       );
     }
 
@@ -1050,6 +1059,316 @@ class SportsEventsService {
           payload['groups'] ??
           payload['data'];
       visitGroupsOrEntries(rawList);
+    }
+
+    return (byTeamId: byId, byCanonicalName: byName);
+  }
+
+  Future<_CachedStandingsTable?> _fetchAcbStandingsTable(
+    DateTime nowUtc,
+  ) async {
+    final client = httpClient ?? _sharedClient;
+    final uri = Uri.parse('https://acb.com/es/liga/clasificacion');
+    try {
+      final resp = await _gatedGet(
+        client,
+        uri,
+        headers: {
+          ...sportsHeaders,
+          'RSC': '1',
+        },
+        requestTimeout: const Duration(seconds: 5),
+      );
+      if (resp.statusCode != 200) return null;
+      final body = _decodeUtf8Body(resp);
+      final parsed = body.length > _isolateJsonThresholdBytes
+          ? await Isolate.run(() => parseAcbStandingsRsc(body))
+          : parseAcbStandingsRsc(body);
+      if (parsed.byTeamId.isEmpty && parsed.byCanonicalName.isEmpty) {
+        return null;
+      }
+      return _CachedStandingsTable(
+        byTeamId: parsed.byTeamId,
+        byCanonicalName: parsed.byCanonicalName,
+        fetchedAtUtc: nowUtc,
+      );
+    } catch (e, st) {
+      AppLog.swallowed(
+        'lib/data/services/sports_events_service.dart: acb standings fetch failed',
+        e,
+        st,
+      );
+      return null;
+    }
+  }
+
+  /// Safely resolves Next.js RSC path pointers like `"$45:props:data:..."`
+  /// against a decoded RSC row tree with cycle/depth protection.
+  static Object? _resolveRscValue(
+    Object? value, {
+    required String rowId,
+    required Object? root,
+    int depth = 0,
+  }) {
+    if (depth > 12 || value is! String) return value;
+    final prefix = '\$$rowId:';
+    if (!value.startsWith(prefix)) return value;
+    final path = value.substring(prefix.length);
+    if (path.isEmpty) return root;
+
+    final segments = path.split(':');
+    Object? current = root;
+    for (final seg in segments) {
+      if (current is String && current.startsWith(prefix)) {
+        current = _resolveRscValue(
+          current,
+          rowId: rowId,
+          root: root,
+          depth: depth + 1,
+        );
+      }
+      if (current is List) {
+        if (seg == 'props' && current.length >= 4 && current[0] == r'$') {
+          current = current[3];
+        } else if (seg == 'children' &&
+            current.length >= 4 &&
+            current[0] == r'$' &&
+            current[3] is Map<String, dynamic>) {
+          current = (current[3] as Map<String, dynamic>)['children'];
+        } else {
+          final idx = int.tryParse(seg);
+          if (idx == null || idx < 0 || idx >= current.length) return null;
+          current = current[idx];
+        }
+      } else if (current is Map) {
+        if (!current.containsKey(seg)) return null;
+        current = current[seg];
+      } else {
+        return null;
+      }
+    }
+
+    if (current is String && current.startsWith(prefix)) {
+      return _resolveRscValue(
+        current,
+        rowId: rowId,
+        root: root,
+        depth: depth + 1,
+      );
+    }
+    return current;
+  }
+
+  static List<dynamic>? _findAcbStandingsList(
+    Object? node, {
+    required Object? Function(Object? v) resolve,
+    int depth = 0,
+  }) {
+    if (depth > 12 || node == null) return null;
+    final resolved = resolve(node);
+    if (resolved is Map<String, dynamic>) {
+      final candidate = resolve(resolved['standings']);
+      if (candidate is List && candidate.isNotEmpty) {
+        final first = resolve(candidate.first);
+        if (first is Map<String, dynamic> &&
+            (first.containsKey('wins') || first.containsKey('matchesPlayed'))) {
+          return candidate;
+        }
+      }
+      for (final value in resolved.values) {
+        final found = _findAcbStandingsList(
+          value,
+          resolve: resolve,
+          depth: depth + 1,
+        );
+        if (found != null) return found;
+      }
+    } else if (resolved is List) {
+      if (resolved.isNotEmpty) {
+        final first = resolve(resolved.first);
+        if (first is Map<String, dynamic> &&
+            first.containsKey('wins') &&
+            first.containsKey('matchesPlayed')) {
+          return resolved;
+        }
+      }
+      for (final item in resolved) {
+        final found = _findAcbStandingsList(
+          item,
+          resolve: resolve,
+          depth: depth + 1,
+        );
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  /// Parses the official `acb.com/es/liga/clasificacion` Next.js RSC stream
+  /// into team-ID and canonical-name keyed standings maps, computing each
+  /// team's point differential (`plusMinus`) and last-5 form from finalized
+  /// round results.
+  static ({
+    Map<String, TeamStandingInfo> byTeamId,
+    Map<String, TeamStandingInfo> byCanonicalName,
+  }) parseAcbStandingsRsc(String rscBody) {
+    final byId = <String, TeamStandingInfo>{};
+    final byName = <String, TeamStandingInfo>{};
+    if (rscBody.isEmpty) {
+      return (byTeamId: byId, byCanonicalName: byName);
+    }
+
+    String? rowId;
+    Object? decodedRoot;
+    List<dynamic>? standingsList;
+
+    for (final line in rscBody.split('\n')) {
+      if (!line.contains('"matchesPlayed"') || !line.contains('"wins"')) {
+        continue;
+      }
+      final colonIdx = line.indexOf(':');
+      if (colonIdx <= 0 || colonIdx >= line.length - 1) continue;
+      final candidateRowId = line.substring(0, colonIdx).trim();
+      if (candidateRowId.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(line.substring(colonIdx + 1));
+        final found = _findAcbStandingsList(
+          decoded,
+          resolve: (v) => _resolveRscValue(
+            v,
+            rowId: candidateRowId,
+            root: decoded,
+          ),
+        );
+        if (found != null) {
+          rowId = candidateRowId;
+          decodedRoot = decoded;
+          standingsList = found;
+          break;
+        }
+      } catch (e, st) {
+        AppLog.swallowed(
+          'lib/data/services/sports_events_service.dart: acb standings line decode failed',
+          e,
+          st,
+        );
+      }
+    }
+
+    if (rowId == null || standingsList == null) {
+      return (byTeamId: byId, byCanonicalName: byName);
+    }
+
+    Object? resolve(Object? v) =>
+        _resolveRscValue(v, rowId: rowId!, root: decodedRoot);
+
+    num? parseNum(Object? raw) {
+      if (raw is num) return raw;
+      if (raw is String) return num.tryParse(raw.trim());
+      return null;
+    }
+
+    for (var i = 0; i < standingsList.length; i++) {
+      final entry = resolve(standingsList[i]);
+      if (entry is! Map<String, dynamic>) continue;
+      final team = resolve(entry['team']);
+      if (team is! Map<String, dynamic>) continue;
+
+      final teamId = team['id']?.toString().trim();
+      final fullName = sanitizeDisplayText((team['fullName'] as String?) ?? '');
+      final shortName =
+          sanitizeDisplayText((team['shortName'] as String?) ?? '');
+
+      final posRaw = parseNum(entry['position']);
+      final rank = posRaw != null ? posRaw.toInt() : (i + 1);
+      final winsRaw = parseNum(entry['wins']);
+      final lossesRaw = parseNum(entry['losses']);
+      final record = (winsRaw != null && lossesRaw != null)
+          ? '${winsRaw.toInt()}-${lossesRaw.toInt()}'
+          : null;
+      final diffLabel = _formatSignedDiff(entry['plusMinus']);
+
+      // Compute last 5 matches form from finalized rounds ordered by roundNumber.
+      String? form;
+      final rawRounds = resolve(entry['rounds']);
+      if (rawRounds is List && teamId != null && teamId.isNotEmpty) {
+        final finalized = <({int roundNumber, String result})>[];
+        for (var rIdx = 0; rIdx < rawRounds.length; rIdx++) {
+          final roundItem = resolve(rawRounds[rIdx]);
+          if (roundItem is! Map<String, dynamic>) continue;
+          final matchData = resolve(roundItem['matchData']);
+          if (matchData is! Map<String, dynamic>) continue;
+          final matchStatus =
+              (matchData['matchStatus'] as String? ?? '').trim().toUpperCase();
+          if (matchStatus != 'FINALIZED') continue;
+
+          final homeTeam = resolve(matchData['homeTeam']);
+          final awayTeam = resolve(matchData['awayTeam']);
+          final homeId = homeTeam is Map<String, dynamic>
+              ? homeTeam['id']?.toString().trim()
+              : null;
+          final awayId = awayTeam is Map<String, dynamic>
+              ? awayTeam['id']?.toString().trim()
+              : null;
+          final homeScore = parseNum(
+            matchData['homeScore'] ?? matchData['homeTeamScore'],
+          );
+          final awayScore = parseNum(
+            matchData['awayScore'] ?? matchData['awayTeamScore'],
+          );
+          if (homeScore == null || awayScore == null) continue;
+
+          String? token;
+          if (homeId == teamId) {
+            token = homeScore > awayScore
+                ? 'W'
+                : (homeScore < awayScore ? 'L' : 'D');
+          } else if (awayId == teamId) {
+            token = awayScore > homeScore
+                ? 'W'
+                : (awayScore < homeScore ? 'L' : 'D');
+          }
+          if (token == null) continue;
+
+          final roundData = resolve(roundItem['roundData']);
+          final roundNum = roundData is Map<String, dynamic>
+              ? (parseNum(roundData['roundNumber'])?.toInt() ?? rIdx)
+              : rIdx;
+          finalized.add((roundNumber: roundNum, result: token));
+        }
+
+        if (finalized.isNotEmpty) {
+          finalized.sort((a, b) => a.roundNumber.compareTo(b.roundNumber));
+          final recent = finalized.length > 5
+              ? finalized.sublist(finalized.length - 5)
+              : finalized;
+          form = recent.map((e) => e.result).join();
+        }
+      }
+
+      final info = TeamStandingInfo(
+        rank: rank,
+        groupName: 'Liga Endesa ACB',
+        record: record,
+        form: form,
+        statSummary: diffLabel,
+      );
+
+      if (teamId != null && teamId.isNotEmpty) {
+        byId.putIfAbsent(teamId, () => info);
+      }
+      if (fullName.isNotEmpty) {
+        final canonFull = canonicalTeamName(fullName);
+        if (canonFull.isNotEmpty) {
+          byName.putIfAbsent(canonFull, () => info);
+        }
+      }
+      if (shortName.isNotEmpty) {
+        final canonShort = canonicalTeamName(shortName);
+        if (canonShort.isNotEmpty) {
+          byName.putIfAbsent(canonShort, () => info);
+        }
+      }
     }
 
     return (byTeamId: byId, byCanonicalName: byName);
@@ -1991,20 +2310,32 @@ class SportsEventsService {
   }) {
     if (rscBody.isEmpty) return const [];
 
+    String? rowId;
+    Object? decodedRoot;
     Map<String, dynamic>? calendarData;
     for (final line in rscBody.split('\n')) {
       if (!line.contains('"teams":[') || !line.contains('"rounds":[')) continue;
       final colonIdx = line.indexOf(':');
       if (colonIdx <= 0 || colonIdx >= line.length - 1) continue;
+      final candidateRowId = line.substring(0, colonIdx).trim();
       try {
         final decoded = jsonDecode(line.substring(colonIdx + 1));
         calendarData = _findAcbCalendarNode(decoded);
-        if (calendarData != null) break;
+        if (calendarData != null) {
+          rowId = candidateRowId;
+          decodedRoot = decoded;
+          break;
+        }
       } catch (e, st) {
         AppLog.swallowed('lib/data/services/sports_events_service.dart: swallowed error', e, st);
       }
     }
     if (calendarData == null) return const [];
+
+    Object? resolveRef(Object? raw) {
+      if (rowId == null || decodedRoot == null) return raw;
+      return _resolveRscValue(raw, rowId: rowId, root: decodedRoot);
+    }
 
     final rawTeams = calendarData['teams'];
     final rawRounds = calendarData['rounds'];
@@ -2012,7 +2343,8 @@ class SportsEventsService {
 
     final teams = rawTeams.whereType<Map<String, dynamic>>().toList();
     Map<String, dynamic>? resolveTeam(Object? raw) {
-      if (raw is Map<String, dynamic>) return raw;
+      final resolved = resolveRef(raw);
+      if (resolved is Map<String, dynamic>) return resolved;
       if (raw is String) {
         final match = _acbTeamRefRegex.firstMatch(raw);
         if (match != null) {
@@ -2023,6 +2355,35 @@ class SportsEventsService {
         }
       }
       return null;
+    }
+
+    List<String> extractAcbBroadcasts(Object? rawBroadcastChannels) {
+      final map = resolveRef(rawBroadcastChannels);
+      if (map is! Map<String, dynamic>) return const [];
+      final primary = resolveRef(map['primary']);
+      if (primary is! List) return const [];
+      final names = <String>[];
+      final seen = <String>{};
+      for (final rawItem in primary) {
+        final item = resolveRef(rawItem);
+        String? rawName;
+        if (item is String) {
+          rawName = item;
+        } else if (item is Map<String, dynamic>) {
+          rawName = (item['name'] as String?) ??
+              (item['channelName'] as String?) ??
+              (item['shortName'] as String?) ??
+              (item['title'] as String?);
+        }
+        if (rawName == null) continue;
+        final clean = sanitizeDisplayText(rawName);
+        if (clean.isEmpty || clean.startsWith(r'$')) continue;
+        if (seen.add(clean.toLowerCase())) {
+          names.add(clean);
+          if (names.length >= 2) break;
+        }
+      }
+      return names;
     }
 
     const maxFuture = Duration(days: 7);
@@ -2141,9 +2502,26 @@ class SportsEventsService {
             statusDetail = 'Descanso';
           } else {
             final q = rawMatch['currentQuarter'];
-            statusDetail = (q is num && q > 0) ? 'Q${q.toInt()}' : 'En directo';
+            if (q is num && q > 4) {
+              statusDetail = 'PR${q.toInt() - 4}';
+            } else if (q is num && q > 0) {
+              statusDetail = 'Q${q.toInt()}';
+            } else {
+              statusDetail = 'En directo';
+            }
           }
         }
+
+        final homeTeamId = homeMap['id']?.toString().trim();
+        final awayTeamId = awayMap['id']?.toString().trim();
+        final acbBroadcasts = extractAcbBroadcasts(rawMatch['broadcastChannels']);
+        final officialBroadcasts = acbBroadcasts.isNotEmpty
+            ? List<String>.unmodifiable(acbBroadcasts)
+            : resolveOfficialBroadcasts(
+                rawEspnBroadcasts: const [],
+                competitionLabel: 'Liga Endesa ACB',
+                sport: SportKind.basketball,
+              );
 
         out.add(
           SportEvent(
@@ -2155,6 +2533,10 @@ class SportsEventsService {
             title: '$homeName - $awayName',
             homeTeam: homeName,
             awayTeam: awayName,
+            homeTeamId:
+                (homeTeamId != null && homeTeamId.isNotEmpty) ? homeTeamId : null,
+            awayTeamId:
+                (awayTeamId != null && awayTeamId.isNotEmpty) ? awayTeamId : null,
             homeAbbr: homeAbbr,
             awayAbbr: awayAbbr,
             homeLogoUrl: pickAcbLogo(homeMap, homeBrand),
@@ -2167,11 +2549,7 @@ class SportsEventsService {
             startTimeUtc: startUtc,
             endTimeUtc: startUtc.add(gameDuration),
             status: status,
-            officialBroadcasts: resolveOfficialBroadcasts(
-              rawEspnBroadcasts: const [],
-              competitionLabel: 'Liga Endesa ACB',
-              sport: SportKind.basketball,
-            ),
+            officialBroadcasts: officialBroadcasts,
             searchQuery: homeName,
           ),
         );
