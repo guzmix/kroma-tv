@@ -2464,12 +2464,12 @@ class AppDatabase {
           ? queryUnifiedMovies(
               playlistId: playlistId,
               sortMode: VodSortMode.acclaimed,
-              limit: 500,
+              limit: dailyTopMoviesPoolLimit,
             )
           : queryUnifiedSeries(
               playlistId: playlistId,
               sortMode: VodSortMode.acclaimed,
-              limit: 350,
+              limit: dailyTopSeriesPoolLimit,
             ),
       latestCandidatesFuture,
     ]);
@@ -2747,6 +2747,12 @@ class AppDatabase {
     }
   }
 
+  /// Shared acclaimed pool limits between [getVodHomeDataLite] and
+  /// [getVodHomeData] so upgrading from lite to full on the same day never
+  /// changes the daily Top 25 / Hero selection or reloads Home posters.
+  static const int dailyTopMoviesPoolLimit = 300;
+  static const int dailyTopSeriesPoolLimit = 220;
+
   /// Lightweight Home-only VOD summary executing only 2 indexed queries
   /// (`continueWatching` + daily Top pool) without platform/genre/decade
   /// GROUP BY scans, people shelves, or genre rows.
@@ -2781,7 +2787,7 @@ class AppDatabase {
         queryUnifiedMovies(
           playlistId: playlistId,
           sortMode: VodSortMode.acclaimed,
-          limit: 260,
+          limit: dailyTopMoviesPoolLimit,
         ),
       ]);
       final continueWatching = results[0] as List<VodItem>;
@@ -2817,7 +2823,7 @@ class AppDatabase {
         queryUnifiedSeries(
           playlistId: playlistId,
           sortMode: VodSortMode.acclaimed,
-          limit: 180,
+          limit: dailyTopSeriesPoolLimit,
         ),
       ]);
       final continueWatching = results[0] as List<VodItem>;

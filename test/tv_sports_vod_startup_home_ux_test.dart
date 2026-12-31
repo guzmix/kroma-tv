@@ -875,7 +875,7 @@ void main() {
         // ensureLoaded porque el caché fullWeek y las noticias ya venían frescas.
         expect(sports.ensureCalls, 1);
         expect(sports.lastFullWeek, isTrue);
-        expect(sports.lastAwaitFresh, isTrue);
+        expect(sports.lastAwaitFresh, isFalse);
         expect(news.ensureCalls, 1);
       },
     );

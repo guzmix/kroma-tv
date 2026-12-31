@@ -576,6 +576,33 @@ class VodHomeData {
     );
   }
 
+  /// Preserves an existing same-day daily Top / Hero selection when upgrading
+  /// from lightweight Home data (`getVodHomeDataLite`) to full catalog data
+  /// (`getVodHomeData`), preventing mid-session cover reloads on Home.
+  VodHomeData withPreservedDailyTop({
+    List<VodItem>? heroMovies,
+    List<VodItem>? topMovies,
+    List<SeriesSummary>? heroSeries,
+    List<SeriesSummary>? topSeries,
+  }) {
+    return VodHomeData(
+      heroMovies: heroMovies ?? this.heroMovies,
+      heroSeries: heroSeries ?? this.heroSeries,
+      continueWatching: continueWatching,
+      latestQualityMovies: latestQualityMovies,
+      latestQualitySeries: latestQualitySeries,
+      topMovies: topMovies ?? this.topMovies,
+      topSeries: topSeries ?? this.topSeries,
+      platformCounts: platformCounts,
+      genreCards: genreCards,
+      decadeCounts: decadeCounts,
+      directorCards: directorCards,
+      actorCards: actorCards,
+      movieGenreRows: movieGenreRows,
+      seriesGenreRows: seriesGenreRows,
+    );
+  }
+
   VodHomeData replaceMovie(VodItem updated) {
     if (updated.id == null) return this;
     List<VodItem> swap(List<VodItem> list) {
