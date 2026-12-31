@@ -378,10 +378,13 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
     final repo = ref.read(iptvRepositoryProvider);
     final service = ref.read(sportsEventsServiceProvider);
 
-    state = state.copyWith(
-      isLoading: state.events.isEmpty || forceApi,
-      clearError: true,
-    );
+    final shouldShowLoading = forceApi || state.events.isEmpty;
+    if (shouldShowLoading || state.isLoading || state.errorMessage != null) {
+      state = state.copyWith(
+        isLoading: shouldShowLoading,
+        clearError: true,
+      );
+    }
 
     try {
       final nowUtc = DateTime.now().toUtc();

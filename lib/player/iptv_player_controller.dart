@@ -494,6 +494,10 @@ class KromaController extends Notifier<KromaAppState> {
   @visibleForTesting
   Duration debugDeferredLoadDelay = _defaultDeferredLoadDelay;
   @visibleForTesting
+  Duration? debugPrewarmInitialDelayOverride;
+  @visibleForTesting
+  Duration? debugPrewarmStepDelayOverride;
+  @visibleForTesting
   Duration liveStartupWatchdogTimeout = const Duration(seconds: 14);
   @visibleForTesting
   bool debugEnableLiveStartupWatchdog = true;
@@ -543,6 +547,7 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _deferredDailyEpgTimer;
   Timer? _deferredVodTimer;
   Timer? _homePrewarmTimer;
+  Completer<void>? _homePrewarmWaitCompleter;
   final Map<int, VodItem> _pendingEnrichedMovies = {};
   final Map<String, SeriesSummary> _pendingEnrichedSeries = {};
   int _creditsHydrationToken = 0;
@@ -841,36 +846,77 @@ class KromaController extends Notifier<KromaAppState> {
     _scheduleHomeBackgroundPrewarm();
   }
 
-  /// Warms up Home rails (VOD home summaries, live TV movies, and sports
-  /// schedule) after a short idle delay so initial TV startup and first video
-  /// frame stay uncontested. Skipped on memory-constrained Android TV devices
-  /// where Home loads on demand in staggered steps instead.
-  void _scheduleHomeBackgroundPrewarm() {
+  void _cancelHomePrewarm() {
     _homePrewarmTimer?.cancel();
+    _homePrewarmTimer = null;
+    final pending = _homePrewarmWaitCompleter;
+    _homePrewarmWaitCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
+
+  /// Staggered background prewarm after initial Home startup so Live TV
+  /// (30h EPG window), Movies, and Series are ready before switching tabs,
+  /// without contending with first-frame startup or video decoding.
+  void _scheduleHomeBackgroundPrewarm() {
+    _cancelHomePrewarm();
     if (_isDisposed || !state.hasPlaylists) return;
-    if (PlatformCapabilities.isAndroidTv) return;
-    _homePrewarmTimer = Timer(const Duration(milliseconds: 1600), () {
-      if (_isDisposed || !state.hasPlaylists) return;
-      unawaited(
-        ensureMoviesLoaded(
-          includeExplorerList: false,
-          silent: true,
-          liteOnly: true,
-        ),
-      );
-      unawaited(
-        ensureSeriesLoaded(
-          includeExplorerList: false,
-          silent: true,
-          liteOnly: true,
-        ),
-      );
-      // NOTE: `homeLiveMoviesProvider` and `sportsScheduleProvider` listen to
-      // `kromaControllerProvider` (activePlaylistId), so reading them from
-      // inside this notifier would create a circular provider dependency.
-      // They are prewarmed by `StartupSplashGate` and `UnifiedHomeView`
-      // instead, where widget refs can safely read both providers.
+    final expectedToken = _reloadToken;
+    final initialDelay = debugPrewarmInitialDelayOverride ??
+        const Duration(milliseconds: 1200);
+    _homePrewarmTimer = Timer(initialDelay, () {
+      _homePrewarmTimer = null;
+      unawaited(_runStaggeredBackgroundPrewarm(expectedToken));
     });
+  }
+
+  Future<void> _runStaggeredBackgroundPrewarm(int expectedToken) async {
+    bool canContinue() =>
+        !_isDisposed && expectedToken == _reloadToken && state.hasPlaylists;
+
+    if (!canContinue()) return;
+
+    final stepDelay = debugPrewarmStepDelayOverride ??
+        const Duration(milliseconds: 400);
+
+    Future<bool> pauseBetweenSteps() async {
+      if (!canContinue()) return false;
+      if (stepDelay <= Duration.zero) return true;
+      final completer = Completer<void>();
+      _homePrewarmWaitCompleter = completer;
+      _homePrewarmTimer?.cancel();
+      _homePrewarmTimer = Timer(stepDelay, () {
+        _homePrewarmTimer = null;
+        if (_homePrewarmWaitCompleter == completer) {
+          _homePrewarmWaitCompleter = null;
+        }
+        if (!completer.isCompleted) completer.complete();
+      });
+      await completer.future;
+      return canContinue();
+    }
+
+    // Step 1: 30h EPG window for Live TV (Desktop / Android TV)
+    if (!_isMobileUi && !_epgWindowLoaded) {
+      await ensureEpgWindowLoaded();
+      if (!await pauseBetweenSteps()) return;
+    }
+
+    // Step 2: Full Movies home catalog (plus explorer list on Mobile)
+    await ensureMoviesLoaded(
+      includeExplorerList: _isMobileUi,
+      silent: true,
+      liteOnly: false,
+    );
+    if (!await pauseBetweenSteps()) return;
+
+    // Step 3: Full Series home catalog (plus explorer list on Mobile)
+    await ensureSeriesLoaded(
+      includeExplorerList: _isMobileUi,
+      silent: true,
+      liteOnly: false,
+    );
   }
 
   void _attachPlayerListeners() {
@@ -1244,6 +1290,7 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredEpgTimer?.cancel();
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
+    _cancelHomePrewarm();
     _invalidateGroupChannelsCache();
 
     if (!silent) {
@@ -4682,7 +4729,7 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredEpgTimer?.cancel();
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
-    _homePrewarmTimer?.cancel();
+    _cancelHomePrewarm();
     for (final s in _subs) {
       s.cancel();
     }

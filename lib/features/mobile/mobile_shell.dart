@@ -256,6 +256,7 @@ class _KromaMobileShellState extends ConsumerState<KromaMobileShell> {
                 if (_visitedTabs.contains(MobileNavTab.sports))
                   SportsTabView(
                     isMobile: true,
+                    isActive: _activeTab == MobileNavTab.sports,
                     autoLoad: false,
                     onPlayChannel: _openLiveChannel,
                     onSearchChannel: (q) => _openSearch(initialQuery: q),

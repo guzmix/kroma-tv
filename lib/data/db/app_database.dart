@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -1525,42 +1526,13 @@ class AppDatabase {
       whereArgs: [fromMs, toMs],
       orderBy: 'start_utc_ms ASC',
     );
+    if (rows.isEmpty) return const {};
 
-    final byId = <String, List<EpgProgram>>{};
-    final result = <String, List<EpgProgram>>{};
-
-    for (final r in rows) {
-      final prog = EpgProgram.fromMap(r);
-      byId.putIfAbsent(prog.epgChannelId, () => <EpgProgram>[]).add(prog);
-      if (prog.normalizedChannelKey.isNotEmpty) {
-        result
-            .putIfAbsent(
-              'norm:${prog.normalizedChannelKey}',
-              () => <EpgProgram>[],
-            )
-            .add(prog);
-      }
-      final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
-      if (lightId.isNotEmpty && lightId != prog.normalizedChannelKey) {
-        result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
-      }
+    final aliases = await _getEpgAliasesCached(db);
+    if (rows.length >= 200) {
+      return Isolate.run(() => _buildEpgWindowMap(rows, aliases));
     }
-
-    byId.forEach((cid, list) {
-      result[cid] = list;
-    });
-
-    if (byId.isNotEmpty) {
-      final aliases = await _getEpgAliasesCached(db);
-      for (final a in aliases) {
-        final list = byId[a.cid];
-        if (list != null) {
-          result.putIfAbsent('norm:${a.norm}', () => list);
-        }
-      }
-    }
-
-    return result;
+    return _buildEpgWindowMap(rows, aliases);
   }
 
   static const List<String> _sportsEpgNeedles = [
@@ -2856,9 +2828,9 @@ class AppDatabase {
     }
   }
 
-  /// Aggregates the most frequent directors and actors across ALL enriched movies or series.
-  /// Unifies diacritic/punctuation variants (`Penélope Cruz` == `Penelope Cruz`) without
-  /// capping the scan so filmography counts reflect the entire catalog.
+  /// Aggregates the most frequent directors and actors across top enriched movies
+  /// or series, unifying diacritic/punctuation variants (`Penélope Cruz` ==
+  /// `Penelope Cruz`) and offloading heavy aggregation off the UI isolate.
   Future<({List<PersonShelfCard> directors, List<PersonShelfCard> actors})>
   queryPeopleShelves(MediaContentType type, {int? playlistId}) async {
     final db = await database;
@@ -2879,108 +2851,20 @@ class AppDatabase {
           OR (director IS NOT NULL AND director != ''))$plClause
       GROUP BY normalized_title
       ORDER BY top_rank DESC
+      LIMIT 1500
       ''', args);
 
-    final dirCounts = <String, int>{};
-    final dirLabels = <String, String>{};
-    final dirImages = <String, String?>{};
-    final dirScore = <String, double>{};
-
-    final actCounts = <String, int>{};
-    final actLabels = <String, String>{};
-    final actImages = <String, String?>{};
-    final actScore = <String, double>{};
-
-    bool hasNonAscii(String s) => s.codeUnits.any((c) => c > 127);
-
-    void accumulate(
-      String? raw,
-      Map<String, int> counts,
-      Map<String, String> labels,
-      Map<String, String?> images,
-      Map<String, double> scores,
-      double rank,
-      String? img,
-    ) {
-      final people = VodTaxonomy.parsePeopleWithKeys(raw);
-      if (people.isEmpty) return;
-      for (final p in people) {
-        final key = p.key;
-        final name = p.display;
-        counts[key] = (counts[key] ?? 0) + 1;
-        final existingLabel = labels[key];
-        if (existingLabel == null ||
-            (!hasNonAscii(existingLabel) && hasNonAscii(name))) {
-          labels[key] = name;
-        }
-        if (img != null && img.startsWith('http') && images[key] == null) {
-          images[key] = img;
-        }
-        scores[key] = (scores[key] ?? 0) + rank;
-      }
-    }
-
-    for (final r in rows) {
-      final rank = (r['top_rank'] as num?)?.toDouble() ?? 5.0;
-      final img = r['preview_img'] as String?;
-      accumulate(
-        r['dir_txt'] as String?,
-        dirCounts,
-        dirLabels,
-        dirImages,
-        dirScore,
-        rank,
-        img,
-      );
-      accumulate(
-        r['cast_txt'] as String?,
-        actCounts,
-        actLabels,
-        actImages,
-        actScore,
-        rank,
-        img,
+    if (rows.isEmpty) {
+      return (
+        directors: const <PersonShelfCard>[],
+        actors: const <PersonShelfCard>[],
       );
     }
 
-    List<PersonShelfCard> buildSorted(
-      Map<String, int> counts,
-      Map<String, String> labels,
-      Map<String, String?> images,
-      Map<String, double> scores,
-      bool isDirector,
-      int limit,
-    ) {
-      final keys = counts.keys.toList()
-        ..sort((a, b) {
-          final cmp = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
-          if (cmp != 0) return cmp;
-          return (scores[b] ?? 0).compareTo(scores[a] ?? 0);
-        });
-      return keys
-          .take(limit)
-          .map(
-            (k) => PersonShelfCard(
-              name: labels[k]!,
-              isDirector: isDirector,
-              count: counts[k] ?? 1,
-              previewImageUrl: images[k],
-            ),
-          )
-          .toList();
+    if (rows.length >= 100) {
+      return Isolate.run(() => _aggregatePeopleShelves(rows));
     }
-
-    return (
-      directors: buildSorted(
-        dirCounts,
-        dirLabels,
-        dirImages,
-        dirScore,
-        true,
-        30,
-      ),
-      actors: buildSorted(actCounts, actLabels, actImages, actScore, false, 40),
-    );
+    return _aggregatePeopleShelves(rows);
   }
 
   /// Returns top-ranked movies still missing cast or director metadata so background
@@ -5559,4 +5443,148 @@ class AppDatabase {
     });
     return totalChanged > 0;
   }
+}
+
+Map<String, List<EpgProgram>> _buildEpgWindowMap(
+  List<Map<String, Object?>> rows,
+  List<({String norm, String cid})> aliases,
+) {
+  final byId = <String, List<EpgProgram>>{};
+  final result = <String, List<EpgProgram>>{};
+
+  for (final r in rows) {
+    final prog = EpgProgram.fromMap(r);
+    byId.putIfAbsent(prog.epgChannelId, () => <EpgProgram>[]).add(prog);
+    if (prog.normalizedChannelKey.isNotEmpty) {
+      result
+          .putIfAbsent(
+            'norm:${prog.normalizedChannelKey}',
+            () => <EpgProgram>[],
+          )
+          .add(prog);
+    }
+    final lightId = EpgChannelMatcher.normalize(prog.epgChannelId);
+    if (lightId.isNotEmpty && lightId != prog.normalizedChannelKey) {
+      result.putIfAbsent('norm:$lightId', () => <EpgProgram>[]).add(prog);
+    }
+  }
+
+  byId.forEach((cid, list) {
+    result[cid] = list;
+  });
+
+  if (byId.isNotEmpty && aliases.isNotEmpty) {
+    for (final a in aliases) {
+      final list = byId[a.cid];
+      if (list != null) {
+        result.putIfAbsent('norm:${a.norm}', () => list);
+      }
+    }
+  }
+
+  return result;
+}
+
+({List<PersonShelfCard> directors, List<PersonShelfCard> actors})
+_aggregatePeopleShelves(List<Map<String, Object?>> rows) {
+  final dirCounts = <String, int>{};
+  final dirLabels = <String, String>{};
+  final dirImages = <String, String?>{};
+  final dirScore = <String, double>{};
+
+  final actCounts = <String, int>{};
+  final actLabels = <String, String>{};
+  final actImages = <String, String?>{};
+  final actScore = <String, double>{};
+
+  bool hasNonAscii(String s) => s.codeUnits.any((c) => c > 127);
+
+  void accumulate(
+    String? raw,
+    Map<String, int> counts,
+    Map<String, String> labels,
+    Map<String, String?> images,
+    Map<String, double> scores,
+    double rank,
+    String? img,
+  ) {
+    final people = VodTaxonomy.parsePeopleWithKeys(raw);
+    if (people.isEmpty) return;
+    for (final p in people) {
+      final key = p.key;
+      final name = p.display;
+      counts[key] = (counts[key] ?? 0) + 1;
+      final existingLabel = labels[key];
+      if (existingLabel == null ||
+          (!hasNonAscii(existingLabel) && hasNonAscii(name))) {
+        labels[key] = name;
+      }
+      if (img != null && img.startsWith('http') && images[key] == null) {
+        images[key] = img;
+      }
+      scores[key] = (scores[key] ?? 0) + rank;
+    }
+  }
+
+  for (final r in rows) {
+    final rank = (r['top_rank'] as num?)?.toDouble() ?? 5.0;
+    final img = r['preview_img'] as String?;
+    accumulate(
+      r['dir_txt'] as String?,
+      dirCounts,
+      dirLabels,
+      dirImages,
+      dirScore,
+      rank,
+      img,
+    );
+    accumulate(
+      r['cast_txt'] as String?,
+      actCounts,
+      actLabels,
+      actImages,
+      actScore,
+      rank,
+      img,
+    );
+  }
+
+  List<PersonShelfCard> buildSorted(
+    Map<String, int> counts,
+    Map<String, String> labels,
+    Map<String, String?> images,
+    Map<String, double> scores,
+    bool isDirector,
+    int limit,
+  ) {
+    final keys = counts.keys.toList()
+      ..sort((a, b) {
+        final cmp = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+        if (cmp != 0) return cmp;
+        return (scores[b] ?? 0).compareTo(scores[a] ?? 0);
+      });
+    return keys
+        .take(limit)
+        .map(
+          (k) => PersonShelfCard(
+            name: labels[k]!,
+            isDirector: isDirector,
+            count: counts[k] ?? 1,
+            previewImageUrl: images[k],
+          ),
+        )
+        .toList();
+  }
+
+  return (
+    directors: buildSorted(
+      dirCounts,
+      dirLabels,
+      dirImages,
+      dirScore,
+      true,
+      30,
+    ),
+    actors: buildSorted(actCounts, actLabels, actImages, actScore, false, 40),
+  );
 }

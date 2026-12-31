@@ -19,6 +19,7 @@ import 'widgets/sports_visual_widgets.dart';
 /// team crests, dark-theme competition emblems, and real IPTV channel logos.
 class SportsTabView extends ConsumerStatefulWidget {
   final bool isMobile;
+  final bool isActive;
   final bool autoLoad;
   final ValueChanged<Channel> onPlayChannel;
   final ValueChanged<String> onSearchChannel;
@@ -27,6 +28,7 @@ class SportsTabView extends ConsumerStatefulWidget {
   const SportsTabView({
     super.key,
     this.isMobile = false,
+    this.isActive = true,
     this.autoLoad = true,
     required this.onPlayChannel,
     required this.onSearchChannel,
@@ -70,6 +72,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView>
 
   void _syncLiveRefreshTimer(List<SportEvent> events) {
     final shouldRun = mounted &&
+        widget.isActive &&
         _isAppForeground &&
         _hasLiveOrImminentEvent(events, DateTime.now().toUtc());
     if (!shouldRun) {
@@ -78,7 +81,7 @@ class _SportsTabViewState extends ConsumerState<SportsTabView>
       return;
     }
     _liveRefreshTimer ??= Timer.periodic(_liveRefreshInterval, (_) {
-      if (!mounted || !_isAppForeground) {
+      if (!mounted || !widget.isActive || !_isAppForeground) {
         _liveRefreshTimer?.cancel();
         _liveRefreshTimer = null;
         return;
@@ -119,6 +122,24 @@ class _SportsTabViewState extends ConsumerState<SportsTabView>
           unawaited(newsNotifier.ensureLoaded());
         }
       });
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SportsTabView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isActive != widget.isActive) {
+      _syncLiveRefreshTimer(ref.read(sportsScheduleProvider).events);
+      if (widget.isActive && widget.autoLoad) {
+        final scheduleNotifier = ref.read(sportsScheduleProvider.notifier);
+        if (!scheduleNotifier.hasFreshData(fullWeek: true)) {
+          unawaited(scheduleNotifier.ensureLoaded(fullWeek: true));
+        }
+        final newsNotifier = ref.read(sportsNewsProvider.notifier);
+        if (!newsNotifier.hasFreshData) {
+          unawaited(newsNotifier.ensureLoaded());
+        }
+      }
     }
   }
 
