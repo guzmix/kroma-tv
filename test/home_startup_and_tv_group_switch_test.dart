@@ -66,6 +66,8 @@ class _InstrumentedRepo extends IptvRepository {
   final List<String> prewarmEvents = [];
   final List<List<String>> syncedEpgBatches = [];
   EpgUpdateStatus epgStatus = const EpgUpdateStatus.never();
+  int pendingDbCalls = 0;
+  Future<void> Function(String groupKey)? onGroupQueryGate;
 
   _InstrumentedRepo(AppDatabase db) : super(db: db);
 
@@ -73,29 +75,60 @@ class _InstrumentedRepo extends IptvRepository {
   Future<List<Channel>> getChannelsForGroup(
     String groupKey, {
     int? playlistId,
-  }) {
+  }) async {
     groupQueries.add(groupKey);
-    return super.getChannelsForGroup(groupKey, playlistId: playlistId);
+    pendingDbCalls++;
+    try {
+      final gate = onGroupQueryGate;
+      if (gate != null) {
+        await gate(groupKey);
+      }
+      return await super.getChannelsForGroup(groupKey, playlistId: playlistId);
+    } finally {
+      pendingDbCalls--;
+    }
+  }
+
+  @override
+  Future<Map<String, EpgProgram>> getNowPlayingMap() async {
+    pendingDbCalls++;
+    try {
+      return await super.getNowPlayingMap();
+    } finally {
+      pendingDbCalls--;
+    }
   }
 
   @override
   Future<Map<String, List<EpgProgram>>> getEpgWindowMap(
     DateTime fromUtc,
     DateTime toUtc,
-  ) {
-    prewarmEvents.add('epgWindow');
-    return super.getEpgWindowMap(fromUtc, toUtc);
+  ) async {
+    pendingDbCalls++;
+    try {
+      final result = await super.getEpgWindowMap(fromUtc, toUtc);
+      prewarmEvents.add('epgWindow');
+      return result;
+    } finally {
+      pendingDbCalls--;
+    }
   }
 
   @override
   Future<VodHomeData> getVodHomeData(
     MediaContentType type, {
     int? playlistId,
-  }) {
-    prewarmEvents.add(
-      type == MediaContentType.movie ? 'moviesFull' : 'seriesFull',
-    );
-    return super.getVodHomeData(type, playlistId: playlistId);
+  }) async {
+    pendingDbCalls++;
+    try {
+      final result = await super.getVodHomeData(type, playlistId: playlistId);
+      prewarmEvents.add(
+        type == MediaContentType.movie ? 'moviesFull' : 'seriesFull',
+      );
+      return result;
+    } finally {
+      pendingDbCalls--;
+    }
   }
 
   @override
@@ -545,6 +578,116 @@ void main() {
         final afterOk = container.read(kromaControllerProvider);
         expect(afterOk.focusZone, GuideFocusZone.channels);
         expect(afterOk.visibleChannels.first.groupName, 'Grupo 3');
+      },
+    );
+
+    test(
+      'con consulta lenta en vuelo de grupo A no cacheado, saltar al grupo B cacheado y pulsar → / OK / Tab entra en channels de inmediato sin esperar ni dejarse sobreescribir por A',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await _seedMultiGroupTvLibrary(db);
+
+        final repo = _InstrumentedRepo(db);
+        final container = ProviderContainer(
+          overrides: [
+            iptvRepositoryProvider.overrideWithValue(repo),
+            kromaControllerProvider.overrideWith(
+              () => _ConfigurableTestController(
+                skipBoot: true,
+                deferredDelayOverride: const Duration(seconds: 30),
+                groupDebounce: const Duration(milliseconds: 10),
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final ctrl = container.read(kromaControllerProvider.notifier);
+        await ctrl.setActiveSection(AppSection.live);
+        await ctrl.reloadLibrary(
+          preferredPlaylistId: plId,
+          forceExplicitPlaylistId: true,
+        );
+
+        // Pre-cacheamos Grupo 1 (será nuestro grupo B cacheado en ruta 0ms).
+        await ctrl.selectGroup('Grupo 1');
+        ctrl.setFocusZone(GuideFocusZone.categories);
+        repo.groupQueries.clear();
+
+        // Bloqueamos la consulta de Grupo 2 (grupo A no cacheado) con un Completer.
+        final slowGroupAGate = Completer<void>();
+        final groupAStarted = Completer<void>();
+        repo.onGroupQueryGate = (groupKey) async {
+          if (groupKey == 'Grupo 2') {
+            if (!groupAStarted.isCompleted) groupAStarted.complete();
+            await slowGroupAGate.future;
+          }
+        };
+
+        // 1. Disparamos carga de Grupo 2 (T1) y esperamos a que la consulta SQLite
+        // esté efectivamente en vuelo.
+        await ctrl.navigateGuideVertical(1);
+        expect(
+          container.read(kromaControllerProvider).selectedGroupKey,
+          'Grupo 2',
+        );
+        await groupAStarted.future;
+        expect(repo.pendingDbCalls, 1);
+
+        // 2. Saltamos hacia arriba a Grupo 1 (T2, ya cacheado -> ruta 0 ms) mientras
+        // T1 (Grupo 2) sigue bloqueado en vuelo.
+        await ctrl.navigateGuideVertical(-1);
+        final onCachedB = container.read(kromaControllerProvider);
+        expect(onCachedB.selectedGroupKey, 'Grupo 1');
+        expect(onCachedB.visibleChannels.first.groupName, 'Grupo 1');
+        expect(onCachedB.focusZone, GuideFocusZone.categories);
+
+        // 3a. Pulsar → entra inmediatamente en channels (sin esperar a slowGroupAGate).
+        ctrl.navigateGuideHorizontal(1);
+        expect(
+          container.read(kromaControllerProvider).focusZone,
+          GuideFocusZone.channels,
+        );
+        expect(
+          container.read(kromaControllerProvider).visibleChannels.first.groupName,
+          'Grupo 1',
+        );
+
+        // 3b. Volver a categories y pulsar OK también entra inmediatamente en channels.
+        ctrl.setFocusZone(GuideFocusZone.categories);
+        await ctrl.confirmGuideSelection();
+        expect(
+          container.read(kromaControllerProvider).focusZone,
+          GuideFocusZone.channels,
+        );
+        expect(
+          container.read(kromaControllerProvider).visibleChannels.first.groupName,
+          'Grupo 1',
+        );
+
+        // 3c. Volver a categories y pulsar Tab (cycleLiveFocusColumn) también entra inmediatamente.
+        ctrl.setFocusZone(GuideFocusZone.categories);
+        ctrl.cycleLiveFocusColumn();
+        expect(
+          container.read(kromaControllerProvider).focusZone,
+          GuideFocusZone.channels,
+        );
+        expect(
+          container.read(kromaControllerProvider).visibleChannels.first.groupName,
+          'Grupo 1',
+        );
+
+        // 4. Cuando la consulta lenta T1 (Grupo 2) termina más tarde, NO debe
+        // sobreescribir visibleChannels, selectedGroupKey ni focusZone.
+        slowGroupAGate.complete();
+        await _waitUntil(() => repo.pendingDbCalls == 0);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final finalState = container.read(kromaControllerProvider);
+        expect(finalState.selectedGroupKey, 'Grupo 1');
+        expect(finalState.focusZone, GuideFocusZone.channels);
+        expect(finalState.visibleChannels.first.groupName, 'Grupo 1');
       },
     );
 
@@ -1068,12 +1211,18 @@ void main() {
         expect(repo.syncedEpgBatches, isEmpty);
 
         // Cuando el usuario deja de navegar y pasa la ventana de calma,
-        // ambos se reanudan automáticamente y completan.
+        // ambos se reanudan automáticamente y completan sin consultas pendientes.
         await _waitUntil(
-          () =>
-              repo.prewarmEvents.contains('moviesFull') &&
-              repo.prewarmEvents.contains('seriesFull') &&
-              repo.syncedEpgBatches.isNotEmpty,
+          () {
+            final s = container.read(kromaControllerProvider);
+            return repo.prewarmEvents.contains('moviesFull') &&
+                repo.prewarmEvents.contains('seriesFull') &&
+                repo.syncedEpgBatches.isNotEmpty &&
+                !s.isSyncingEpg &&
+                s.movieHomeData.topMovies.isNotEmpty &&
+                s.seriesHomeData.topSeries.isNotEmpty &&
+                repo.pendingDbCalls == 0;
+          },
           timeout: const Duration(seconds: 4),
         );
         expect(repo.prewarmEvents, containsAll(['moviesFull', 'seriesFull']));

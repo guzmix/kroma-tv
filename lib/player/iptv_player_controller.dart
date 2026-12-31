@@ -635,6 +635,7 @@ class KromaController extends Notifier<KromaAppState> {
   String? _pendingDebouncedGroupKey;
   int? _pendingDebouncedGroupToken;
   Future<void>? _activeGroupQueryFuture;
+  int? _activeGroupQueryToken;
   bool _enterChannelsWhenGroupLoaded = false;
   final Map<String, List<Channel>> _groupChannelsCache = {};
 
@@ -642,14 +643,19 @@ class KromaController extends Notifier<KromaAppState> {
 
   bool get _hasPendingGroupLoadForSelected =>
       (_pendingGroupDebounceTimer?.isActive == true &&
-          _pendingDebouncedGroupKey == state.selectedGroupKey) ||
-      (_groupQueryInFlight && _activeGroupQueryFuture != null);
+          _pendingDebouncedGroupKey == state.selectedGroupKey &&
+          _pendingDebouncedGroupToken == _selectGroupToken) ||
+      (_groupQueryInFlight &&
+          _activeGroupQueryFuture != null &&
+          _activeGroupQueryToken == _selectGroupToken);
 
   void _cancelPendingGroupDebounce() {
     _pendingGroupDebounceTimer?.cancel();
     _pendingGroupDebounceTimer = null;
     _pendingDebouncedGroupKey = null;
     _pendingDebouncedGroupToken = null;
+    _activeGroupQueryFuture = null;
+    _activeGroupQueryToken = null;
     _enterChannelsWhenGroupLoaded = false;
   }
 
@@ -3824,10 +3830,12 @@ class KromaController extends Notifier<KromaAppState> {
       }
     }();
     _activeGroupQueryFuture = future;
+    _activeGroupQueryToken = token;
     unawaited(
       future.whenComplete(() {
         if (identical(_activeGroupQueryFuture, future)) {
           _activeGroupQueryFuture = null;
+          _activeGroupQueryToken = null;
         }
       }),
     );
@@ -3855,7 +3863,9 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     final inFlight = _activeGroupQueryFuture;
-    if (_groupQueryInFlight && inFlight != null) {
+    if (_groupQueryInFlight &&
+        inFlight != null &&
+        _activeGroupQueryToken == _selectGroupToken) {
       _enterChannelsWhenGroupLoaded = true;
       await inFlight;
       return;
