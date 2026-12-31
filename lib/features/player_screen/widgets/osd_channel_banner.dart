@@ -13,7 +13,6 @@ import '../../../data/models/vod_item.dart';
 import '../../../player/iptv_player_controller.dart';
 import '../../vod/widgets/vod_poster_card.dart';
 import 'audio_subtitle_dialog.dart';
-import 'stream_quality_diagnostics.dart';
 
 /// Clean cinematic bottom HUD for both Live TV and VOD (zero metadata boxes).
 class OsdChannelBanner extends ConsumerWidget {
@@ -332,7 +331,6 @@ class OsdChannelBanner extends ConsumerWidget {
                                                 color: AppColors.inkMuted,
                                               ),
                                             ),
-                                          const _OsdDiagnosticsLine(),
                                         ],
                                       ),
                                     ),
@@ -1185,7 +1183,6 @@ class _OsdResolutionBadge extends ConsumerWidget {
         (s) => (
           res: s.streamMetrics.resolutionBadge,
           fps: s.streamMetrics.fpsBadge,
-          isHdr: s.streamMetrics.isHdr,
         ),
       ),
     );
@@ -1196,7 +1193,6 @@ class _OsdResolutionBadge extends ConsumerWidget {
         [
           badge.res,
           if (badge.fps.isNotEmpty) badge.fps,
-          if (badge.isHdr) 'HDR',
         ].join('  '),
         style: const TextStyle(
           fontSize: 11.5,
@@ -1204,25 +1200,6 @@ class _OsdResolutionBadge extends ConsumerWidget {
           fontFeatures: [FontFeature.tabularFigures()],
           color: AppColors.signalAmber,
         ),
-      ),
-    );
-  }
-}
-
-class _OsdDiagnosticsLine extends ConsumerWidget {
-  const _OsdDiagnosticsLine();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final metrics = ref.watch(
-      kromaControllerProvider.select((s) => s.streamMetrics),
-    );
-    if (metrics.diagnosticsLine.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 3),
-      child: StreamQualityDiagnostics(
-        metrics: metrics,
-        compact: true,
       ),
     );
   }

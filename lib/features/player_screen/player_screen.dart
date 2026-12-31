@@ -1707,7 +1707,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           : const SizedBox.shrink(),
                     ),
                   ),
-                  const _PlayerBufferingOverlay(),
                   const _PlayerErrorBanner(),
                   ValueListenableBuilder<bool>(
                     valueListenable: _osdVisibleNotifier,
@@ -1783,65 +1782,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ),
       ),
       ),
-      ),
-    );
-  }
-}
-
-class _PlayerBufferingOverlay extends ConsumerWidget {
-  const _PlayerBufferingOverlay();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final buf = ref.watch(
-      kromaControllerProvider.select(
-        (s) => (
-          show: s.isBuffering && s.hasActivePlayback,
-          label: s.playingVod?.cleanTitle ?? s.playingChannel?.name ?? '',
-        ),
-      ),
-    );
-    if (!buf.show) return const SizedBox.shrink();
-    return Positioned.fill(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          const ColoredBox(color: Colors.black),
-          Center(
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 18,
-                vertical: 11,
-              ),
-              decoration: BoxDecoration(
-                color: AppColors.canvas.withValues(alpha: 0.84),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.ink,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    'Cargando ${buf.label}...',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.ink,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

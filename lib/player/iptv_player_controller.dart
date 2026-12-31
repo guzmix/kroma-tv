@@ -3002,12 +3002,6 @@ class KromaController extends Notifier<KromaAppState> {
             player.state.tracks.subtitle.isNotEmpty)) {
       unawaited(_applyDefaultLanguageAndSubtitles(player.state.tracks));
     }
-
-    if (shouldResume) {
-      showToast(
-        'Reanudando desde ${_formatDuration(Duration(seconds: resumeSec))}',
-      );
-    }
   }
 
   Future<void> retryCurrentVod() async {
@@ -3111,7 +3105,6 @@ class KromaController extends Notifier<KromaAppState> {
     final intro = state.activeEpisodeSegments?.intro;
     if (intro == null || state.playingVod == null) return;
     await seekTo(intro.end);
-    showToast('Introducción saltada');
   }
 
   Future<void> playNextEpisode() async {
@@ -4010,7 +4003,6 @@ class KromaController extends Notifier<KromaAppState> {
 
       if (!isReconnect && _reconnectAttempts == 0) {
         _reconnectAttempts = 1;
-        showToast('La señal tarda en responder. Reintentando...');
         unawaited(
           playChannel(
             channel,
@@ -4501,9 +4493,6 @@ class KromaController extends Notifier<KromaAppState> {
       clearError: true,
       streamMetrics: const StreamMetrics(),
     );
-    if (showFeedback) {
-      showToast('Reproducción detenida');
-    }
     try {
       await player.stop();
     } catch (e, st) {
@@ -4514,7 +4503,6 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void> togglePlayPause() async {
     if (!state.hasActivePlayback) return;
     await player.playOrPause();
-    showToast(state.isPlaying ? 'Pausado' : 'Reproduciendo');
   }
 
   Future<void> toggleMute() async {
@@ -4648,9 +4636,6 @@ class KromaController extends Notifier<KromaAppState> {
           profileOverride:
               VideoQualityProfile.fromPreset(VideoQualityPreset.original),
         );
-        showToast(
-          'Nitidez TV desactivada: frames perdidos. Modo seguro activo.',
-        );
         return;
       }
       if (_tvFallbackEpoch == _streamLoadEpoch) return;
@@ -4698,7 +4683,6 @@ class KromaController extends Notifier<KromaAppState> {
       // On Android / Fire TV, if hardware decode failed to produce any frame after 3s,
       // automatically retry once with software decoding instead of looping forever.
       if (PlatformCapabilities.isAndroid && _swFallbackTriedEpoch != epoch) {
-        showToast('Usando decodificación compatible (software)...');
         final ch = state.playingChannel;
         final vod = state.playingVod;
         if (ch != null) {
@@ -4729,7 +4713,6 @@ class KromaController extends Notifier<KromaAppState> {
     _reconnectTimer?.cancel();
     _reconnectAttempts++;
     final delaySec = _reconnectAttempts * 2;
-    showToast('Reconectando señal en ${delaySec}s...');
     _reconnectTimer = Timer(Duration(seconds: delaySec), () {
       if (state.playingChannel?.id == channel.id) {
         playChannel(
