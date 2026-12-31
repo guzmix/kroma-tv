@@ -645,6 +645,8 @@ class KromaController extends Notifier<KromaAppState> {
   int _tvFallbackEpoch = -1;
   bool _initialized = false;
   GuideFocusZone _lastLiveFocusZone = GuideFocusZone.channels;
+  Channel? _epgReturnChannel;
+  String? _epgReturnGroupKey;
   DateTime? _lastKeyboardNavAt;
   int _selectGroupToken = 0;
   int _inFlightGroupQueries = 0;
@@ -1471,6 +1473,8 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredDailyEpgNowLocal = null;
     _deferredDailyEpgForceCheck = false;
     _epgWindowLoadInFlight = null;
+    _epgReturnChannel = null;
+    _epgReturnGroupKey = null;
     _cancelHomePrewarm();
     _cancelPendingGroupDebounce();
     _invalidateGroupChannelsCache();
@@ -3125,6 +3129,8 @@ class KromaController extends Notifier<KromaAppState> {
     // Stop the previous media before exposing the new stream's loading surface.
     await player.stop();
     if (_streamLoadEpoch != epoch) return;
+    _epgReturnChannel = null;
+    _epgReturnGroupKey = null;
 
     state = state.copyWith(
       clearPlayingChannel: true,
@@ -4383,6 +4389,7 @@ class KromaController extends Notifier<KromaAppState> {
     EpgProgram? selectedProgram,
     bool isReconnect = false,
     bool isSoftwareFallback = false,
+    bool preserveEpgOrigin = false,
   }) async {
     _vodExtraHeaders.clear();
     if (state.playingVod != null) {
@@ -4403,6 +4410,22 @@ class KromaController extends Notifier<KromaAppState> {
     _pendingResumeSec = 0;
     final wasGuideOpen = state.isGuideOpen;
     final wasInOtherSection = state.activeSection != AppSection.live;
+    final preserveOrigin =
+        preserveEpgOrigin || isReconnect || isSoftwareFallback;
+    if (preserveOrigin) {
+      _epgReturnChannel ??= state.playingChannel ?? channel;
+      if (_epgReturnGroupKey == null &&
+          wasGuideOpen &&
+          state.activeSection == AppSection.live) {
+        _epgReturnGroupKey = state.selectedGroupKey;
+      }
+    } else {
+      _epgReturnChannel = channel;
+      _epgReturnGroupKey =
+          (wasGuideOpen && state.activeSection == AppSection.live)
+              ? state.selectedGroupKey
+              : null;
+    }
 
     final prog =
         selectedProgram ?? AppDatabase.lookupLiveProgram(channel, state.nowPlayingEpg);
@@ -4428,7 +4451,9 @@ class KromaController extends Notifier<KromaAppState> {
       playingChannelVariants:
           sameFamily ? state.playingChannelVariants : [channel],
       recentChannels: nextRecents,
-      highlightedChannel: channel,
+      highlightedChannel: (preserveOrigin && !keepGuideOpen)
+          ? (state.highlightedChannel ?? _epgReturnChannel ?? channel)
+          : channel,
       selectedProgram: prog,
       clearSelectedProgram: prog == null,
       isGuideOpen: keepGuideOpen ? state.isGuideOpen : false,
@@ -4558,7 +4583,10 @@ class KromaController extends Notifier<KromaAppState> {
       await playChannel(list.first, keepGuideOpen: state.isGuideOpen);
       return;
     }
-    final idx = list.indexWhere((c) => c.id == current.id);
+    var idx = _indexOfChannel(list, current);
+    if (idx < 0 && _epgReturnChannel != null) {
+      idx = _indexOfChannel(list, _epgReturnChannel!);
+    }
     final nextIdx = idx < 0 ? 0 : (idx + delta + list.length) % list.length;
     await playChannel(list[nextIdx], keepGuideOpen: state.isGuideOpen);
   }
@@ -4629,17 +4657,18 @@ class KromaController extends Notifier<KromaAppState> {
     reloadLibrary();
   }
 
-  Channel? _findMatchingChannel(List<Channel> channels, Channel target) {
+  int _indexOfChannel(List<Channel> channels, Channel target) {
     final targetId = target.id;
     if (targetId != null) {
-      for (final ch in channels) {
-        if (ch.id == targetId) return ch;
-      }
+      final byId = channels.indexWhere((c) => c.id == targetId);
+      if (byId >= 0) return byId;
     }
-    for (final ch in channels) {
-      if (ch.streamUrl == target.streamUrl) return ch;
-    }
-    return null;
+    return channels.indexWhere((c) => c.streamUrl == target.streamUrl);
+  }
+
+  Channel? _findMatchingChannel(List<Channel> channels, Channel target) {
+    final idx = _indexOfChannel(channels, target);
+    return idx >= 0 ? channels[idx] : null;
   }
 
   Future<void> toggleGuide([bool? open]) async {
@@ -4650,55 +4679,52 @@ class KromaController extends Notifier<KromaAppState> {
       return;
     }
     if (next && state.playingChannel != null) {
-      final playing = state.playingChannel!;
+      final anchor = _epgReturnChannel ?? state.playingChannel!;
       var targetGroupKey = state.selectedGroupKey;
       var targetChannels = state.visibleChannels;
-      var matched = _findMatchingChannel(targetChannels, playing);
+      var matched = _findMatchingChannel(targetChannels, anchor);
 
       if (matched == null) {
         _cancelPendingGroupDebounce();
-        final hasGroup = state.groups.any((g) => g.key == playing.groupName);
-        final resolvedGroup =
-            hasGroup ? playing.groupName : AppConstants.groupAll;
-        final token = ++_selectGroupToken;
-        final cacheKey = _groupCacheKey(state.activePlaylistId, resolvedGroup);
-        var loaded = _groupChannelsCache[cacheKey];
-        if (loaded == null) {
-          final raw = await _repo.getChannelsForGroup(
-            resolvedGroup,
-            playlistId: state.activePlaylistId,
-          );
-          if (_isDisposed || token != _selectGroupToken) return;
-          loaded = _applySort(raw, state.sortMode);
-          _groupChannelsCache[cacheKey] = loaded;
+        final candidateGroups = <String>[];
+        final preferredGroup = _epgReturnGroupKey;
+        if (preferredGroup != null &&
+            state.groups.any((g) => g.key == preferredGroup)) {
+          candidateGroups.add(preferredGroup);
         }
-        targetGroupKey = resolvedGroup;
-        targetChannels = loaded;
-        matched = _findMatchingChannel(targetChannels, playing);
+        if (state.groups.any((g) => g.key == anchor.groupName) &&
+            !candidateGroups.contains(anchor.groupName)) {
+          candidateGroups.add(anchor.groupName);
+        }
+        if (!candidateGroups.contains(AppConstants.groupAll)) {
+          candidateGroups.add(AppConstants.groupAll);
+        }
 
-        if (matched == null && resolvedGroup != AppConstants.groupAll) {
-          final allCacheKey =
-              _groupCacheKey(state.activePlaylistId, AppConstants.groupAll);
-          var allLoaded = _groupChannelsCache[allCacheKey];
-          if (allLoaded == null) {
-            final rawAll = await _repo.getChannelsForGroup(
-              AppConstants.groupAll,
+        final token = ++_selectGroupToken;
+        for (var i = 0; i < candidateGroups.length; i++) {
+          final groupKey = candidateGroups[i];
+          final cacheKey = _groupCacheKey(state.activePlaylistId, groupKey);
+          var loaded = _groupChannelsCache[cacheKey];
+          if (loaded == null) {
+            final raw = await _repo.getChannelsForGroup(
+              groupKey,
               playlistId: state.activePlaylistId,
             );
             if (_isDisposed || token != _selectGroupToken) return;
-            allLoaded = _applySort(rawAll, state.sortMode);
-            _groupChannelsCache[allCacheKey] = allLoaded;
+            loaded = _applySort(raw, state.sortMode);
+            _groupChannelsCache[cacheKey] = loaded;
           }
-          final allMatched = _findMatchingChannel(allLoaded, playing);
-          if (allMatched != null) {
-            targetGroupKey = AppConstants.groupAll;
-            targetChannels = allLoaded;
-            matched = allMatched;
+          final found = _findMatchingChannel(loaded, anchor);
+          if (i == 0 || found != null) {
+            targetGroupKey = groupKey;
+            targetChannels = loaded;
+            matched = found;
           }
+          if (found != null) break;
         }
       }
 
-      final highlighted = matched ?? playing;
+      final highlighted = matched ?? anchor;
       EpgProgram? liveProg =
           AppDatabase.lookupLiveProgram(highlighted, state.nowPlayingEpg);
       if (liveProg == null && state.epgWindowMap.isNotEmpty) {
@@ -4951,6 +4977,8 @@ class KromaController extends Notifier<KromaAppState> {
     bool showFeedback = false,
     bool resumeDeferredBackground = true,
   }) async {
+    _epgReturnChannel = null;
+    _epgReturnGroupKey = null;
     if (state.playingChannel == null) return;
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -5123,9 +5151,36 @@ class KromaController extends Notifier<KromaAppState> {
       }
       if (_tvFallbackEpoch == _streamLoadEpoch) return;
       final preset = state.activeQualityProfile.preset;
+      if (preset == VideoQualityPreset.auto) {
+        if (!metrics.hasVideo) return;
+        final directSurface = PlatformCapabilities.androidDirectSurfaceMode;
+        final (resolved, _) = _qualityEngine.resolveAdaptiveProfile(
+          state.activeQualityProfile,
+          metrics,
+          isDesktopOverride: false,
+          directSurfaceOverride: directSurface,
+        );
+        final plan = _qualityEngine.buildTvPipelinePlan(
+          resolved,
+          metrics,
+          directSurfaceMode: directSurface,
+        );
+        if (!plan.enhancementActive && !_tvEnhanceActive) {
+          return;
+        }
+        final effectiveFps =
+            metrics.fps > 1 ? metrics.fps : metrics.containerFps;
+        final signature =
+            '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}_${metrics.isLowBitrate}_${effectiveFps <= 30}';
+        if (plan.enhancementActive != _tvEnhanceActive ||
+            signature != _lastAutoSignature) {
+          _lastAutoSignature = signature;
+          await _applySilentAutoQuality();
+        }
+        return;
+      }
       final shouldAdapt = preset == VideoQualityPreset.tvEnhance ||
-          preset == VideoQualityPreset.lite ||
-          (preset == VideoQualityPreset.auto && _tvEnhanceActive);
+          preset == VideoQualityPreset.lite;
       if (shouldAdapt && metrics.hasVideo) {
         final signature =
             '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}';
@@ -5245,6 +5300,8 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredDailyEpgNowLocal = null;
     _deferredDailyEpgForceCheck = false;
     _epgWindowLoadInFlight = null;
+    _epgReturnChannel = null;
+    _epgReturnGroupKey = null;
     _cancelHomePrewarm();
     _cancelPendingGroupDebounce();
     for (final s in _subs) {

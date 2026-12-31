@@ -124,19 +124,19 @@ class VideoQualityEngine {
       await setProp('gamut-mapping-mode', 'perceptual');
     } else {
       await setProp('hwdec-codecs', 'all');
-      await setProp('profile', 'fast');
-      await setProp('scale', 'bilinear');
+      await setProp('scale', 'bicubic');
       await setProp('cscale', 'bilinear');
-      await setProp('dscale', 'bilinear');
-      await setProp('correct-downscaling', 'no');
+      await setProp('dscale', 'mitchell');
+      await setProp('correct-downscaling', 'yes');
       await setProp('linear-downscaling', 'no');
       await setProp('sigmoid-upscaling', 'no');
-      await setProp('dither', 'no');
+      await setProp('dither-depth', 'auto');
+      await setProp('dither', 'ordered');
       await setProp('deband', 'no');
-      await setProp('deinterlace', 'no');
+      await setProp('deinterlace', 'auto');
       await setProp('interpolation', 'no');
       await setProp('video-sync', 'audio');
-      await setProp('tone-mapping', 'clip');
+      await setProp('tone-mapping', 'hable');
       await setProp('hdr-compute-peak', 'no');
       await setProp('glsl-shaders', '');
       await setProp('framedrop', 'vo');
@@ -144,7 +144,6 @@ class VideoQualityEngine {
       await setProp('vd-lavc-dr', 'yes');
       await setProp('hr-seek-framedrop', 'yes');
       await setProp('video-latency-hacks', 'no');
-      await setProp('vd-lavc-fast', 'yes');
       await setProp('vd-lavc-threads', '0');
       await setProp('audio-buffer', '0.4');
       await setProp('demuxer-readahead-secs', '12');
@@ -381,9 +380,39 @@ class VideoQualityEngine {
     }
 
     if (requested.preset == VideoQualityPreset.auto) {
-      return (
-        VideoQualityProfile.fromPreset(VideoQualityPreset.original),
-        'Auto TV: hardware directo sin shaders (máxima fluidez)',
+      if (!metrics.hasVideo) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV listo — hardware limpio (bicubic)',
+        );
+      }
+      final effectiveFps = metrics.fps > 1 ? metrics.fps : metrics.containerFps;
+      if (effectiveFps > 30) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV: >30fps prioriza fluidez (bicubic sin shaders)',
+        );
+      }
+      final wantsEnhance =
+          metrics.isLowBitrate || metrics.isSd || metrics.isInterlaced;
+      if (!wantsEnhance) {
+        return (
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          'Auto TV: señal limpia → bicubic sin shaders',
+        );
+      }
+      final p = _buildTvEnhanceProfile(
+        VideoQualityPreset.auto,
+        metrics,
+        sharpness: 0.22,
+        deblock: false,
+        debandStrength: 0.22,
+      );
+      return _safeChromaProfile(
+        p,
+        'Auto TV → CAS 22% + Deband + '
+            '${metrics.isInterlaced ? "desentrelazado" : "bicubic"}',
+        metrics,
       );
     }
 
@@ -450,7 +479,10 @@ class VideoQualityEngine {
     required bool directSurfaceMode,
   }) {
     if (directSurfaceMode) {
-      return _safeTvPlan('MediaCodec Directo (Ultra Fluido)');
+      return _safeTvPlan(
+        'MediaCodec Directo (Ultra Fluido)',
+        directSurfaceMode: true,
+      );
     }
 
     final enhancementActive = resolved.casSharpness > 0.02 ||
@@ -458,21 +490,22 @@ class VideoQualityEngine {
         resolved.debandEnabled ||
         resolved.deinterlaceMode != DeinterlaceMode.off;
     if (!enhancementActive) {
-      return _safeTvPlan('Original (seguro)');
+      return _safeTvPlan('Original (seguro)', directSurfaceMode: false);
     }
 
     final sharpness = resolved.casSharpness.clamp(0.0, 0.45);
     final properties = <String, String>{
       'scale': 'bicubic',
       'cscale': 'bilinear',
-      'dscale': 'bilinear',
-      'correct-downscaling': 'no',
+      'dscale': 'mitchell',
+      'correct-downscaling': 'yes',
       'linear-downscaling': 'no',
       'sigmoid-upscaling': 'no',
-      'dither': 'no',
+      'dither-depth': 'auto',
+      'dither': 'ordered',
       'interpolation': 'no',
       'video-sync': 'audio',
-      'tone-mapping': 'clip',
+      'tone-mapping': 'hable',
       'hdr-compute-peak': 'no',
       'framedrop': 'vo',
       'deinterlace': switch (resolved.deinterlaceMode) {
@@ -515,19 +548,50 @@ class VideoQualityEngine {
     );
   }
 
-  TvPipelinePlan _safeTvPlan(String modeLabel) {
+  TvPipelinePlan _safeTvPlan(
+    String modeLabel, {
+    required bool directSurfaceMode,
+  }) {
+    if (directSurfaceMode) {
+      return TvPipelinePlan(
+        properties: const {
+          'glsl-shaders': '',
+          'deband': 'no',
+          'deinterlace': 'no',
+          'interpolation': 'no',
+          'video-sync': 'audio',
+          'scale': 'bilinear',
+          'cscale': 'bilinear',
+          'dscale': 'bilinear',
+          'dither': 'no',
+          'tone-mapping': 'clip',
+          'hdr-compute-peak': 'no',
+          'framedrop': 'vo',
+        },
+        shaderFiles: const [],
+        shaderLabels: const [],
+        casSharpness: null,
+        activeModeLabel: modeLabel,
+        enhancementActive: false,
+      );
+    }
+
     return TvPipelinePlan(
       properties: const {
         'glsl-shaders': '',
         'deband': 'no',
-        'deinterlace': 'no',
+        'deinterlace': 'auto',
         'interpolation': 'no',
         'video-sync': 'audio',
-        'scale': 'bilinear',
+        'scale': 'bicubic',
         'cscale': 'bilinear',
-        'dscale': 'bilinear',
-        'dither': 'no',
-        'tone-mapping': 'clip',
+        'dscale': 'mitchell',
+        'correct-downscaling': 'yes',
+        'linear-downscaling': 'no',
+        'sigmoid-upscaling': 'no',
+        'dither-depth': 'auto',
+        'dither': 'ordered',
+        'tone-mapping': 'hable',
         'hdr-compute-peak': 'no',
         'framedrop': 'vo',
       },
@@ -689,7 +753,10 @@ class VideoQualityEngine {
         );
       } catch (e, st) {
         AppLog.swallowed('lib/player/video_quality_engine.dart: swallowed error', e, st);
-        final safe = _safeTvPlan('Original (seguro)');
+        final safe = _safeTvPlan(
+          'Original (seguro)',
+          directSurfaceMode: directSurface,
+        );
         for (final entry in safe.properties.entries) {
           await setProp(entry.key, entry.value);
         }

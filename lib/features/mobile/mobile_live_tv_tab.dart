@@ -207,14 +207,19 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
     _goToPane(_paneChannels);
   }
 
-  Future<void> _playChannel(Channel channel) async {
+  Future<void> _playChannel(
+    Channel channel, {
+    bool preserveEpgOrigin = false,
+  }) async {
     if (_showingGroups) {
       _goToPane(_paneChannels, animate: false);
     }
     _kickOverlayTimer();
-    await ref
-        .read(kromaControllerProvider.notifier)
-        .playChannel(channel, keepGuideOpen: true);
+    await ref.read(kromaControllerProvider.notifier).playChannel(
+          channel,
+          keepGuideOpen: true,
+          preserveEpgOrigin: preserveEpgOrigin,
+        );
     if (_showEpgMode) {
       unawaited(_loadChannelEpg(channel, force: true));
     }
@@ -1238,7 +1243,7 @@ class _MobileLiveTvTabState extends ConsumerState<MobileLiveTvTab> {
                 ),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _playChannel(v);
+                  _playChannel(v, preserveEpgOrigin: true);
                 },
               ),
             const SizedBox(height: 8),

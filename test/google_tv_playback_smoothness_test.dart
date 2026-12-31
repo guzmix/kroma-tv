@@ -251,6 +251,16 @@ void main() {
           propertySetterOverride: (k, v) async => androidProps[k] = v,
         );
 
+        expect(androidProps['scale'], 'bicubic');
+        expect(androidProps['cscale'], 'bilinear');
+        expect(androidProps['dscale'], 'mitchell');
+        expect(androidProps['correct-downscaling'], 'yes');
+        expect(androidProps['dither-depth'], 'auto');
+        expect(androidProps['dither'], 'ordered');
+        expect(androidProps['deinterlace'], 'auto');
+        expect(androidProps['tone-mapping'], 'hable');
+        expect(androidProps.containsKey('profile'), isFalse);
+        expect(androidProps.containsKey('vd-lavc-fast'), isFalse);
         expect(androidProps['opengl-pbo'], 'yes');
         expect(androidProps['vd-lavc-dr'], 'yes');
         expect(androidProps['hr-seek-framedrop'], 'yes');
@@ -321,7 +331,7 @@ void main() {
         );
         expect(callsA, isEmpty);
 
-        // 3. Applying Android auto/original safe plan after baseline emits 0 writes.
+        // 3. Applying Android auto (50fps) and original safe plan after baseline emits 0 writes.
         const metrics1080p50 = StreamMetrics(
           width: 1920,
           height: 1080,
@@ -340,6 +350,17 @@ void main() {
         expect(report.tvEnhancementActive, isFalse);
         expect(callsA, isEmpty);
 
+        final originalReport = await engine.applyProfile(
+          playerA,
+          VideoQualityProfile.fromPreset(VideoQualityPreset.original),
+          metrics1080p50,
+          isDesktopOverride: false,
+          directSurfaceOverride: false,
+          propertySetterOverride: setterA,
+        );
+        expect(originalReport.tvEnhancementActive, isFalse);
+        expect(callsA, isEmpty);
+
         // 4. Separate Player instance has its own independent cache.
         final callsB = <(String, String)>[];
         await engine.applyProfile(
@@ -350,7 +371,7 @@ void main() {
           directSurfaceOverride: false,
           propertySetterOverride: (k, v) async => callsB.add((k, v)),
         );
-        expect(callsB, hasLength(12));
+        expect(callsB, hasLength(16));
 
         // Repeating applyProfile on playerB emits 0 redundant writes.
         callsB.clear();
@@ -374,7 +395,7 @@ void main() {
           directSurfaceOverride: false,
           propertySetterOverride: (k, v) async => callsB.add((k, v)),
         );
-        expect(callsB, hasLength(12));
+        expect(callsB, hasLength(16));
       },
     );
   });

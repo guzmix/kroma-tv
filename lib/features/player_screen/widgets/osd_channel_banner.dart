@@ -573,6 +573,7 @@ class OsdChannelBanner extends ConsumerWidget {
                                   onSelect: (ch) => ctrl.playChannel(
                                     ch,
                                     keepGuideOpen: false,
+                                    preserveEpgOrigin: true,
                                   ),
                                 ),
                             ],

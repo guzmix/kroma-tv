@@ -94,6 +94,7 @@ class _TestKromaController extends KromaController {
     EpgProgram? selectedProgram,
     bool isReconnect = false,
     bool isSoftwareFallback = false,
+    bool preserveEpgOrigin = false,
   }) async {
     state = state.copyWith(
       playingChannel: channel,
