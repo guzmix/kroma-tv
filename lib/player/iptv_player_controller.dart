@@ -481,6 +481,8 @@ class KromaController extends Notifier<KromaAppState> {
   @visibleForTesting
   void Function(String property, String value)? debugPropertySetter;
   @visibleForTesting
+  Future<void> Function(String key, String value)? debugQualityPropertySetter;
+  @visibleForTesting
   Future<void> Function()? debugWaitVideoPlatformOverride;
   @visibleForTesting
   Future<void> Function(Player player)? debugConfigureBaselineOverride;
@@ -569,6 +571,20 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _deferredVodTimer;
   Timer? _homePrewarmTimer;
   Completer<void>? _homePrewarmWaitCompleter;
+  Completer<void>? _fullscreenPlaybackResumeCompleter;
+  bool _epgRefreshDeferredDuringPlayback = false;
+  bool _dailyEpgDeferredDuringPlayback = false;
+  DateTime? _deferredDailyEpgNowLocal;
+  bool _deferredDailyEpgForceCheck = false;
+
+  bool get _isFullscreenPlaybackActive =>
+      state.hasActivePlayback && !state.isGuideOpen;
+
+  @visibleForTesting
+  bool get isEpgRefreshDeferredForTesting => _epgRefreshDeferredDuringPlayback;
+
+  @visibleForTesting
+  bool get isDailyEpgDeferredForTesting => _dailyEpgDeferredDuringPlayback;
   final Map<int, VodItem> _pendingEnrichedMovies = {};
   final Map<String, SeriesSummary> _pendingEnrichedSeries = {};
   int _creditsHydrationToken = 0;
@@ -578,6 +594,7 @@ class KromaController extends Notifier<KromaAppState> {
   Future<void>? _playerBaselineFuture;
   int _reloadToken = 0;
   bool _epgWindowLoaded = false;
+  Future<void>? _epgWindowLoadInFlight;
   DateTime? _lastEpgWindowLoadedAtUtc;
   String? _lastAutoEpgAttemptDayKey;
   bool _autoEpgCheckInFlight = false;
@@ -843,7 +860,11 @@ class KromaController extends Notifier<KromaAppState> {
         if (baselineOverride != null) {
           await baselineOverride(player);
         } else {
-          await _qualityEngine.configurePlayerBaseline(player);
+          await _qualityEngine.configurePlayerBaseline(
+            player,
+            isDesktopOverride: _isDesktopPlatform,
+            propertySetterOverride: debugQualityPropertySetter,
+          );
         }
       } catch (e, st) {
         AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
@@ -912,6 +933,52 @@ class KromaController extends Notifier<KromaAppState> {
     _scheduleHomeBackgroundPrewarm();
   }
 
+  void _completeFullscreenPlaybackResumeWaiter() {
+    final pending = _fullscreenPlaybackResumeCompleter;
+    _fullscreenPlaybackResumeCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
+
+  bool _flushDeferredEpgRefreshIfEligible() {
+    if (_isDisposed ||
+        _isFullscreenPlaybackActive ||
+        !_epgRefreshDeferredDuringPlayback ||
+        !state.isGuideOpen ||
+        state.activeSection == AppSection.movies ||
+        state.activeSection == AppSection.series) {
+      return false;
+    }
+    _epgRefreshDeferredDuringPlayback = false;
+    unawaited(_refreshEpgMapsFromDb());
+    return true;
+  }
+
+  void _onFullscreenPlaybackExited({bool allowDeferredEpgRefresh = true}) {
+    if (_isDisposed || _isFullscreenPlaybackActive) return;
+
+    _completeFullscreenPlaybackResumeWaiter();
+
+    if (allowDeferredEpgRefresh) {
+      _flushDeferredEpgRefreshIfEligible();
+    }
+
+    if (_dailyEpgDeferredDuringPlayback) {
+      final deferredNowLocal = _deferredDailyEpgNowLocal;
+      final deferredForce = _deferredDailyEpgForceCheck;
+      _dailyEpgDeferredDuringPlayback = false;
+      _deferredDailyEpgNowLocal = null;
+      _deferredDailyEpgForceCheck = false;
+      unawaited(
+        maybeAutoRefreshDailyEpg(
+          nowLocal: deferredNowLocal,
+          forceCheck: deferredForce,
+        ),
+      );
+    }
+  }
+
   void _cancelHomePrewarm() {
     _homePrewarmTimer?.cancel();
     _homePrewarmTimer = null;
@@ -920,6 +987,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (pending != null && !pending.isCompleted) {
       pending.complete();
     }
+    _completeFullscreenPlaybackResumeWaiter();
   }
 
   /// Staggered background prewarm after initial Home startup so Live TV
@@ -937,6 +1005,10 @@ class KromaController extends Notifier<KromaAppState> {
       unawaited(_runStaggeredBackgroundPrewarm(expectedToken));
     });
   }
+
+  @visibleForTesting
+  void scheduleHomeBackgroundPrewarmForTesting() =>
+      _scheduleHomeBackgroundPrewarm();
 
   Future<void> _runStaggeredBackgroundPrewarm(int expectedToken) async {
     bool canContinue() =>
@@ -964,8 +1036,23 @@ class KromaController extends Notifier<KromaAppState> {
       return canContinue();
     }
 
-    Future<bool> waitUntilTvIdle() async {
+    Future<bool> waitWhileFullscreenPlayback() async {
+      while (canContinue() && _isFullscreenPlaybackActive) {
+        final existing = _fullscreenPlaybackResumeCompleter;
+        final completer = (existing != null && !existing.isCompleted)
+            ? existing
+            : (_fullscreenPlaybackResumeCompleter = Completer<void>());
+        await completer.future;
+      }
+      return canContinue();
+    }
+
+    Future<bool> waitUntilIdle() async {
       while (canContinue()) {
+        if (_isFullscreenPlaybackActive) {
+          if (!await waitWhileFullscreenPlayback()) return false;
+          continue;
+        }
         final remaining = _tvNavRemainingQuietDuration();
         if (remaining <= Duration.zero) return true;
         if (!await waitCancellable(remaining)) return false;
@@ -975,10 +1062,10 @@ class KromaController extends Notifier<KromaAppState> {
 
     Future<bool> pauseBetweenSteps() async {
       if (!await waitCancellable(stepDelay)) return false;
-      return waitUntilTvIdle();
+      return waitUntilIdle();
     }
 
-    if (!await waitUntilTvIdle()) return;
+    if (!await waitUntilIdle()) return;
 
     // Step 1: 30h EPG window for Live TV (Desktop / Android TV)
     if (!_isMobileUi && !_epgWindowLoaded) {
@@ -987,7 +1074,7 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     // Step 2: Full Movies home catalog (plus explorer list on Mobile)
-    if (!await waitUntilTvIdle()) return;
+    if (!await waitUntilIdle()) return;
     await ensureMoviesLoaded(
       includeExplorerList: _isMobileUi,
       silent: true,
@@ -996,7 +1083,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (!await pauseBetweenSteps()) return;
 
     // Step 3: Full Series home catalog (plus explorer list on Mobile)
-    if (!await waitUntilTvIdle()) return;
+    if (!await waitUntilIdle()) return;
     await ensureSeriesLoaded(
       includeExplorerList: _isMobileUi,
       silent: true,
@@ -1274,6 +1361,10 @@ class KromaController extends Notifier<KromaAppState> {
     bool forceRefresh = false,
   }) async {
     if (_isDisposed) return;
+    if (!forceRefresh && _isFullscreenPlaybackActive) {
+      _epgRefreshDeferredDuringPlayback = true;
+      return;
+    }
     if (!forceRefresh &&
         (!state.isGuideOpen ||
             state.activeSection == AppSection.movies ||
@@ -1375,6 +1466,11 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredEpgTimer?.cancel();
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
+    _epgRefreshDeferredDuringPlayback = false;
+    _dailyEpgDeferredDuringPlayback = false;
+    _deferredDailyEpgNowLocal = null;
+    _deferredDailyEpgForceCheck = false;
+    _epgWindowLoadInFlight = null;
     _cancelHomePrewarm();
     _cancelPendingGroupDebounce();
     _invalidateGroupChannelsCache();
@@ -1625,31 +1721,46 @@ class KromaController extends Notifier<KromaAppState> {
     });
   }
 
-  Future<void> _loadEpgWindowDeferred(int expectedToken) async {
-    if (_isDisposed || expectedToken != _reloadToken) return;
-    final nowUtc = DateTime.now().toUtc();
-    final windowMap = await _repo.getEpgWindowMap(
-      nowUtc.subtract(const Duration(hours: 2)),
-      nowUtc.add(const Duration(hours: 28)),
-    );
-    if (_isDisposed || expectedToken != _reloadToken) return;
-    _epgWindowLoaded = true;
-    _lastEpgWindowLoadedAtUtc = nowUtc;
-
-    EpgProgram? updatedProgram;
-    if (state.selectedProgram == null && state.highlightedChannel != null) {
-      final list = AppDatabase.lookupChannelPrograms(
-        state.highlightedChannel!,
-        windowMap,
-      );
-      if (list.isNotEmpty) {
-        updatedProgram = list.first;
-      }
+  Future<void> _loadEpgWindowDeferred(int expectedToken) {
+    if (_isDisposed || expectedToken != _reloadToken) {
+      return Future<void>.value();
     }
-    state = state.copyWith(
-      epgWindowMap: windowMap,
-      selectedProgram: updatedProgram,
-    );
+    final existing = _epgWindowLoadInFlight;
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = () async {
+      try {
+        final nowUtc = DateTime.now().toUtc();
+        final windowMap = await _repo.getEpgWindowMap(
+          nowUtc.subtract(const Duration(hours: 2)),
+          nowUtc.add(const Duration(hours: 28)),
+        );
+        if (_isDisposed || expectedToken != _reloadToken) return;
+        _epgWindowLoaded = true;
+        _lastEpgWindowLoadedAtUtc = nowUtc;
+
+        EpgProgram? updatedProgram;
+        if (state.selectedProgram == null && state.highlightedChannel != null) {
+          final list = AppDatabase.lookupChannelPrograms(
+            state.highlightedChannel!,
+            windowMap,
+          );
+          if (list.isNotEmpty) {
+            updatedProgram = list.first;
+          }
+        }
+        state = state.copyWith(
+          epgWindowMap: windowMap,
+          selectedProgram: updatedProgram,
+        );
+      } finally {
+        if (identical(_epgWindowLoadInFlight, future)) {
+          _epgWindowLoadInFlight = null;
+        }
+      }
+    }();
+    _epgWindowLoadInFlight = future;
+    return future;
   }
 
   Future<void> ensureEpgWindowLoaded() async {
@@ -2359,6 +2470,8 @@ class KromaController extends Notifier<KromaAppState> {
     );
     if (shouldStopLive) {
       await stopLivePlayback();
+    } else {
+      _onFullscreenPlaybackExited();
     }
     // Load VOD catalog lazily on demand when switching into Movies or Series,
     // or refresh if the calendar day has rolled over.
@@ -3477,6 +3590,7 @@ class KromaController extends Notifier<KromaAppState> {
     await _persistActiveVodResume();
     await player.pause();
     state = state.copyWith(isGuideOpen: true);
+    _onFullscreenPlaybackExited();
     if (vod?.contentType == MediaContentType.series ||
         state.activeSection == AppSection.series) {
       await _refreshSeriesList();
@@ -3607,6 +3721,9 @@ class KromaController extends Notifier<KromaAppState> {
             .toList(),
         clearPlayingVod: clearActiveVod,
       );
+    }
+    if (clearActiveVod) {
+      _onFullscreenPlaybackExited();
     }
     showToast('Eliminado de Continuar viendo');
   }
@@ -4606,7 +4723,9 @@ class KromaController extends Notifier<KromaAppState> {
         focusZone: GuideFocusZone.channels,
         keyboardScrollNonce: state.keyboardScrollNonce + 1,
       );
-      if (!_epgWindowLoaded) {
+      final flushedDeferredEpg = _flushDeferredEpgRefreshIfEligible();
+      _onFullscreenPlaybackExited(allowDeferredEpgRefresh: false);
+      if (!flushedDeferredEpg && !_epgWindowLoaded) {
         unawaited(ensureEpgWindowLoaded());
       }
       return;
@@ -4618,8 +4737,14 @@ class KromaController extends Notifier<KromaAppState> {
       focusZone: next ? GuideFocusZone.channels : state.focusZone,
       keyboardScrollNonce: state.keyboardScrollNonce + 1,
     );
-    if (next && state.activeSection == AppSection.live && !_epgWindowLoaded) {
-      unawaited(ensureEpgWindowLoaded());
+    if (next) {
+      final flushedDeferredEpg = _flushDeferredEpgRefreshIfEligible();
+      _onFullscreenPlaybackExited(allowDeferredEpgRefresh: false);
+      if (!flushedDeferredEpg &&
+          state.activeSection == AppSection.live &&
+          !_epgWindowLoaded) {
+        unawaited(ensureEpgWindowLoaded());
+      }
     }
   }
 
@@ -4666,6 +4791,13 @@ class KromaController extends Notifier<KromaAppState> {
       (p) => p.epgUrl != null && p.epgUrl!.trim().isNotEmpty,
     );
     if (!hasEpgUrls) return false;
+
+    if (_isFullscreenPlaybackActive) {
+      _dailyEpgDeferredDuringPlayback = true;
+      _deferredDailyEpgNowLocal = nowLocal;
+      _deferredDailyEpgForceCheck = _deferredDailyEpgForceCheck || forceCheck;
+      return false;
+    }
 
     final refLocal = (nowLocal ?? DateTime.now()).toLocal();
     final dayKey = _localDayKey(refLocal);
@@ -4788,7 +4920,10 @@ class KromaController extends Notifier<KromaAppState> {
     if (!shouldHaltPlayback) return;
 
     if (state.playingChannel != null) {
-      await stopLivePlayback(showFeedback: false);
+      await _stopLivePlaybackInternal(
+        showFeedback: false,
+        resumeDeferredBackground: false,
+      );
     }
     if (state.playingVod != null) {
       await _persistActiveVodResume();
@@ -4809,7 +4944,13 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
-  Future<void> stopLivePlayback({bool showFeedback = false}) async {
+  Future<void> stopLivePlayback({bool showFeedback = false}) =>
+      _stopLivePlaybackInternal(showFeedback: showFeedback);
+
+  Future<void> _stopLivePlaybackInternal({
+    bool showFeedback = false,
+    bool resumeDeferredBackground = true,
+  }) async {
     if (state.playingChannel == null) return;
     _reconnectTimer?.cancel();
     _codecFallbackTimer?.cancel();
@@ -4824,6 +4965,9 @@ class KromaController extends Notifier<KromaAppState> {
       clearError: true,
       streamMetrics: const StreamMetrics(),
     );
+    if (resumeDeferredBackground) {
+      _onFullscreenPlaybackExited();
+    }
     try {
       await player.stop();
     } catch (e, st) {
@@ -4905,13 +5049,21 @@ class KromaController extends Notifier<KromaAppState> {
     final profile = profileOverride ?? state.activeQualityProfile;
     AppliedPipelineReport report;
     try {
-      report = await _qualityEngine.applyProfile(player, profile, metrics);
+      report = await _qualityEngine.applyProfile(
+        player,
+        profile,
+        metrics,
+        isDesktopOverride: _isDesktopPlatform,
+        propertySetterOverride: debugQualityPropertySetter,
+      );
     } catch (e, st) {
       AppLog.swallowed('lib/player/iptv_player_controller.dart: swallowed error', e, st);
       report = await _qualityEngine.applyProfile(
         player,
         VideoQualityProfile.fromPreset(VideoQualityPreset.original),
         metrics,
+        isDesktopOverride: _isDesktopPlatform,
+        propertySetterOverride: debugQualityPropertySetter,
       );
     }
     if (_streamLoadEpoch != epoch) return;
@@ -4971,9 +5123,9 @@ class KromaController extends Notifier<KromaAppState> {
       }
       if (_tvFallbackEpoch == _streamLoadEpoch) return;
       final preset = state.activeQualityProfile.preset;
-      final shouldAdapt = preset == VideoQualityPreset.auto ||
-          preset == VideoQualityPreset.tvEnhance ||
-          preset == VideoQualityPreset.lite;
+      final shouldAdapt = preset == VideoQualityPreset.tvEnhance ||
+          preset == VideoQualityPreset.lite ||
+          (preset == VideoQualityPreset.auto && _tvEnhanceActive);
       if (shouldAdapt && metrics.hasVideo) {
         final signature =
             '${metrics.width}x${metrics.height}_${metrics.isInterlaced}_${metrics.isHdr}';
@@ -5088,6 +5240,11 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredEpgTimer?.cancel();
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
+    _epgRefreshDeferredDuringPlayback = false;
+    _dailyEpgDeferredDuringPlayback = false;
+    _deferredDailyEpgNowLocal = null;
+    _deferredDailyEpgForceCheck = false;
+    _epgWindowLoadInFlight = null;
     _cancelHomePrewarm();
     _cancelPendingGroupDebounce();
     for (final s in _subs) {
