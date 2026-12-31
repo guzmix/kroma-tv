@@ -4274,6 +4274,19 @@ class KromaController extends Notifier<KromaAppState> {
     reloadLibrary();
   }
 
+  Channel? _findMatchingChannel(List<Channel> channels, Channel target) {
+    final targetId = target.id;
+    if (targetId != null) {
+      for (final ch in channels) {
+        if (ch.id == targetId) return ch;
+      }
+    }
+    for (final ch in channels) {
+      if (ch.streamUrl == target.streamUrl) return ch;
+    }
+    return null;
+  }
+
   Future<void> toggleGuide([bool? open]) async {
     final next = open ?? !state.isGuideOpen;
     if (!next && !state.hasActivePlayback) return;
@@ -4281,6 +4294,85 @@ class KromaController extends Notifier<KromaAppState> {
       await exitVodToCatalog();
       return;
     }
+    if (next && state.playingChannel != null) {
+      final playing = state.playingChannel!;
+      var targetGroupKey = state.selectedGroupKey;
+      var targetChannels = state.visibleChannels;
+      var matched = _findMatchingChannel(targetChannels, playing);
+
+      if (matched == null) {
+        final hasGroup = state.groups.any((g) => g.key == playing.groupName);
+        final resolvedGroup =
+            hasGroup ? playing.groupName : AppConstants.groupAll;
+        final token = ++_selectGroupToken;
+        final cacheKey = _groupCacheKey(state.activePlaylistId, resolvedGroup);
+        var loaded = _groupChannelsCache[cacheKey];
+        if (loaded == null) {
+          final raw = await _repo.getChannelsForGroup(
+            resolvedGroup,
+            playlistId: state.activePlaylistId,
+          );
+          if (_isDisposed || token != _selectGroupToken) return;
+          loaded = _applySort(raw, state.sortMode);
+          _groupChannelsCache[cacheKey] = loaded;
+        }
+        targetGroupKey = resolvedGroup;
+        targetChannels = loaded;
+        matched = _findMatchingChannel(targetChannels, playing);
+
+        if (matched == null && resolvedGroup != AppConstants.groupAll) {
+          final allCacheKey =
+              _groupCacheKey(state.activePlaylistId, AppConstants.groupAll);
+          var allLoaded = _groupChannelsCache[allCacheKey];
+          if (allLoaded == null) {
+            final rawAll = await _repo.getChannelsForGroup(
+              AppConstants.groupAll,
+              playlistId: state.activePlaylistId,
+            );
+            if (_isDisposed || token != _selectGroupToken) return;
+            allLoaded = _applySort(rawAll, state.sortMode);
+            _groupChannelsCache[allCacheKey] = allLoaded;
+          }
+          final allMatched = _findMatchingChannel(allLoaded, playing);
+          if (allMatched != null) {
+            targetGroupKey = AppConstants.groupAll;
+            targetChannels = allLoaded;
+            matched = allMatched;
+          }
+        }
+      }
+
+      final highlighted = matched ?? playing;
+      EpgProgram? liveProg =
+          AppDatabase.lookupLiveProgram(highlighted, state.nowPlayingEpg);
+      if (liveProg == null && state.epgWindowMap.isNotEmpty) {
+        final progs = AppDatabase.lookupChannelPrograms(
+          highlighted,
+          state.epgWindowMap,
+        );
+        final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        liveProg = progs.where((p) => p.isLiveAtMs(nowMs)).firstOrNull ??
+            (progs.isNotEmpty ? progs.first : null);
+      }
+
+      state = state.copyWith(
+        isGuideOpen: true,
+        isSearchOpen: false,
+        activeSection: AppSection.live,
+        selectedGroupKey: targetGroupKey,
+        visibleChannels: targetChannels,
+        highlightedChannel: highlighted,
+        selectedProgram: liveProg,
+        clearSelectedProgram: liveProg == null,
+        focusZone: GuideFocusZone.channels,
+        keyboardScrollNonce: state.keyboardScrollNonce + 1,
+      );
+      if (!_epgWindowLoaded) {
+        unawaited(ensureEpgWindowLoaded());
+      }
+      return;
+    }
+
     state = state.copyWith(
       isGuideOpen: next,
       isSearchOpen: next ? false : state.isSearchOpen,

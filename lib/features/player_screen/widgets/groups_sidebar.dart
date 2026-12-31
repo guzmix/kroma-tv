@@ -20,6 +20,31 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
   final _scrollCtrl = ScrollController();
   String _catQuery = '';
 
+  List<ChannelGroupSummary> _filteredRealGroups(
+    List<ChannelGroupSummary> groups,
+  ) {
+    final realGroups = groups.where((g) => !g.isVirtual).toList();
+    final lowerCatQuery = _catQuery.toLowerCase();
+    if (lowerCatQuery.isEmpty) return realGroups;
+    return realGroups
+        .where((g) => g.title.toLowerCase().contains(lowerCatQuery))
+        .toList();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final s = ref.read(kromaControllerProvider);
+      _ensureSelectedCategoryVisible(
+        _filteredRealGroups(s.groups),
+        s.selectedGroupKey,
+        jump: true,
+      );
+    });
+  }
+
   @override
   void dispose() {
     _scrollCtrl.dispose();
@@ -30,8 +55,9 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
 
   void _ensureSelectedCategoryVisible(
     List<ChannelGroupSummary> filteredGroups,
-    String selectedKey,
-  ) {
+    String selectedKey, {
+    bool jump = false,
+  }) {
     if (!_scrollCtrl.hasClients) return;
     final idx = filteredGroups.indexWhere((g) => g.key == selectedKey);
     if (idx < 0) return;
@@ -41,6 +67,15 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
     final current = _scrollCtrl.offset;
     final viewport = _scrollCtrl.position.viewportDimension;
     final maxScroll = _scrollCtrl.position.maxScrollExtent;
+
+    if (jump) {
+      final centered =
+          (itemTop - (viewport - _itemHeight) * 0.5).clamp(0.0, maxScroll);
+      if ((centered - current).abs() > 0.5) {
+        _scrollCtrl.jumpTo(centered);
+      }
+      return;
+    }
 
     if (itemTop < current + _itemHeight) {
       final target = (itemTop - _itemHeight).clamp(0.0, maxScroll);
@@ -88,15 +123,29 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
         .where((g) => g.key == AppConstants.groupAll)
         .firstOrNull;
 
-    final realGroups = sidebar.groups.where((g) => !g.isVirtual).toList();
-    final lowerCatQuery = _catQuery.toLowerCase();
-    final filteredGroups = lowerCatQuery.isEmpty
-        ? realGroups
-        : realGroups
-            .where((g) => g.title.toLowerCase().contains(lowerCatQuery))
-            .toList();
+    final filteredGroups = _filteredRealGroups(sidebar.groups);
 
     final zoneFocused = sidebar.zoneFocused;
+
+    ref.listen<({String selectedGroupKey, List<ChannelGroupSummary> groups})>(
+      kromaControllerProvider.select(
+        (s) => (selectedGroupKey: s.selectedGroupKey, groups: s.groups),
+      ),
+      (prev, next) {
+        if (prev?.selectedGroupKey != next.selectedGroupKey ||
+            prev?.groups != next.groups) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _ensureSelectedCategoryVisible(
+                _filteredRealGroups(next.groups),
+                next.selectedGroupKey,
+                jump: true,
+              );
+            }
+          });
+        }
+      },
+    );
 
     ref.listen<int>(
       kromaControllerProvider.select((s) => s.keyboardScrollNonce),
@@ -105,7 +154,10 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
         if (s.focusZone == GuideFocusZone.categories) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
-              _ensureSelectedCategoryVisible(filteredGroups, s.selectedGroupKey);
+              _ensureSelectedCategoryVisible(
+                _filteredRealGroups(s.groups),
+                s.selectedGroupKey,
+              );
             }
           });
         }

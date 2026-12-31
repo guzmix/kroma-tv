@@ -61,11 +61,28 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     'dic',
   ];
 
+  List<Channel> _filteredChannelsFor(List<Channel> channels) {
+    final lowerQuery = _inlineQuery.toLowerCase();
+    if (lowerQuery.isEmpty) return channels;
+    return channels
+        .where((c) => c.name.toLowerCase().contains(lowerQuery))
+        .toList();
+  }
+
   @override
   void initState() {
     super.initState();
     _nowTicker = Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) _nowNotifier.value = debugEpgTimelineNow();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final s = ref.read(kromaControllerProvider);
+      _ensureHighlightedChannelVisible(
+        _filteredChannelsFor(s.visibleChannels),
+        s.highlightedChannel?.id,
+        jump: true,
+      );
     });
   }
 
@@ -80,8 +97,9 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
 
   void _ensureHighlightedChannelVisible(
     List<Channel> channels,
-    int? channelId,
-  ) {
+    int? channelId, {
+    bool jump = false,
+  }) {
     if (!_listScrollCtrl.hasClients || channelId == null) return;
     final idx = channels.indexWhere((c) => c.id == channelId);
     if (idx < 0) return;
@@ -91,6 +109,15 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     final current = _listScrollCtrl.offset;
     final viewport = _listScrollCtrl.position.viewportDimension;
     final maxScroll = _listScrollCtrl.position.maxScrollExtent;
+
+    if (jump) {
+      final centered =
+          (itemTop - (viewport - _rowHeight) * 0.5).clamp(0.0, maxScroll);
+      if ((centered - current).abs() > 0.5) {
+        _listScrollCtrl.jumpTo(centered);
+      }
+      return;
+    }
 
     if (itemTop < current + _rowHeight * 0.5) {
       final target = (itemTop - _rowHeight * 0.5).clamp(0.0, maxScroll);
@@ -146,12 +173,29 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
     );
     final ctrl = ref.read(kromaControllerProvider.notifier);
 
-    final lowerQuery = _inlineQuery.toLowerCase();
-    final filteredChannels = lowerQuery.isEmpty
-        ? grid.visibleChannels
-        : grid.visibleChannels
-            .where((c) => c.name.toLowerCase().contains(lowerQuery))
-            .toList();
+    final filteredChannels = _filteredChannelsFor(grid.visibleChannels);
+
+    ref.listen<({List<Channel> visibleChannels, int? highlightedId})>(
+      kromaControllerProvider.select(
+        (s) => (
+          visibleChannels: s.visibleChannels,
+          highlightedId: s.highlightedChannel?.id,
+        ),
+      ),
+      (prev, next) {
+        if (prev?.visibleChannels != next.visibleChannels) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              _ensureHighlightedChannelVisible(
+                _filteredChannelsFor(next.visibleChannels),
+                next.highlightedId,
+                jump: true,
+              );
+            }
+          });
+        }
+      },
+    );
 
     ref.listen<int>(
       kromaControllerProvider.select((s) => s.keyboardScrollNonce),
@@ -162,7 +206,7 @@ class _EpgTimelineGridState extends ConsumerState<EpgTimelineGrid> {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (mounted) {
               _ensureHighlightedChannelVisible(
-                filteredChannels,
+                _filteredChannelsFor(s.visibleChannels),
                 s.highlightedChannel?.id,
               );
             }
