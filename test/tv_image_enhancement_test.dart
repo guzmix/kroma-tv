@@ -534,9 +534,14 @@ void main() {
 
         expect(props['hwdec-codecs'], 'all');
         expect(props['audio-buffer'], '0.4');
-        expect(props['demuxer-readahead-secs'], '6');
+        expect(props['demuxer-readahead-secs'], '12');
+        expect(props['cache-secs'], '12');
         expect(props['cache-pause-initial'], 'yes');
-        expect(props['cache-pause-wait'], '1.5');
+        expect(props['cache-pause-wait'], '1.0');
+        expect(props['opengl-pbo'], 'yes');
+        expect(props['vd-lavc-dr'], 'yes');
+        expect(props['hr-seek-framedrop'], 'yes');
+        expect(props['video-latency-hacks'], 'no');
         expect(props.containsKey('vd-lavc-skiploopfilter'), isFalse);
 
         // Existing lean Android TV fast-path properties preserved.
@@ -553,7 +558,7 @@ void main() {
         expect(props['hdr-compute-peak'], 'no');
         expect(props['glsl-shaders'], '');
         expect(props['framedrop'], 'vo');
-        expect(props['demuxer-max-bytes'], '20MiB');
+        expect(props['demuxer-max-bytes'], '24MiB');
         expect(props['demuxer-max-back-bytes'], '6MiB');
       },
     );
