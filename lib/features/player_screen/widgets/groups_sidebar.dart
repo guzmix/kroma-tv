@@ -77,21 +77,30 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
       return;
     }
 
+    final disableAnim = mounted && MediaQuery.disableAnimationsOf(context);
     if (itemTop < current + _itemHeight) {
       final target = (itemTop - _itemHeight).clamp(0.0, maxScroll);
-      _scrollCtrl.animateTo(
-        target,
-        duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOut,
-      );
+      if (disableAnim) {
+        _scrollCtrl.jumpTo(target);
+      } else {
+        _scrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOut,
+        );
+      }
     } else if (itemBottom > current + viewport - _itemHeight) {
       final target =
           (itemBottom - viewport + _itemHeight).clamp(0.0, maxScroll);
-      _scrollCtrl.animateTo(
-        target,
-        duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOut,
-      );
+      if (disableAnim) {
+        _scrollCtrl.jumpTo(target);
+      } else {
+        _scrollCtrl.animateTo(
+          target,
+          duration: const Duration(milliseconds: 110),
+          curve: Curves.easeOut,
+        );
+      }
     }
   }
 
@@ -132,18 +141,22 @@ class _GroupsSidebarState extends ConsumerState<GroupsSidebar> {
         (s) => (selectedGroupKey: s.selectedGroupKey, groups: s.groups),
       ),
       (prev, next) {
-        if (prev?.selectedGroupKey != next.selectedGroupKey ||
-            prev?.groups != next.groups) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              _ensureSelectedCategoryVisible(
-                _filteredRealGroups(next.groups),
-                next.selectedGroupKey,
-                jump: true,
-              );
-            }
-          });
+        final groupsChanged = prev?.groups != next.groups;
+        final keyChanged = prev?.selectedGroupKey != next.selectedGroupKey;
+        if (!groupsChanged && !keyChanged) return;
+        final focusZone = ref.read(kromaControllerProvider).focusZone;
+        if (!groupsChanged && focusZone == GuideFocusZone.categories) {
+          return;
         }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _ensureSelectedCategoryVisible(
+              _filteredRealGroups(next.groups),
+              next.selectedGroupKey,
+              jump: true,
+            );
+          }
+        });
       },
     );
 

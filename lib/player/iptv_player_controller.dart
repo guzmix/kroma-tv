@@ -485,6 +485,12 @@ class KromaController extends Notifier<KromaAppState> {
   @visibleForTesting
   Future<void> Function(Player player)? debugConfigureBaselineOverride;
   static const Duration _defaultDeferredLoadDelay = Duration(milliseconds: 16);
+  static const Duration defaultPrewarmInitialDelay =
+      Duration(milliseconds: 4000);
+  static const Duration defaultDailyEpgDelay = Duration(seconds: 25);
+  static const Duration defaultTvNavQuietWindow = Duration(milliseconds: 2500);
+  static const Duration defaultGroupKeyboardDebounce =
+      Duration(milliseconds: 110);
 
   @visibleForTesting
   bool? debugUseMobileUiOverride;
@@ -498,6 +504,10 @@ class KromaController extends Notifier<KromaAppState> {
   Duration? debugPrewarmInitialDelayOverride;
   @visibleForTesting
   Duration? debugPrewarmStepDelayOverride;
+  @visibleForTesting
+  Duration? debugTvNavQuietWindowOverride;
+  @visibleForTesting
+  Duration debugGroupKeyboardDebounce = defaultGroupKeyboardDebounce;
   @visibleForTesting
   Duration liveStartupWatchdogTimeout = const Duration(seconds: 14);
   @visibleForTesting
@@ -518,10 +528,20 @@ class KromaController extends Notifier<KromaAppState> {
 
   Duration get _effectiveDailyEpgDelay {
     if (debugDeferredLoadDelay == _defaultDeferredLoadDelay) {
-      return const Duration(milliseconds: 1200);
+      return defaultDailyEpgDelay;
     }
     return debugDeferredLoadDelay;
   }
+
+  Duration get _effectiveTvNavQuietWindow =>
+      debugTvNavQuietWindowOverride ?? defaultTvNavQuietWindow;
+
+  @visibleForTesting
+  Duration get effectivePrewarmInitialDelayForTesting =>
+      debugPrewarmInitialDelayOverride ?? defaultPrewarmInitialDelay;
+
+  @visibleForTesting
+  Duration get effectiveDailyEpgDelayForTesting => _effectiveDailyEpgDelay;
 
   late final Player player;
   late final VideoController videoController;
@@ -610,7 +630,46 @@ class KromaController extends Notifier<KromaAppState> {
   GuideFocusZone _lastLiveFocusZone = GuideFocusZone.channels;
   DateTime? _lastKeyboardNavAt;
   int _selectGroupToken = 0;
+  int _inFlightGroupQueries = 0;
+  Timer? _pendingGroupDebounceTimer;
+  String? _pendingDebouncedGroupKey;
+  int? _pendingDebouncedGroupToken;
+  Future<void>? _activeGroupQueryFuture;
+  bool _enterChannelsWhenGroupLoaded = false;
   final Map<String, List<Channel>> _groupChannelsCache = {};
+
+  bool get _groupQueryInFlight => _inFlightGroupQueries > 0;
+
+  bool get _hasPendingGroupLoadForSelected =>
+      (_pendingGroupDebounceTimer?.isActive == true &&
+          _pendingDebouncedGroupKey == state.selectedGroupKey) ||
+      (_groupQueryInFlight && _activeGroupQueryFuture != null);
+
+  void _cancelPendingGroupDebounce() {
+    _pendingGroupDebounceTimer?.cancel();
+    _pendingGroupDebounceTimer = null;
+    _pendingDebouncedGroupKey = null;
+    _pendingDebouncedGroupToken = null;
+    _enterChannelsWhenGroupLoaded = false;
+  }
+
+  Duration _tvNavRemainingQuietDuration() {
+    final quietWindow = _effectiveTvNavQuietWindow;
+    if (quietWindow <= Duration.zero) return Duration.zero;
+    if (_pendingGroupDebounceTimer?.isActive == true || _groupQueryInFlight) {
+      return const Duration(milliseconds: 150);
+    }
+    final lastNav = _lastKeyboardNavAt;
+    if (lastNav != null &&
+        state.activeSection == AppSection.live &&
+        state.isGuideOpen) {
+      final elapsed = DateTime.now().difference(lastNav);
+      if (elapsed < quietWindow) {
+        return quietWindow - elapsed;
+      }
+    }
+    return Duration.zero;
+  }
 
   String _groupCacheKey(int? playlistId, String groupKey) =>
       '${playlistId ?? "all"}|$groupKey';
@@ -859,13 +918,14 @@ class KromaController extends Notifier<KromaAppState> {
 
   /// Staggered background prewarm after initial Home startup so Live TV
   /// (30h EPG window), Movies, and Series are ready before switching tabs,
-  /// without contending with first-frame startup or video decoding.
+  /// without contending with first-frame startup, SQLite Live TV navigation,
+  /// or video decoding.
   void _scheduleHomeBackgroundPrewarm() {
     _cancelHomePrewarm();
     if (_isDisposed || !state.hasPlaylists) return;
     final expectedToken = _reloadToken;
-    final initialDelay = debugPrewarmInitialDelayOverride ??
-        const Duration(milliseconds: 1200);
+    final initialDelay =
+        debugPrewarmInitialDelayOverride ?? defaultPrewarmInitialDelay;
     _homePrewarmTimer = Timer(initialDelay, () {
       _homePrewarmTimer = null;
       unawaited(_runStaggeredBackgroundPrewarm(expectedToken));
@@ -881,13 +941,13 @@ class KromaController extends Notifier<KromaAppState> {
     final stepDelay = debugPrewarmStepDelayOverride ??
         const Duration(milliseconds: 400);
 
-    Future<bool> pauseBetweenSteps() async {
+    Future<bool> waitCancellable(Duration delay) async {
       if (!canContinue()) return false;
-      if (stepDelay <= Duration.zero) return true;
+      if (delay <= Duration.zero) return true;
       final completer = Completer<void>();
       _homePrewarmWaitCompleter = completer;
       _homePrewarmTimer?.cancel();
-      _homePrewarmTimer = Timer(stepDelay, () {
+      _homePrewarmTimer = Timer(delay, () {
         _homePrewarmTimer = null;
         if (_homePrewarmWaitCompleter == completer) {
           _homePrewarmWaitCompleter = null;
@@ -898,6 +958,22 @@ class KromaController extends Notifier<KromaAppState> {
       return canContinue();
     }
 
+    Future<bool> waitUntilTvIdle() async {
+      while (canContinue()) {
+        final remaining = _tvNavRemainingQuietDuration();
+        if (remaining <= Duration.zero) return true;
+        if (!await waitCancellable(remaining)) return false;
+      }
+      return false;
+    }
+
+    Future<bool> pauseBetweenSteps() async {
+      if (!await waitCancellable(stepDelay)) return false;
+      return waitUntilTvIdle();
+    }
+
+    if (!await waitUntilTvIdle()) return;
+
     // Step 1: 30h EPG window for Live TV (Desktop / Android TV)
     if (!_isMobileUi && !_epgWindowLoaded) {
       await ensureEpgWindowLoaded();
@@ -905,6 +981,7 @@ class KromaController extends Notifier<KromaAppState> {
     }
 
     // Step 2: Full Movies home catalog (plus explorer list on Mobile)
+    if (!await waitUntilTvIdle()) return;
     await ensureMoviesLoaded(
       includeExplorerList: _isMobileUi,
       silent: true,
@@ -913,6 +990,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (!await pauseBetweenSteps()) return;
 
     // Step 3: Full Series home catalog (plus explorer list on Mobile)
+    if (!await waitUntilTvIdle()) return;
     await ensureSeriesLoaded(
       includeExplorerList: _isMobileUi,
       silent: true,
@@ -1292,6 +1370,7 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
     _cancelHomePrewarm();
+    _cancelPendingGroupDebounce();
     _invalidateGroupChannelsCache();
 
     if (!silent) {
@@ -1522,11 +1601,22 @@ class KromaController extends Notifier<KromaAppState> {
       (p) => p.epgUrl != null && p.epgUrl!.trim().isNotEmpty,
     );
     if (hasConfiguredEpg) {
-      _deferredDailyEpgTimer = Timer(_effectiveDailyEpgDelay, () {
-        if (_isDisposed || reloadToken != _reloadToken) return;
-        unawaited(maybeAutoRefreshDailyEpg());
-      });
+      _scheduleDeferredDailyEpg(reloadToken, _effectiveDailyEpgDelay);
     }
+  }
+
+  void _scheduleDeferredDailyEpg(int expectedToken, Duration delay) {
+    _deferredDailyEpgTimer?.cancel();
+    _deferredDailyEpgTimer = Timer(delay, () {
+      _deferredDailyEpgTimer = null;
+      if (_isDisposed || expectedToken != _reloadToken) return;
+      final tvWait = _tvNavRemainingQuietDuration();
+      if (tvWait > Duration.zero) {
+        _scheduleDeferredDailyEpg(expectedToken, tvWait);
+        return;
+      }
+      unawaited(maybeAutoRefreshDailyEpg());
+    });
   }
 
   Future<void> _loadEpgWindowDeferred(int expectedToken) async {
@@ -1747,6 +1837,20 @@ class KromaController extends Notifier<KromaAppState> {
         VodHomeData? home;
         if (needsHome) {
           home = results[i++] as VodHomeData;
+          if (!liteOnly &&
+              !forceRefresh &&
+              _moviesHomeLiteLoaded &&
+              !_moviesHomeLoaded &&
+              _moviesHomeDayKey == todayKey &&
+              _vodDataPlaylistId == plId &&
+              state.movieHomeData.topMovies.isNotEmpty) {
+            home = home.withPreservedDailyTop(
+              heroMovies: state.movieHomeData.heroMovies.isNotEmpty
+                  ? state.movieHomeData.heroMovies
+                  : null,
+              topMovies: state.movieHomeData.topMovies,
+            );
+          }
           _moviesHomeLiteLoaded = true;
           if (!liteOnly) {
             _moviesHomeLoaded = true;
@@ -1909,6 +2013,20 @@ class KromaController extends Notifier<KromaAppState> {
         VodHomeData? home;
         if (needsHome) {
           home = results[i++] as VodHomeData;
+          if (!liteOnly &&
+              !forceRefresh &&
+              _seriesHomeLiteLoaded &&
+              !_seriesHomeLoaded &&
+              _seriesHomeDayKey == todayKey &&
+              _vodDataPlaylistId == plId &&
+              state.seriesHomeData.topSeries.isNotEmpty) {
+            home = home.withPreservedDailyTop(
+              heroSeries: state.seriesHomeData.heroSeries.isNotEmpty
+                  ? state.seriesHomeData.heroSeries
+                  : null,
+              topSeries: state.seriesHomeData.topSeries,
+            );
+          }
           _seriesHomeLiteLoaded = true;
           if (!liteOnly) {
             _seriesHomeLoaded = true;
@@ -3586,8 +3704,10 @@ class KromaController extends Notifier<KromaAppState> {
     String groupKey, {
     bool triggeredByKeyboard = false,
   }) async {
+    _cancelPendingGroupDebounce();
     final token = ++_selectGroupToken;
-    final cacheKey = _groupCacheKey(state.activePlaylistId, groupKey);
+    final playlistId = state.activePlaylistId;
+    final cacheKey = _groupCacheKey(playlistId, groupKey);
     final cached = _groupChannelsCache[cacheKey];
 
     // Fast 0ms path: if this category is already cached in memory, switch
@@ -3622,31 +3742,128 @@ class KromaController extends Notifier<KromaAppState> {
       keyboardScrollNonce: state.keyboardScrollNonce + 1,
     );
 
-    final raw = await _repo.getChannelsForGroup(
+    if (triggeredByKeyboard && debugGroupKeyboardDebounce > Duration.zero) {
+      _pendingDebouncedGroupKey = groupKey;
+      _pendingDebouncedGroupToken = token;
+      _pendingGroupDebounceTimer = Timer(debugGroupKeyboardDebounce, () {
+        _pendingGroupDebounceTimer = null;
+        if (_isDisposed || token != _selectGroupToken) return;
+        final targetGroup = _pendingDebouncedGroupKey;
+        _pendingDebouncedGroupKey = null;
+        _pendingDebouncedGroupToken = null;
+        if (targetGroup == null) return;
+        unawaited(
+          _loadGroupChannelsIntoState(
+            targetGroup,
+            playlistId: state.activePlaylistId,
+            token: token,
+            triggeredByKeyboard: true,
+          ),
+        );
+      });
+      return;
+    }
+
+    await _loadGroupChannelsIntoState(
       groupKey,
-      playlistId: state.activePlaylistId,
+      playlistId: playlistId,
+      token: token,
+      triggeredByKeyboard: triggeredByKeyboard,
     );
-    if (token != _selectGroupToken) return;
+  }
 
-    final channels = _applySort(raw, state.sortMode);
-    _groupChannelsCache[cacheKey] = channels;
-    final first = channels.isNotEmpty ? channels.first : null;
-    final liveProg = first != null
-        ? AppDatabase.lookupLiveProgram(first, state.nowPlayingEpg)
-        : null;
+  Future<void> _loadGroupChannelsIntoState(
+    String groupKey, {
+    required int? playlistId,
+    required int token,
+    required bool triggeredByKeyboard,
+  }) {
+    final future = () async {
+      final cacheKey = _groupCacheKey(playlistId, groupKey);
+      _inFlightGroupQueries++;
+      try {
+        final raw = await _repo.getChannelsForGroup(
+          groupKey,
+          playlistId: playlistId,
+        );
+        if (_isDisposed || token != _selectGroupToken) return;
 
-    state = state.copyWith(
-      selectedGroupKey: groupKey,
-      visibleChannels: channels,
-      highlightedChannel: first,
-      clearHighlightedChannel: first == null,
-      selectedProgram: liveProg,
-      clearSelectedProgram: liveProg == null,
-      focusZone: triggeredByKeyboard
-          ? GuideFocusZone.categories
-          : GuideFocusZone.channels,
-      keyboardScrollNonce: state.keyboardScrollNonce + 1,
+        final channels = _applySort(raw, state.sortMode);
+        _groupChannelsCache[cacheKey] = channels;
+        final first = channels.isNotEmpty ? channels.first : null;
+        final liveProg = first != null
+            ? AppDatabase.lookupLiveProgram(first, state.nowPlayingEpg)
+            : null;
+        final shouldEnterChannels = !triggeredByKeyboard ||
+            (_enterChannelsWhenGroupLoaded && channels.isNotEmpty);
+        _enterChannelsWhenGroupLoaded = false;
+
+        final nextFocusZone = shouldEnterChannels
+            ? GuideFocusZone.channels
+            : (state.focusZone == GuideFocusZone.header
+                ? GuideFocusZone.header
+                : GuideFocusZone.categories);
+        if (nextFocusZone == GuideFocusZone.channels) {
+          _lastLiveFocusZone = GuideFocusZone.channels;
+        }
+
+        state = state.copyWith(
+          selectedGroupKey: groupKey,
+          visibleChannels: channels,
+          highlightedChannel: first,
+          clearHighlightedChannel: first == null,
+          selectedProgram: liveProg,
+          clearSelectedProgram: liveProg == null,
+          focusZone: nextFocusZone,
+          keyboardScrollNonce: shouldEnterChannels
+              ? state.keyboardScrollNonce + 1
+              : state.keyboardScrollNonce,
+        );
+      } finally {
+        _inFlightGroupQueries--;
+      }
+    }();
+    _activeGroupQueryFuture = future;
+    unawaited(
+      future.whenComplete(() {
+        if (identical(_activeGroupQueryFuture, future)) {
+          _activeGroupQueryFuture = null;
+        }
+      }),
     );
+    return future;
+  }
+
+  Future<void> _enterChannelsFromSelectedGroup() async {
+    final selectedKey = state.selectedGroupKey;
+    if (_pendingGroupDebounceTimer?.isActive == true &&
+        _pendingDebouncedGroupKey == selectedKey &&
+        _pendingDebouncedGroupToken == _selectGroupToken) {
+      final token = _pendingDebouncedGroupToken!;
+      _pendingGroupDebounceTimer?.cancel();
+      _pendingGroupDebounceTimer = null;
+      _pendingDebouncedGroupKey = null;
+      _pendingDebouncedGroupToken = null;
+      _enterChannelsWhenGroupLoaded = true;
+      await _loadGroupChannelsIntoState(
+        selectedKey,
+        playlistId: state.activePlaylistId,
+        token: token,
+        triggeredByKeyboard: true,
+      );
+      return;
+    }
+
+    final inFlight = _activeGroupQueryFuture;
+    if (_groupQueryInFlight && inFlight != null) {
+      _enterChannelsWhenGroupLoaded = true;
+      await inFlight;
+      return;
+    }
+
+    if (state.visibleChannels.isNotEmpty) {
+      setFocusZone(GuideFocusZone.channels);
+    }
   }
 
   void setFocusZone(GuideFocusZone zone) {
@@ -3703,7 +3920,9 @@ class KromaController extends Notifier<KromaAppState> {
       case GuideFocusZone.header:
         setFocusZone(GuideFocusZone.categories);
       case GuideFocusZone.categories:
-        if (state.visibleChannels.isNotEmpty) {
+        if (_hasPendingGroupLoadForSelected) {
+          unawaited(_enterChannelsFromSelectedGroup());
+        } else if (state.visibleChannels.isNotEmpty) {
           setFocusZone(GuideFocusZone.channels);
         }
       case GuideFocusZone.channels:
@@ -3743,7 +3962,14 @@ class KromaController extends Notifier<KromaAppState> {
       final nextIdx =
           idx < 0 ? 0 : (idx + delta).clamp(0, groups.length - 1);
       if (nextIdx != idx) {
-        await selectGroup(groups[nextIdx].key, triggeredByKeyboard: true);
+        final targetKey = groups[nextIdx].key;
+        final cacheKey = _groupCacheKey(state.activePlaylistId, targetKey);
+        if (_groupChannelsCache.containsKey(cacheKey) ||
+            debugGroupKeyboardDebounce > Duration.zero) {
+          await selectGroup(targetKey, triggeredByKeyboard: true);
+        } else {
+          unawaited(selectGroup(targetKey, triggeredByKeyboard: true));
+        }
         return true;
       }
       return false;
@@ -3779,8 +4005,12 @@ class KromaController extends Notifier<KromaAppState> {
 
     // 1. CATEGORIES -> CHANNELS (right) or TOP HEADER BAR (left)
     if (state.focusZone == GuideFocusZone.categories) {
-      if (delta > 0 && state.visibleChannels.isNotEmpty) {
-        setFocusZone(GuideFocusZone.channels);
+      if (delta > 0) {
+        if (_hasPendingGroupLoadForSelected) {
+          unawaited(_enterChannelsFromSelectedGroup());
+        } else if (state.visibleChannels.isNotEmpty) {
+          setFocusZone(GuideFocusZone.channels);
+        }
         return false;
       }
       if (delta < 0) {
@@ -3874,9 +4104,7 @@ class KromaController extends Notifier<KromaAppState> {
 
   Future<void> confirmGuideSelection() async {
     if (state.focusZone == GuideFocusZone.categories) {
-      if (state.visibleChannels.isNotEmpty) {
-        setFocusZone(GuideFocusZone.channels);
-      }
+      await _enterChannelsFromSelectedGroup();
       return;
     }
 
@@ -4301,6 +4529,7 @@ class KromaController extends Notifier<KromaAppState> {
       var matched = _findMatchingChannel(targetChannels, playing);
 
       if (matched == null) {
+        _cancelPendingGroupDebounce();
         final hasGroup = state.groups.any((g) => g.key == playing.groupName);
         final resolvedGroup =
             hasGroup ? playing.groupName : AppConstants.groupAll;
@@ -4850,6 +5079,7 @@ class KromaController extends Notifier<KromaAppState> {
     _deferredDailyEpgTimer?.cancel();
     _deferredVodTimer?.cancel();
     _cancelHomePrewarm();
+    _cancelPendingGroupDebounce();
     for (final s in _subs) {
       s.cancel();
     }
