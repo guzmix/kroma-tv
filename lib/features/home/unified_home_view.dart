@@ -159,11 +159,6 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
     canRequestFocus: false,
     skipTraversal: true,
   );
-  final FocusNode _latestQualitySectionNode = FocusNode(
-    debugLabel: 'HomeLatestQualitySection',
-    canRequestFocus: false,
-    skipTraversal: true,
-  );
   final FocusNode _topMoviesSectionNode = FocusNode(
     debugLabel: 'HomeTopMoviesSection',
     canRequestFocus: false,
@@ -179,7 +174,6 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
     _sportsSectionNode,
     _liveMoviesSectionNode,
     _liveChannelsSectionNode,
-    _latestQualitySectionNode,
     _topMoviesSectionNode,
     _topSeriesSectionNode,
   ];
@@ -518,22 +512,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
           ),
         ),
 
-        // 5. Últimas novedades curadas (películas + series de calidad)
-        SliverToBoxAdapter(
-          child: _wrapBelowHeroSection(
-            _latestQualitySectionNode,
-            _HomeLatestQualitySection(
-              isMobile: widget.isMobile,
-              autoLoad: widget.autoLoad,
-              palette: palette,
-              onSelectMovie: widget.onSelectMovie,
-              onSelectSeries: widget.onSelectSeries,
-              onSeeAllMovies: widget.onSeeAllMovies,
-            ),
-          ),
-        ),
-
-        // 6. Películas en Xtream (isolated rebuilds)
+        // 5. Películas en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
           child: _wrapBelowHeroSection(
             _topMoviesSectionNode,
@@ -547,7 +526,7 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
           ),
         ),
 
-        // 7. Series en Xtream (isolated rebuilds)
+        // 6. Series en Xtream (isolated rebuilds)
         SliverToBoxAdapter(
           child: _wrapBelowHeroSection(
             _topSeriesSectionNode,
@@ -626,8 +605,6 @@ class _HomeHeroSection extends ConsumerWidget {
     final vodState = ref.watch(
       kromaControllerProvider.select(
         (s) => (
-          movieContinue: s.movieHomeData.continueWatching,
-          seriesContinue: s.seriesHomeData.continueWatching,
           topMovies: s.movieHomeData.topMovies,
           topSeries: s.seriesHomeData.topSeries,
         ),
@@ -640,15 +617,9 @@ class _HomeHeroSection extends ConsumerWidget {
       homeLiveMoviesProvider.select((s) => s.movies),
     );
 
-    final continueWatching = <VodItem>[
-      ...vodState.movieContinue,
-      ...vodState.seriesContinue,
-    ]..sort((a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0));
-
     final slides = selectHomeHeroSlides(
       sportsEvents: sportsEvents,
       liveMovies: liveTvMovies,
-      continueWatching: continueWatching,
       topMovies: vodState.topMovies.take(12).toList(growable: false),
       topSeries: vodState.topSeries.take(12).toList(growable: false),
       maxSlides: PlatformCapabilities.isAndroidTv ? 4 : 6,
@@ -1039,200 +1010,6 @@ class _HomeLiveChannelsSection extends ConsumerWidget {
               onTap: onSeeAllTv,
             ),
           ),
-        SizedBox(height: isMobile ? 22 : 28),
-      ],
-    );
-  }
-}
-
-sealed class _HomeLatestEntry {
-  const _HomeLatestEntry();
-}
-
-final class _HomeLatestMovieEntry extends _HomeLatestEntry {
-  final VodItem movie;
-  const _HomeLatestMovieEntry(this.movie);
-}
-
-final class _HomeLatestSeriesEntry extends _HomeLatestEntry {
-  final SeriesSummary series;
-  const _HomeLatestSeriesEntry(this.series);
-}
-
-class _HomeLatestQualitySection extends ConsumerWidget {
-  final bool isMobile;
-  final bool autoLoad;
-  final _HomePalette palette;
-  final ValueChanged<VodItem> onSelectMovie;
-  final ValueChanged<SeriesSummary> onSelectSeries;
-  final VoidCallback onSeeAllMovies;
-
-  const _HomeLatestQualitySection({
-    required this.isMobile,
-    required this.autoLoad,
-    required this.palette,
-    required this.onSelectMovie,
-    required this.onSelectSeries,
-    required this.onSeeAllMovies,
-  });
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final data = ref.watch(
-      kromaControllerProvider.select(
-        (s) => (
-          latestMovies: s.movieHomeData.latestQualityMovies,
-          latestSeries: s.seriesHomeData.latestQualitySeries,
-        ),
-      ),
-    );
-    if (data.latestMovies.isEmpty && data.latestSeries.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final maxItems = PlatformCapabilities.isAndroidTv ? 12 : 18;
-    final entries = <_HomeLatestEntry>[];
-    final seen = <String>{};
-    var mi = 0;
-    var si = 0;
-    while (entries.length < maxItems &&
-        (mi < data.latestMovies.length || si < data.latestSeries.length)) {
-      if (mi < data.latestMovies.length) {
-        final m = data.latestMovies[mi++];
-        final k = 'm:${ChannelNameNormalizer.normalize(m.cleanTitle)}';
-        if (seen.add(k)) {
-          entries.add(_HomeLatestMovieEntry(m));
-          if (entries.length >= maxItems) break;
-        }
-      }
-      if (si < data.latestSeries.length) {
-        final s = data.latestSeries[si++];
-        final k = 's:${ChannelNameNormalizer.normalize(s.seriesName)}';
-        if (seen.add(k)) {
-          entries.add(_HomeLatestSeriesEntry(s));
-        }
-      }
-    }
-    if (entries.isEmpty) return const SizedBox.shrink();
-
-    final ctrl = ref.read(kromaControllerProvider.notifier);
-    final viewportW = MediaQuery.sizeOf(context).width;
-    final compact = PlatformCapabilities.isAndroid || viewportW <= 1080;
-    final posterW = isMobile ? 136.0 : (compact ? 162.0 : 196.0);
-    final posterH = isMobile ? 204.0 : (compact ? 242.0 : 294.0);
-    final expandedW = (posterW * 2.02).clamp(310.0, 360.0);
-
-    return Column(
-      key: const Key('home_latest_quality_section'),
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _HomeSectionHeader(
-          title: 'Últimas novedades',
-          isMobile: isMobile,
-          horizontalPadding: palette.horizontalPad,
-          ink: palette.ink,
-          inkSecondary: palette.inkSecondary,
-          onTapMore: onSeeAllMovies,
-        ),
-        _HomeHorizontalRail(
-          height: isMobile ? posterH + 4 : posterH + 16,
-          isMobile: isMobile,
-          horizontalPadding: palette.horizontalPad,
-          itemSpacing: isMobile ? 10 : 14,
-          itemScrollStep: posterW * 3.2,
-          itemCount: entries.length,
-          itemBuilder: (_, index) {
-            final entry = entries[index];
-            if (isMobile) {
-              return switch (entry) {
-                _HomeLatestMovieEntry(:final movie) => _HomeMobilePosterCard(
-                    title: movie.cleanTitle,
-                    imageUrl: movie.posterUrl ?? movie.backdropUrl,
-                    width: posterW,
-                    height: posterH,
-                    onTap: () => onSelectMovie(movie),
-                  ),
-                _HomeLatestSeriesEntry(:final series) => _HomeMobilePosterCard(
-                    title: series.seriesName,
-                    imageUrl: series.posterUrl ?? series.backdropUrl,
-                    width: posterW,
-                    height: posterH,
-                    onTap: () => onSelectSeries(series),
-                  ),
-              };
-            }
-            return switch (entry) {
-              _HomeLatestMovieEntry(:final movie) => VodPosterCard(
-                  title: movie.cleanTitle,
-                  logoUrl: VodDetailLogic.titleLogoUrl(movie.imdbId),
-                  posterUrl: movie.posterUrl,
-                  backdropUrl: movie.backdropUrl,
-                  plot: movie.plot,
-                  genres: movie.genres ??
-                      (movie.canonicalGenre != 'Otros'
-                          ? movie.canonicalGenre
-                          : null),
-                  year: movie.year,
-                  rating: VodTaxonomy.effectiveQualityRating(
-                    movie.rating,
-                    movie.imdbRating,
-                    movie.tmdbRating,
-                  ),
-                  metadataFetched: movie.metadataFetched &&
-                      (movie.castNames != null && movie.castNames!.isNotEmpty),
-                  topCenterPill:
-                      ChannelNameNormalizer.extractBadgeFromName(movie.title),
-                  subtitleExtra:
-                      movie.platform != 'Otros' ? movie.platform : null,
-                  watchProgress: movie.watchProgress,
-                  isFavorite: movie.isFavorite,
-                  collapsedWidth: posterW,
-                  expandedWidth: expandedW,
-                  onTap: () => onSelectMovie(movie),
-                  onToggleFavorite: () => ctrl.toggleVodFavorite(movie),
-                  onNeedMetadata: autoLoad
-                      ? () => ctrl.enrichMovieIfNeeded(movie)
-                      : null,
-                ),
-              _HomeLatestSeriesEntry(:final series) => VodPosterCard(
-                  title: series.seriesName,
-                  logoUrl: VodDetailLogic.titleLogoUrl(series.imdbId),
-                  posterUrl: series.posterUrl,
-                  backdropUrl: series.backdropUrl,
-                  plot: series.plot,
-                  genres: series.genres ??
-                      (series.canonicalGenre != 'Otros'
-                          ? series.canonicalGenre
-                          : null),
-                  year: series.year,
-                  rating: VodTaxonomy.effectiveQualityRating(
-                    series.rating,
-                    series.imdbRating,
-                    series.tmdbRating,
-                  ),
-                  metadataFetched: series.metadataFetched &&
-                      (series.castNames != null &&
-                          series.castNames!.isNotEmpty),
-                  topCenterPill: series.seasonCount > 1
-                      ? '${series.seasonCount} temp.'
-                      : null,
-                  subtitleExtra:
-                      series.platform != 'Otros' ? series.platform : null,
-                  isFavorite: series.isFavorite,
-                  collapsedWidth: posterW,
-                  expandedWidth: expandedW,
-                  onTap: () => onSelectSeries(series),
-                  onToggleFavorite: () => ctrl.toggleSeriesFavorite(series),
-                  onNeedMetadata: autoLoad
-                      ? () => ctrl.enrichSeriesIfNeeded(
-                            series,
-                            fetchCastIfMissing: true,
-                          )
-                      : null,
-                ),
-            };
-          },
-        ),
         SizedBox(height: isMobile ? 22 : 28),
       ],
     );
@@ -4903,54 +4680,6 @@ class _HomeLiveChannelCard extends StatelessWidget {
     return TvFocusable(
       onTap: onTap,
       builder: (_, highlighted, focused) => buildCard(highlighted, focused),
-    );
-  }
-}
-
-/// Pure art-first 2:3 poster tile for Mobile OLED Home rails (no title or
-/// rating badge cluttering the artwork).
-class _HomeMobilePosterCard extends StatelessWidget {
-  final String title;
-  final String? imageUrl;
-  final double width;
-  final double height;
-  final VoidCallback onTap;
-
-  const _HomeMobilePosterCard({
-    required this.title,
-    required this.imageUrl,
-    required this.width,
-    required this.height,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0);
-    final cacheW = (width * dpr).round().clamp(180, 360);
-
-    return GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        width: width,
-        height: height,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadii.lg),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.08),
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: MobileMediaImage(
-          imageUrl: imageUrl,
-          fallbackTitle: title,
-          width: width,
-          height: height,
-          borderRadius: AppRadii.md,
-          cacheWidth: cacheW,
-        ),
-      ),
     );
   }
 }

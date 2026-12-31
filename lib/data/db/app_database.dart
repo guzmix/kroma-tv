@@ -12,7 +12,6 @@ import '../../core/constants/app_constants.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/channel_name_normalizer.dart';
 import '../../core/utils/epg_channel_matcher.dart';
-import '../../core/utils/platform_capabilities.dart';
 import '../../core/utils/secret_box.dart';
 import '../../core/utils/xtream_credential_codec.dart';
 import '../models/channel.dart';
@@ -2465,12 +2464,12 @@ class AppDatabase {
           ? queryUnifiedMovies(
               playlistId: playlistId,
               sortMode: VodSortMode.acclaimed,
-              limit: 220,
+              limit: 500,
             )
           : queryUnifiedSeries(
               playlistId: playlistId,
               sortMode: VodSortMode.acclaimed,
-              limit: 150,
+              limit: 350,
             ),
       latestCandidatesFuture,
     ]);
@@ -2578,14 +2577,24 @@ class AppDatabase {
             playlistId: playlistId,
             genre: g,
             sortMode: VodSortMode.acclaimed,
-            limit: 18,
+            limit: 60,
           ),
         ),
       );
       final movieGenreRows = <String, List<VodItem>>{};
       for (var i = 0; i < activeShelfGenres.length; i++) {
-        if (genreResults[i].isNotEmpty) {
-          movieGenreRows[activeShelfGenres[i]] = genreResults[i];
+        final genre = activeShelfGenres[i];
+        final pool = VodTaxonomy.dedupeMoviesBestQuality(genreResults[i]);
+        if (pool.isNotEmpty) {
+          movieGenreRows[genre] = VodTaxonomy.selectDailyTop<VodItem>(
+            pool,
+            count: 18,
+            heroVarietySlots: 0,
+            date: today,
+            salt: 'movie_genre_$genre',
+            keyOf: VodTaxonomy.canonicalMovieDedupeKey,
+            scoreOf: (m) => m.rankScore,
+          );
         }
       }
 
@@ -2683,14 +2692,24 @@ class AppDatabase {
             playlistId: playlistId,
             genre: g,
             sortMode: VodSortMode.acclaimed,
-            limit: 18,
+            limit: 60,
           ),
         ),
       );
       final seriesGenreRows = <String, List<SeriesSummary>>{};
       for (var i = 0; i < activeShelfGenres.length; i++) {
-        if (genreResults[i].isNotEmpty) {
-          seriesGenreRows[activeShelfGenres[i]] = genreResults[i];
+        final genre = activeShelfGenres[i];
+        final pool = genreResults[i];
+        if (pool.isNotEmpty) {
+          seriesGenreRows[genre] = VodTaxonomy.selectDailyTop<SeriesSummary>(
+            pool,
+            count: 18,
+            heroVarietySlots: 0,
+            date: today,
+            salt: 'series_genre_$genre',
+            keyOf: (s) => s.normalizedTitle,
+            scoreOf: (s) => s.rankScore,
+          );
         }
       }
 
@@ -2740,7 +2759,6 @@ class AppDatabase {
     final plClause = playlistId != null ? ' AND playlist_id = ?' : '';
     final plArgs =
         playlistId != null ? <Object?>[t, playlistId] : <Object?>[t];
-    final isTv = PlatformCapabilities.isAndroidTv;
 
     final Future<List<VodItem>> continueFuture = type == MediaContentType.series
         ? _loadSeriesContinueWatching(db, playlistId: playlistId)
@@ -2763,18 +2781,20 @@ class AppDatabase {
         queryUnifiedMovies(
           playlistId: playlistId,
           sortMode: VodSortMode.acclaimed,
-          limit: isTv ? 60 : 90,
+          limit: 260,
         ),
       ]);
       final continueWatching = results[0] as List<VodItem>;
-      final acclaimedPool = results[1] as List<VodItem>;
+      final acclaimedPool = VodTaxonomy.dedupeMoviesBestQuality(
+        results[1] as List<VodItem>,
+      );
       final top25 = VodTaxonomy.selectDailyTop<VodItem>(
         acclaimedPool,
         count: 25,
         heroVarietySlots: 7,
         date: today,
         salt: 'movies',
-        keyOf: (m) => m.normalizedTitle,
+        keyOf: VodTaxonomy.canonicalMovieDedupeKey,
         scoreOf: (m) => m.rankScore,
         genreOf: (m) => m.canonicalGenre,
       );
@@ -2797,7 +2817,7 @@ class AppDatabase {
         queryUnifiedSeries(
           playlistId: playlistId,
           sortMode: VodSortMode.acclaimed,
-          limit: isTv ? 50 : 80,
+          limit: 180,
         ),
       ]);
       final continueWatching = results[0] as List<VodItem>;

@@ -1017,9 +1017,10 @@ class VodTaxonomy {
       date.year * 10000 + date.month * 100 + date.day;
 
   /// Picks a fresh, high-quality daily selection of [count] items from a broad
-  /// acclaimed [pool] (e.g. top 150-220 catalog titles). Rotates cleanly every
-  /// local calendar day and ensures genre variety across the first [heroVarietySlots]
-  /// entries that feed the Hero Banner.
+  /// acclaimed [pool] (e.g. top 180-500 catalog titles). Rotates cleanly every
+  /// local calendar day with a 1-day cooldown against yesterday's top picks so
+  /// consecutive days avoid repeating titles whenever the pool allows, while
+  /// preserving genre variety across the first [heroVarietySlots] entries.
   static List<T> selectDailyTop<T>(
     List<T> pool, {
     int count = 25,
@@ -1033,13 +1034,59 @@ class VodTaxonomy {
     if (pool.isEmpty || count <= 0) return const [];
     final dayKey = dailyDateKey(date);
 
+    Set<String> yesterdayCooldownKeys = const {};
+    if (pool.length > count) {
+      final yesterday = DateTime(date.year, date.month, date.day - 1);
+      final yesterdayDayKey = dailyDateKey(yesterday);
+      final yesterdayTop = _rankDailyTop(
+        pool,
+        count: count,
+        heroVarietySlots: heroVarietySlots,
+        dayKey: yesterdayDayKey,
+        salt: salt,
+        keyOf: keyOf,
+        scoreOf: scoreOf,
+        genreOf: genreOf,
+      );
+      yesterdayCooldownKeys = yesterdayTop.map(keyOf).toSet();
+    }
+
+    return _rankDailyTop(
+      pool,
+      count: count,
+      heroVarietySlots: heroVarietySlots,
+      dayKey: dayKey,
+      salt: salt,
+      keyOf: keyOf,
+      scoreOf: scoreOf,
+      genreOf: genreOf,
+      cooldownKeys: yesterdayCooldownKeys,
+    );
+  }
+
+  static List<T> _rankDailyTop<T>(
+    List<T> pool, {
+    required int count,
+    required int heroVarietySlots,
+    required int dayKey,
+    required String salt,
+    required String Function(T item) keyOf,
+    required double Function(T item) scoreOf,
+    String Function(T item)? genreOf,
+    Set<String> cooldownKeys = const {},
+  }) {
     final scored = <(T item, double weight)>[];
     for (final item in pool) {
-      final u = _dailyHashUnit('$dayKey|$salt|${keyOf(item)}');
+      final key = keyOf(item);
+      final u = _dailyHashUnit('$dayKey|$salt|$key');
       final qualityNorm = ((scoreOf(item).clamp(5.0, 10.0)) - 5.0) / 5.0;
-      // Strong daily rotation (78%) blended with acclaim tier (22%) so every day
-      // feels genuinely fresh while staying strictly inside the acclaimed pool.
-      final weight = (u * 0.78) + (qualityNorm * 0.22);
+      // Strong daily rotation (92%) with a light acclaim nudge (8%) plus a
+      // full-rank cooldown penalty for yesterday's picks so consecutive days
+      // stay genuinely fresh while remaining inside the acclaimed pool.
+      var weight = (u * 0.92) + (qualityNorm * 0.08);
+      if (cooldownKeys.contains(key)) {
+        weight -= 1.0;
+      }
       scored.add((item, weight));
     }
 

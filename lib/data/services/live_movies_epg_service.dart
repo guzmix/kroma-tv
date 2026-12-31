@@ -136,15 +136,16 @@ final class FeaturedSeriesHeroItem extends HomeHeroItem {
 /// available) following Live-First priority:
 /// 1. Live [SportEvent] with matched IPTV channel(s) (or official broadcast).
 /// 2. Live TV movie ([LiveMovieOnTv]) with real backdrop/poster artwork.
-/// 3. Continue Watching item.
-/// 4. Featured Xtream movie with real artwork.
-/// 5. Featured Xtream series with real artwork.
-/// Then fills remaining slots (up to [maxSlides]) alternating across categories
-/// without duplicating events, titles, or IDs.
+/// 3. Featured Xtream movie with real artwork.
+/// 4. Featured Xtream series with real artwork.
+/// Continue Watching is intentionally omitted from the Hero Banner because it
+/// already has its own dedicated row directly underneath the banner.
+/// Remaining slots (up to [maxSlides]) alternate across categories without
+/// duplicating events, titles, or IDs.
 List<HomeHeroItem> selectHomeHeroSlides({
   required List<SportEvent> sportsEvents,
   required List<LiveMovieOnTv> liveMovies,
-  required List<VodItem> continueWatching,
+  List<VodItem> continueWatching = const [],
   required List<VodItem> topMovies,
   List<SeriesSummary> topSeries = const [],
   int maxSlides = 6,
@@ -171,19 +172,6 @@ List<HomeHeroItem> selectHomeHeroSlides({
       seenVodIds.add(m.matchedVodMovie!.id!);
     }
     slides.add(LiveTvMovieHeroItem(m));
-    return true;
-  }
-
-  bool addContinue(VodItem v) {
-    if (slides.length >= maxSlides) return false;
-    final label = v.contentType == MediaContentType.series
-        ? (v.seriesName ?? v.cleanTitle)
-        : v.cleanTitle;
-    final norm = ChannelNameNormalizer.normalize(label);
-    if (v.id != null && seenVodIds.contains(v.id)) return false;
-    if (norm.isNotEmpty && !seenTitles.add(norm)) return false;
-    if (v.id != null) seenVodIds.add(v.id!);
-    slides.add(ContinueWatchingHeroItem(v));
     return true;
   }
 
@@ -344,9 +332,6 @@ List<HomeHeroItem> selectHomeHeroSlides({
   if (heroLiveMovies.isNotEmpty) {
     addLiveMovie(heroLiveMovies.first);
   }
-  if (continueWatching.isNotEmpty) {
-    addContinue(continueWatching.first);
-  }
   // Allow a notable live sport with official broadcast (no local EPG) to enter
   // the carousel after the primary Live-First slots.
   if (liveSportsWithChannel.isEmpty && liveSportsOfficialOnly.isNotEmpty) {
@@ -370,7 +355,6 @@ List<HomeHeroItem> selectHomeHeroSlides({
   ];
   var spIdx = 0;
   var lmIdx = 1;
-  var cwIdx = 1;
   var mvIdx = 0;
   var srIdx = 0;
 
@@ -383,11 +367,6 @@ List<HomeHeroItem> selectHomeHeroSlides({
 
     while (lmIdx < heroLiveMovies.length) {
       if (addLiveMovie(heroLiveMovies[lmIdx++])) break;
-    }
-    if (slides.length >= maxSlides) break;
-
-    while (cwIdx < continueWatching.length) {
-      if (addContinue(continueWatching[cwIdx++])) break;
     }
     if (slides.length >= maxSlides) break;
 
@@ -429,7 +408,7 @@ List<HomeHeroItem> selectHomeHeroSlides({
 HomeHeroItem? selectHomeHero({
   required List<SportEvent> sportsEvents,
   required List<LiveMovieOnTv> liveMovies,
-  required List<VodItem> continueWatching,
+  List<VodItem> continueWatching = const [],
   required List<VodItem> topMovies,
   List<SeriesSummary> topSeries = const [],
 }) {

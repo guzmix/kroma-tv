@@ -30,7 +30,6 @@ import 'package:kroma_tv/features/player_screen/widgets/top_header_bar.dart';
 import 'package:kroma_tv/features/sports/sports_provider.dart';
 import 'package:kroma_tv/features/sports/widgets/sports_visual_widgets.dart';
 import 'package:kroma_tv/features/vod/widgets/vod_nuvio_shelves.dart';
-import 'package:kroma_tv/features/vod/widgets/vod_poster_card.dart';
 import 'package:kroma_tv/player/iptv_player_controller.dart';
 
 class _StubPlatformPlayer extends PlatformPlayer {
@@ -529,18 +528,18 @@ void main() {
     );
 
     test(
-      'Prioridad 3: si la película en TV no tiene arte real, elige Seguir viendo y luego película destacada de Xtream',
+      'Prioridad 3: si la película en TV no tiene arte real, omite Seguir viendo en el Hero y elige película destacada de Xtream',
       () {
-        final heroContinue = selectHomeHero(
+        final heroWithContinue = selectHomeHero(
           sportsEvents: const [],
           liveMovies: [liveMovieWithoutArt],
           continueWatching: const [_continueMovie],
           topMovies: const [_xtreamInterstellar],
         );
-        expect(heroContinue, isA<ContinueWatchingHeroItem>());
+        expect(heroWithContinue, isA<FeaturedVodHeroItem>());
         expect(
-          (heroContinue! as ContinueWatchingHeroItem).item.id,
-          _continueMovie.id,
+          (heroWithContinue! as FeaturedVodHeroItem).movie.id,
+          _xtreamInterstellar.id,
         );
 
         final heroFeatured = selectHomeHero(
@@ -969,7 +968,7 @@ void main() {
     );
 
     test(
-      'selectHomeHeroSlides devuelve lista diversa y deduplicada con deporte, cine TV, seguir viendo, película y serie',
+      'selectHomeHeroSlides devuelve lista diversa y deduplicada con deporte, cine TV, película y serie (sin Continuar viendo)',
       () {
         final now = DateTime.utc(2026, 12, 25, 20, 0);
         final liveSportEpg = SportEvent(
@@ -1048,24 +1047,24 @@ void main() {
           maxSlides: 6,
         );
 
-        expect(slides.length, 6);
+        expect(slides.length, 5);
+        expect(slides.whereType<ContinueWatchingHeroItem>(), isEmpty);
         expect(slides[0], isA<LiveSportHeroItem>());
         expect(slides[1], isA<LiveTvMovieHeroItem>());
-        expect(slides[2], isA<ContinueWatchingHeroItem>());
         // Interstellar ya entró por Cine en TV -> Xtream deduplica y toma Blade Runner 2049.
-        expect(slides[3], isA<FeaturedVodHeroItem>());
+        expect(slides[2], isA<FeaturedVodHeroItem>());
         expect(
-          (slides[3] as FeaturedVodHeroItem).movie.id,
+          (slides[2] as FeaturedVodHeroItem).movie.id,
           secondXtreamMovie.id,
         );
-        expect(slides[4], isA<FeaturedSeriesHeroItem>());
+        expect(slides[3], isA<FeaturedSeriesHeroItem>());
         expect(
-          (slides[4] as FeaturedSeriesHeroItem).series.seriesName,
+          (slides[3] as FeaturedSeriesHeroItem).series.seriesName,
           'Severance',
         );
-        // 6º slide rellena con el partido NFL en directo emitido oficialmente en Netflix.
-        expect(slides[5], isA<LiveSportHeroItem>());
-        expect((slides[5] as LiveSportHeroItem).event.id, 'sp-netflix');
+        // 5º slide rellena con el partido NFL en directo emitido oficialmente en Netflix.
+        expect(slides[4], isA<LiveSportHeroItem>());
+        expect((slides[4] as LiveSportHeroItem).event.id, 'sp-netflix');
       },
     );
 
@@ -2797,14 +2796,23 @@ void main() {
         );
         await tester.pump();
 
-        // Hero muestra contador, nota unificada, sinopsis y botón (i) en Seguir viendo.
+        // Hero omite Continuar viendo y muestra contador 1/2, nota unificada y sinopsis de la película destacada.
         final heroFinder = find.byKey(const Key('unified_home_hero'));
         expect(
-          find.descendant(of: heroFinder, matching: find.text('1/3')),
+          find.descendant(of: heroFinder, matching: find.text('1/2')),
           findsOneWidget,
         );
         expect(
-          find.descendant(of: heroFinder, matching: find.text('8.4')),
+          find.descendant(of: heroFinder, matching: find.text('8.7')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: heroFinder,
+            matching: find.text(
+              'Un equipo de exploradores viaja a través de un agujero de gusano.',
+            ),
+          ),
           findsOneWidget,
         );
         expect(
@@ -2812,14 +2820,7 @@ void main() {
             of: heroFinder,
             matching: find.text('Sinopsis de prueba para continuar viendo.'),
           ),
-          findsOneWidget,
-        );
-        expect(
-          find.descendant(
-            of: heroFinder,
-            matching: find.byIcon(Icons.info_outline_rounded),
-          ),
-          findsOneWidget,
+          findsNothing,
         );
 
         // Deportes usa DiagonalMatchupArtwork con badge de canal y caption limpio.
@@ -2834,15 +2835,17 @@ void main() {
         expect(matchupArt.showChannelBadge, isTrue);
         expect(find.text('Atlético de Madrid vs Sevilla'), findsOneWidget);
 
-        // Últimas novedades y Películas/Series en Xtream usan VodPosterCard y RankedPosterCard.
+        // Inicio omite "Últimas novedades" y renderiza Películas/Series en Xtream con RankedPosterCard.
         await tester.drag(
           find.byKey(const Key('unified_home_scroll')),
           const Offset(0, -650),
         );
         await tester.pump();
-        expect(find.byKey(const Key('home_latest_quality_section')), findsOneWidget);
-        expect(find.text('Últimas novedades'), findsOneWidget);
-        expect(find.byType(VodPosterCard), findsWidgets);
+        expect(
+          find.byKey(const Key('home_latest_quality_section')),
+          findsNothing,
+        );
+        expect(find.text('Últimas novedades'), findsNothing);
 
         await tester.drag(
           find.byKey(const Key('unified_home_scroll')),
@@ -2851,10 +2854,13 @@ void main() {
         await tester.pump();
         expect(find.byType(RankedPosterCard), findsWidgets);
 
-        // Pulsar en un poster de Últimas novedades abre la ficha correspondiente.
-        await tester.ensureVisible(find.byType(VodPosterCard).first);
+        // Pulsar en un poster del Top de Inicio abre la ficha correspondiente.
+        await tester.ensureVisible(find.byType(RankedPosterCard).first);
         await tester.pumpAndSettle();
-        await tester.tap(find.byType(VodPosterCard).first, warnIfMissed: false);
+        await tester.tap(
+          find.byType(RankedPosterCard).first,
+          warnIfMissed: false,
+        );
         await tester.pump();
         expect(openedMovie != null || openedSeries != null, isTrue);
         expect(tester.takeException(), isNull);

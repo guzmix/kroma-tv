@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_log.dart';
 import '../../core/utils/platform_capabilities.dart';
-import '../../data/models/vod_item.dart';
 import '../../data/services/live_movies_epg_service.dart';
 import '../../player/iptv_player_controller.dart';
 import '../sports/sports_provider.dart';
@@ -210,15 +209,9 @@ class _KromaStartupGateState extends ConsumerState<KromaStartupGate> {
     final liveMovies = ref.read(homeLiveMoviesProvider).movies;
     final maxHeroUrls = PlatformCapabilities.isAndroidTv ? 4 : 6;
 
-    final continueWatching = <VodItem>[
-      ...kroma.movieHomeData.continueWatching,
-      ...kroma.seriesHomeData.continueWatching,
-    ]..sort((a, b) => (b.lastWatchedMs ?? 0).compareTo(a.lastWatchedMs ?? 0));
-
     final slides = selectHomeHeroSlides(
       sportsEvents: sportsEvents,
       liveMovies: liveMovies,
-      continueWatching: continueWatching,
       topMovies: kroma.movieHomeData.topMovies.take(12).toList(growable: false),
       topSeries:
           kroma.seriesHomeData.topSeries.take(12).toList(growable: false),

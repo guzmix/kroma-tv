@@ -18,9 +18,12 @@ import 'package:kroma_tv/data/models/vod_item.dart';
 import 'package:kroma_tv/data/repositories/iptv_repository.dart';
 import 'package:kroma_tv/data/services/account_sync_service.dart';
 import 'package:kroma_tv/data/services/episode_segments_service.dart';
+import 'package:kroma_tv/data/services/live_movies_epg_service.dart';
 import 'package:kroma_tv/data/services/sports_events_service.dart';
+import 'package:kroma_tv/data/services/vod_taxonomy.dart';
 import 'package:kroma_tv/data/services/warp_vpn_service.dart';
 import 'package:kroma_tv/features/home/home_live_movies_provider.dart';
+import 'package:kroma_tv/features/home/unified_home_view.dart';
 import 'package:kroma_tv/features/player_screen/player_screen.dart';
 import 'package:kroma_tv/features/player_screen/widgets/epg_timeline_grid.dart';
 import 'package:kroma_tv/features/player_screen/widgets/groups_sidebar.dart';
@@ -1149,6 +1152,325 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+  });
+
+  group('Bloque 5 — Hero sin Continuar viendo, Inicio sin Últimas novedades y rotación diaria VOD', () {
+    test(
+      'selectHomeHeroSlides omits ContinueWatchingHeroItem and fills slots with live sports, live movies, and featured VOD',
+      () {
+        final now = DateTime.utc(2026, 12, 31, 20, 0);
+        const continueItem = VodItem(
+          id: 501,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Dune: Parte Dos (2024)',
+          cleanTitle: 'Dune: Parte Dos',
+          normalizedTitle: 'dunepartedos',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/dune2.mp4',
+          posterUrl: 'https://img.example.com/dune2.jpg',
+          backdropUrl: 'https://img.example.com/dune2_bg.jpg',
+          resumePositionSec: 600,
+          durationSec: 6000,
+          rating: 8.6,
+        );
+        const featuredMovie1 = VodItem(
+          id: 502,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Interstellar (2014)',
+          cleanTitle: 'Interstellar',
+          normalizedTitle: 'interstellar',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/interstellar.mp4',
+          posterUrl: 'https://img.example.com/interstellar.jpg',
+          backdropUrl: 'https://img.example.com/interstellar_bg.jpg',
+          rating: 8.7,
+        );
+        const featuredMovie2 = VodItem(
+          id: 503,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Arrival (2016)',
+          cleanTitle: 'Arrival',
+          normalizedTitle: 'arrival',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/arrival.mp4',
+          posterUrl: 'https://img.example.com/arrival.jpg',
+          backdropUrl: 'https://img.example.com/arrival_bg.jpg',
+          rating: 8.1,
+        );
+        const featuredSeries = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'Severance',
+          normalizedTitle: 'severance',
+          groupName: 'Series',
+          seasonCount: 2,
+          episodeCount: 19,
+          posterUrl: 'https://img.example.com/sev.jpg',
+          backdropUrl: 'https://img.example.com/sev_bg.jpg',
+          rating: 8.7,
+        );
+        final sportEvent = SportEvent(
+          id: 'sp-live-5',
+          sport: SportKind.football,
+          source: SportEventSource.espn,
+          competition: 'LaLiga',
+          title: 'Real Madrid vs Atlético',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'Atlético',
+          startTimeUtc: now.subtract(const Duration(minutes: 20)),
+          status: SportEventStatus.live,
+          officialBroadcasts: const ['M+ LaLiga'],
+          searchQuery: 'LaLiga',
+        );
+
+        final slides = selectHomeHeroSlides(
+          sportsEvents: [sportEvent],
+          liveMovies: const [],
+          continueWatching: const [continueItem],
+          topMovies: const [featuredMovie1, featuredMovie2],
+          topSeries: const [featuredSeries],
+          maxSlides: 4,
+        );
+
+        expect(slides, hasLength(4));
+        expect(slides.whereType<ContinueWatchingHeroItem>(), isEmpty);
+        expect(slides.whereType<LiveSportHeroItem>(), hasLength(1));
+        expect(slides.whereType<FeaturedVodHeroItem>(), hasLength(2));
+        expect(slides.whereType<FeaturedSeriesHeroItem>(), hasLength(1));
+      },
+    );
+
+    testWidgets(
+      'UnifiedHomeView does not render "Últimas novedades" even when latestQualityMovies and latestQualitySeries exist',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        const latestMovie = VodItem(
+          id: 701,
+          playlistId: 1,
+          contentType: MediaContentType.movie,
+          title: 'Anora (2024)',
+          cleanTitle: 'Anora',
+          normalizedTitle: 'anora',
+          groupName: 'Cine',
+          streamUrl: 'https://iptv.example.com/anora.mp4',
+          posterUrl: 'https://img.example.com/anora.jpg',
+          year: 2024,
+          rating: 8.1,
+        );
+        const latestSeries = SeriesSummary(
+          playlistId: 1,
+          seriesName: 'Shogun',
+          normalizedTitle: 'shogun',
+          groupName: 'Series',
+          seasonCount: 1,
+          episodeCount: 10,
+          posterUrl: 'https://img.example.com/shogun.jpg',
+          year: 2024,
+          rating: 8.7,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              kromaControllerProvider.overrideWith(
+                () => _StaticKromaController(
+                  KromaAppState(
+                    isLoadingData: false,
+                    playlists: const [_demoPlaylist],
+                    activePlaylistId: 1,
+                    movieHomeData: const VodHomeData(
+                      latestQualityMovies: [latestMovie],
+                      topMovies: [latestMovie],
+                    ),
+                    seriesHomeData: const VodHomeData(
+                      latestQualitySeries: [latestSeries],
+                      topSeries: [latestSeries],
+                    ),
+                  ),
+                  _RecordingPlatformPlayer(),
+                ),
+              ),
+              sportsScheduleProvider.overrideWith(
+                () => _StaticSportsNotifier(SportsScheduleState()),
+              ),
+              sportsNewsProvider.overrideWith(_StaticSportsNewsNotifier.new),
+              homeLiveMoviesProvider.overrideWith(
+                _StaticHomeLiveMoviesNotifier.new,
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.dark(),
+              home: Scaffold(
+                body: UnifiedHomeView(
+                  isMobile: false,
+                  autoLoad: false,
+                  onPlayChannel: (_) {},
+                  onSearchChannel: (_) {},
+                  onSelectMovie: (_) {},
+                  onSelectSeries: (_) {},
+                  onResumeVod: (_) {},
+                  onSeeAllSports: () {},
+                  onSeeAllTv: () {},
+                  onSeeAllMovies: () {},
+                  onSeeAllSeries: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Scroll through the whole Home feed
+        for (var i = 0; i < 4; i++) {
+          expect(
+            find.byKey(const Key('home_latest_quality_section')),
+            findsNothing,
+          );
+          expect(find.text('Últimas novedades'), findsNothing);
+          await tester.drag(
+            find.byKey(const Key('unified_home_scroll')),
+            const Offset(0, -400),
+          );
+          await tester.pump();
+        }
+      },
+    );
+
+    test(
+      'selectDailyTop with yesterday cooldown achieves very low consecutive-day overlap while preserving same-day stability and genre diversity',
+      () {
+        const genres = [
+          'Acción',
+          'Drama',
+          'Ciencia Ficción',
+          'Thriller',
+          'Comedia',
+          'Animación',
+        ];
+        final pool = List.generate(
+          260,
+          (i) => (
+            key: 'title_$i',
+            score: 9.45 - (i * 0.008),
+            genre: genres[i % genres.length],
+          ),
+        );
+
+        final d1Morning = VodTaxonomy.selectDailyTop(
+          pool,
+          count: 25,
+          heroVarietySlots: 7,
+          date: DateTime(2026, 12, 10, 9, 0),
+          salt: 'movies',
+          keyOf: (e) => e.key,
+          scoreOf: (e) => e.score,
+          genreOf: (e) => e.genre,
+        );
+        final d1Night = VodTaxonomy.selectDailyTop(
+          pool,
+          count: 25,
+          heroVarietySlots: 7,
+          date: DateTime(2026, 12, 10, 23, 45),
+          salt: 'movies',
+          keyOf: (e) => e.key,
+          scoreOf: (e) => e.score,
+          genreOf: (e) => e.genre,
+        );
+        expect(
+          d1Morning.map((e) => e.key).toList(),
+          d1Night.map((e) => e.key).toList(),
+        );
+
+        // Verify consecutive days across a full week have minimal overlap
+        var prevKeys = d1Morning.map((e) => e.key).toSet();
+        for (var offset = 1; offset <= 6; offset++) {
+          final nextDay = VodTaxonomy.selectDailyTop(
+            pool,
+            count: 25,
+            heroVarietySlots: 7,
+            date: DateTime(2026, 12, 10 + offset, 12, 0),
+            salt: 'movies',
+            keyOf: (e) => e.key,
+            scoreOf: (e) => e.score,
+            genreOf: (e) => e.genre,
+          );
+          expect(nextDay, hasLength(25));
+
+          final nextKeys = nextDay.map((e) => e.key).toSet();
+          final overlap = prevKeys.intersection(nextKeys).length;
+          expect(
+            overlap,
+            lessThanOrEqualTo(4),
+            reason: 'Consecutive days should have <= 4 overlapping titles',
+          );
+
+          final genreCounts = <String, int>{};
+          for (final item in nextDay.take(7)) {
+            genreCounts[item.genre] = (genreCounts[item.genre] ?? 0) + 1;
+          }
+          expect(genreCounts.values.every((c) => c <= 2), isTrue);
+
+          prevKeys = nextKeys;
+        }
+      },
+    );
+
+    test(
+      'AppDatabase.getVodHomeData rotates genre rows from a 60-item pool (capped at 18) and getVodHomeDataLite draws from expanded pool',
+      () async {
+        final db = await AppDatabase.openInMemoryForTesting();
+        addTearDown(db.closeForTesting);
+        final plId = await db.insertPlaylist(
+          const PlaylistSource(
+            name: 'Variety DB',
+            type: PlaylistType.m3uUrl,
+            urlOrPath: 'https://iptv.example.com/variety.m3u',
+          ),
+        );
+
+        final movies = List<VodItem>.generate(
+          70,
+          (i) => VodItem(
+            playlistId: plId,
+            contentType: MediaContentType.movie,
+            title: 'Action Movie $i (2022)',
+            cleanTitle: 'Action Movie $i',
+            normalizedTitle: 'action movie $i',
+            groupName: 'Acción',
+            canonicalGenre: 'Acción',
+            streamUrl: 'https://iptv.example.com/action_$i.mp4',
+            rankScore: 9.0 - (i * 0.01),
+            rating: 8.5 - (i * 0.01),
+          ),
+        );
+        await db.replacePlaylistVodItems(plId, movies);
+
+        final homeData = await db.getVodHomeData(
+          MediaContentType.movie,
+          playlistId: plId,
+        );
+        final actionRow = homeData.movieGenreRows['Acción']!;
+        expect(actionRow, hasLength(18));
+        // Should not just be the static top 18 in raw rank_score order (0..17)
+        final rawTop18Keys =
+            List.generate(18, (i) => 'action movie $i').toList();
+        expect(
+          actionRow.map((m) => m.normalizedTitle).toList(),
+          isNot(equals(rawTop18Keys)),
+        );
+
+        final liteData = await db.getVodHomeDataLite(
+          MediaContentType.movie,
+          playlistId: plId,
+        );
+        expect(liteData.topMovies, hasLength(25));
       },
     );
   });
