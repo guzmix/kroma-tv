@@ -1,7 +1,8 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:flutter/widgets.dart' show WidgetsBinding;
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -4439,6 +4440,50 @@ class KromaController extends Notifier<KromaAppState> {
           ? 'Modo Ultra Fluido (MediaCodec Directo) guardado — reinicia la app para aplicar'
           : 'Modo Hardware Compatible guardado — reinicia la app para aplicar',
     );
+  }
+
+  /// Handles OS lifecycle transitions:
+  /// - `resumed`: triggers daily EPG auto-refresh check.
+  /// - `detached` (all platforms) or `paused`/`hidden` on Android / Android TV:
+  ///   stops live playback to cut background audio/reconnects, and saves/pauses
+  ///   active VOD playback. Desktop keeps playing across `paused`/`hidden`.
+  Future<void> handleAppLifecycleState(
+    AppLifecycleState lifecycle, {
+    bool? isAndroidOverride,
+  }) async {
+    if (_isDisposed) return;
+    if (lifecycle == AppLifecycleState.resumed) {
+      unawaited(maybeAutoRefreshDailyEpg());
+      return;
+    }
+
+    final isAndroid = isAndroidOverride ?? Platform.isAndroid;
+    final shouldHaltPlayback = lifecycle == AppLifecycleState.detached ||
+        (isAndroid &&
+            (lifecycle == AppLifecycleState.paused ||
+                lifecycle == AppLifecycleState.hidden));
+    if (!shouldHaltPlayback) return;
+
+    if (state.playingChannel != null) {
+      await stopLivePlayback(showFeedback: false);
+    }
+    if (state.playingVod != null) {
+      await _persistActiveVodResume();
+      if (state.isPlaying || player.state.playing) {
+        try {
+          await player.pause();
+        } catch (e, st) {
+          AppLog.swallowed(
+            'lib/player/iptv_player_controller.dart: lifecycle pause failed',
+            e,
+            st,
+          );
+        }
+        if (!_isDisposed && state.isPlaying) {
+          state = state.copyWith(isPlaying: false);
+        }
+      }
+    }
   }
 
   Future<void> stopLivePlayback({bool showFeedback = false}) async {

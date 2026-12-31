@@ -92,11 +92,9 @@ class _KromaTvAppState extends ConsumerState<KromaTvApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      unawaited(
-        ref.read(kromaControllerProvider.notifier).maybeAutoRefreshDailyEpg(),
-      );
-    }
+    unawaited(
+      ref.read(kromaControllerProvider.notifier).handleAppLifecycleState(state),
+    );
   }
 
   @override

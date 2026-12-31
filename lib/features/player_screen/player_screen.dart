@@ -766,7 +766,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       final now = DateTime.now();
       if (_lastBackPressAt != null &&
           now.difference(_lastBackPressAt!) < const Duration(seconds: 2)) {
-        SystemNavigator.pop();
+        unawaited(() async {
+          await ctrl.handleAppLifecycleState(AppLifecycleState.detached);
+          SystemNavigator.pop();
+        }());
         return true;
       }
       _lastBackPressAt = now;
