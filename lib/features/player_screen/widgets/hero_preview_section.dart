@@ -151,18 +151,21 @@ class _HeroMiniPlayerState extends ConsumerState<_HeroMiniPlayer> {
                   : Stack(
                       fit: StackFit.expand,
                       children: [
-                        RepaintBoundary(
-                          child: Video(
-                            key: _miniVideoKey,
-                            controller: ctrl.videoController,
-                            controls: NoVideoControls,
-                            fill: Colors.black,
-                            fit: BoxFit.cover,
-                            subtitleViewConfiguration: videoState
-                                .subtitleSettings
-                                .toSubtitleViewConfiguration(),
-                          ),
-                        ),
+                        if (ctrl.hasVideoController)
+                          RepaintBoundary(
+                            child: Video(
+                              key: _miniVideoKey,
+                              controller: ctrl.videoController,
+                              controls: NoVideoControls,
+                              fill: Colors.black,
+                              fit: BoxFit.cover,
+                              subtitleViewConfiguration: videoState
+                                  .subtitleSettings
+                                  .toSubtitleViewConfiguration(),
+                            ),
+                          )
+                        else
+                          const ColoredBox(color: Colors.black),
                         const _HeroMiniBufferingSpinner(),
                         _HeroMiniHoverControls(
                           hoveringNotifier: _hoveringNotifier,
