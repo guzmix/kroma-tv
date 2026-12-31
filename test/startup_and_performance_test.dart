@@ -2139,6 +2139,7 @@ void main() {
       (tester) async {
         final moviesGate = Completer<void>();
         final seriesGate = Completer<void>();
+        final epgWindowGate = Completer<void>();
         final sportsGate = Completer<void>();
         final newsGate = Completer<void>();
         final liveMoviesGate = Completer<void>();
@@ -2151,6 +2152,7 @@ void main() {
           ),
           moviesFuture: () => moviesGate.future,
           seriesFuture: () => seriesGate.future,
+          epgWindowFuture: () => epgWindowGate.future,
           engineFuture: () => engineGate.future,
         );
         final sports = _SplashStubSportsNotifier(() => sportsGate.future);
@@ -2204,17 +2206,25 @@ void main() {
         expect(find.text('HOME_READY'), findsNothing);
         expect(ctrl.moviesCalls, 1);
         expect(ctrl.seriesCalls, 1);
+        expect(ctrl.epgWindowCalls, 1);
         expect(ctrl.engineReadyCalls, 1);
         expect(sports.ensureCalls, 1);
         expect(sports.lastFullWeek, isTrue);
-        expect(sports.lastAwaitFresh, isFalse);
+        expect(sports.lastAwaitFresh, isTrue);
         expect(news.ensureCalls, 1);
+        // Live Movies espera a que terminen Movies + Series + EPG window locales.
+        expect(liveMovies.ensureCalls, 0);
+
+        // Completar bloque SQLite local dispara liveMovies con awaitEnrichment: true.
+        moviesGate.complete();
+        seriesGate.complete();
+        epgWindowGate.complete();
+        await tester.pump();
+        await tester.pump();
         expect(liveMovies.ensureCalls, 1);
         expect(liveMovies.lastAwaitEnrichment, isTrue);
 
-        // Completar todas las fuentes desbloquea y muestra el hijo.
-        moviesGate.complete();
-        seriesGate.complete();
+        // Completar el resto de fuentes desbloquea y muestra el hijo.
         sportsGate.complete();
         newsGate.complete();
         liveMoviesGate.complete();
@@ -2335,15 +2345,18 @@ class _SplashStubKromaController extends KromaController {
   final KromaAppState initial;
   final Future<void> Function()? moviesFuture;
   final Future<void> Function()? seriesFuture;
+  final Future<void> Function()? epgWindowFuture;
   final Future<void> Function()? engineFuture;
   int moviesCalls = 0;
   int seriesCalls = 0;
+  int epgWindowCalls = 0;
   int engineReadyCalls = 0;
 
   _SplashStubKromaController(
     this.initial, {
     this.moviesFuture,
     this.seriesFuture,
+    this.epgWindowFuture,
     this.engineFuture,
   });
 
@@ -2364,6 +2377,14 @@ class _SplashStubKromaController extends KromaController {
     engineReadyCalls++;
     if (engineFuture != null) {
       await engineFuture!();
+    }
+  }
+
+  @override
+  Future<void> ensureEpgWindowLoaded() async {
+    epgWindowCalls++;
+    if (epgWindowFuture != null) {
+      await epgWindowFuture!();
     }
   }
 

@@ -105,12 +105,31 @@ class HomeLiveMoviesState {
 
 class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
   static const int _maxPreferredHomeKeys = 30;
-  static const Duration _enrichAwaitTimeout = Duration(seconds: 4);
+  static const Duration _enrichAwaitTimeout = Duration(milliseconds: 5500);
 
   int _loadToken = 0;
   int? _loadedPlaylistId;
   bool _hasLoadedOnce = false;
+  Future<void>? _activeRefreshFuture;
+  int? _activeRefreshPlaylistId;
   Future<void>? _activeEnrichFuture;
+
+  bool get hasFreshData {
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    return _hasLoadedOnce &&
+        _loadedPlaylistId == activePlId &&
+        !state.isLoading &&
+        state.lastUpdatedUtc != null &&
+        DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
+            const Duration(minutes: 3);
+  }
+
+  bool get hasInFlightRefresh {
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    return (_activeRefreshFuture != null &&
+            _activeRefreshPlaylistId == activePlId) ||
+        (_activeEnrichFuture != null && _loadedPlaylistId == activePlId);
+  }
 
   @override
   HomeLiveMoviesState build() {
@@ -127,12 +146,18 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
 
   Future<void> ensureLoaded({bool awaitEnrichment = false}) async {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
-    if (_hasLoadedOnce &&
-        _loadedPlaylistId == activePlId &&
-        !state.isLoading &&
-        state.lastUpdatedUtc != null &&
-        DateTime.now().toUtc().difference(state.lastUpdatedUtc!) <
-            const Duration(minutes: 3)) {
+    final inFlightRefresh = _activeRefreshFuture;
+    if (inFlightRefresh != null && _activeRefreshPlaylistId == activePlId) {
+      await inFlightRefresh;
+      if (awaitEnrichment) {
+        final inFlightEnrich = _activeEnrichFuture;
+        if (inFlightEnrich != null) {
+          await inFlightEnrich.timeout(_enrichAwaitTimeout, onTimeout: () {});
+        }
+      }
+      return;
+    }
+    if (hasFreshData) {
       if (awaitEnrichment) {
         final inFlight = _activeEnrichFuture;
         if (inFlight != null) {
@@ -150,6 +175,21 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
     final activePlId = kromaState.activePlaylistId;
     final repo = ref.read(iptvRepositoryProvider);
     final service = ref.read(liveMoviesEpgServiceProvider);
+
+    final refreshDone = Completer<void>();
+    final refreshFuture = refreshDone.future;
+    _activeRefreshFuture = refreshFuture;
+    _activeRefreshPlaylistId = activePlId;
+
+    void finishRefreshTracking() {
+      if (!refreshDone.isCompleted) {
+        refreshDone.complete();
+      }
+      if (identical(_activeRefreshFuture, refreshFuture)) {
+        _activeRefreshFuture = null;
+        _activeRefreshPlaylistId = null;
+      }
+    }
 
     state = state.copyWith(isLoading: state.movies.isEmpty);
 
@@ -308,8 +348,9 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
         lastUpdatedUtc: DateTime.now().toUtc(),
       );
 
+      Future<void>? enrichFuture;
       if (needsVodProbe || needsArt) {
-        final enrichFuture = _enrichInBackground(
+        enrichFuture = _enrichInBackground(
           token: token,
           initial: extractedPool,
           limit: limit,
@@ -325,9 +366,14 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
             }
           }),
         );
-        if (awaitEnrichment) {
-          await enrichFuture.timeout(_enrichAwaitTimeout, onTimeout: () {});
-        }
+      }
+
+      // Extraction finished and enrichment (if any) is registered on
+      // _activeEnrichFuture; unblock non-enrichment callers before awaiting.
+      finishRefreshTracking();
+
+      if (awaitEnrichment && enrichFuture != null) {
+        await enrichFuture.timeout(_enrichAwaitTimeout, onTimeout: () {});
       }
     } catch (e, st) {
       AppLog.swallowed(
@@ -337,6 +383,8 @@ class HomeLiveMoviesNotifier extends Notifier<HomeLiveMoviesState> {
       );
       if (token != _loadToken) return;
       state = state.copyWith(isLoading: false);
+    } finally {
+      finishRefreshTracking();
     }
   }
 

@@ -359,9 +359,6 @@ class _VodPosterCardState extends State<VodPosterCard> {
           }
           final effectiveHover = highlighted && !_suppressHoverUntilExit;
           final active = focused || effectiveHover;
-          if (isAndroid && focused) {
-            _triggerLazyEnrichment();
-          }
           if (active != _isActive) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) {

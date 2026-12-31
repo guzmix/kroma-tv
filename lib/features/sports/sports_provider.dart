@@ -301,12 +301,22 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
   bool _hasLoadedOnce = false;
   bool _loadedFullWeek = false;
   DateTime? _lastLoadCompletedAtUtc;
+  Future<void>? _activeRefreshFuture;
+  int? _activeRefreshPlaylistId;
+  bool _activeRefreshFullWeek = false;
   Map<String, List<EpgProgram>>? _cachedSportsEpgMap;
   List<Channel>? _cachedSportsChannels;
   DateTime? _cachedEpgFetchedAtUtc;
   int? _cachedEpgPlaylistId;
   bool _silentRefreshInFlight = false;
   static const Duration _epgReuseTtl = Duration(minutes: 15);
+
+  bool hasInFlightRefresh({bool fullWeek = false}) {
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    return _activeRefreshFuture != null &&
+        _activeRefreshPlaylistId == activePlId &&
+        (_activeRefreshFullWeek || !fullWeek);
+  }
 
   bool hasFreshData({bool fullWeek = true}) {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
@@ -318,6 +328,23 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         freshnessAnchor != null &&
         DateTime.now().toUtc().difference(freshnessAnchor) <
             const Duration(minutes: 3);
+  }
+
+  static bool _sportLogosChanged(
+    List<SportEvent> prev,
+    List<SportEvent> next,
+  ) {
+    if (prev.length != next.length) return true;
+    for (var i = 0; i < prev.length; i++) {
+      final a = prev[i];
+      final b = next[i];
+      if (a.id != b.id ||
+          a.homeLogoUrl != b.homeLogoUrl ||
+          a.awayLogoUrl != b.awayLogoUrl) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override
@@ -361,6 +388,16 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
     if (hasFreshData(fullWeek: fullWeek)) {
       return;
     }
+    final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
+    final inFlight = _activeRefreshFuture;
+    if (inFlight != null &&
+        _activeRefreshPlaylistId == activePlId &&
+        (_activeRefreshFullWeek || !fullWeek)) {
+      if (awaitFresh || state.events.isEmpty) {
+        await inFlight;
+      }
+      return;
+    }
     await refresh(
       forceApi: false,
       fullWeek: fullWeek,
@@ -377,6 +414,24 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
     final activePlId = ref.read(kromaControllerProvider).activePlaylistId;
     final repo = ref.read(iptvRepositoryProvider);
     final service = ref.read(sportsEventsServiceProvider);
+
+    final refreshDone = Completer<void>();
+    final refreshFuture = refreshDone.future;
+    _activeRefreshFuture = refreshFuture;
+    _activeRefreshPlaylistId = activePlId;
+    _activeRefreshFullWeek = fullWeek;
+    var handedOffToBackground = false;
+
+    void finishTracking() {
+      if (!refreshDone.isCompleted) {
+        refreshDone.complete();
+      }
+      if (identical(_activeRefreshFuture, refreshFuture)) {
+        _activeRefreshFuture = null;
+        _activeRefreshPlaylistId = null;
+        _activeRefreshFullWeek = false;
+      }
+    }
 
     final shouldShowLoading = forceApi || state.events.isEmpty;
     if (shouldShowLoading || state.isLoading || state.errorMessage != null) {
@@ -483,7 +538,9 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
                   eventsForLogos,
                 );
                 if (token != _loadToken) return;
-                state = state.copyWith(events: enriched);
+                if (_sportLogosChanged(state.events, enriched)) {
+                  state = state.copyWith(events: enriched);
+                }
               } catch (e, st) {
                 AppLog.swallowed(
                   'lib/features/sports/sports_provider.dart: logo enrichment failed',
@@ -510,7 +567,8 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
       }
 
       if (emittedCached && !forceApi && !awaitFresh) {
-        unawaited(fetchFresh());
+        handedOffToBackground = true;
+        unawaited(fetchFresh().whenComplete(finishTracking));
       } else {
         await fetchFresh();
       }
@@ -521,6 +579,10 @@ class SportsScheduleNotifier extends Notifier<SportsScheduleState> {
         isLoading: false,
         errorMessage: 'No se pudo actualizar la agenda deportiva.',
       );
+    } finally {
+      if (!handedOffToBackground) {
+        finishTracking();
+      }
     }
   }
 

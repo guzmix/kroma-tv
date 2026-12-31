@@ -301,7 +301,8 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
         final nowUtc = DateTime.now().toUtc();
 
         final sportsNotifier = ref.read(sportsScheduleProvider.notifier);
-        if (!sportsNotifier.hasFreshData(fullWeek: false)) {
+        if (!sportsNotifier.hasFreshData(fullWeek: false) &&
+            !sportsNotifier.hasInFlightRefresh(fullWeek: false)) {
           final sportsState = ref.read(sportsScheduleProvider);
           final sportsFresh = !sportsState.isLoading &&
               sportsState.lastUpdatedUtc != null &&
@@ -327,11 +328,14 @@ class _UnifiedHomeViewState extends ConsumerState<UnifiedHomeView> {
           ),
         );
 
+        final liveMoviesNotifier = ref.read(homeLiveMoviesProvider.notifier);
         final liveMoviesState = ref.read(homeLiveMoviesProvider);
-        final liveMoviesFresh = !liveMoviesState.isLoading &&
-            liveMoviesState.lastUpdatedUtc != null &&
-            nowUtc.difference(liveMoviesState.lastUpdatedUtc!) <
-                const Duration(minutes: 3);
+        final liveMoviesFresh = liveMoviesNotifier.hasFreshData ||
+            liveMoviesNotifier.hasInFlightRefresh ||
+            (!liveMoviesState.isLoading &&
+                liveMoviesState.lastUpdatedUtc != null &&
+                nowUtc.difference(liveMoviesState.lastUpdatedUtc!) <
+                    const Duration(minutes: 3));
         if (!liveMoviesFresh) {
           // Stagger live-movies EPG extraction so two full-playlist channel
           // snapshots never coexist in RAM on Android TV.
@@ -1096,8 +1100,7 @@ class _HomeTopMoviesSection extends ConsumerWidget {
                     m.imdbRating,
                     m.tmdbRating,
                   ),
-                  metadataFetched: m.metadataFetched &&
-                      (m.castNames != null && m.castNames!.isNotEmpty),
+                  metadataFetched: m.metadataFetched,
                   topCenterPill:
                       ChannelNameNormalizer.extractBadgeFromName(m.title),
                   subtitleExtra: m.platform != 'Otros' ? m.platform : null,
@@ -1226,8 +1229,7 @@ class _HomeTopSeriesSection extends ConsumerWidget {
                     s.imdbRating,
                     s.tmdbRating,
                   ),
-                  metadataFetched: s.metadataFetched &&
-                      (s.castNames != null && s.castNames!.isNotEmpty),
+                  metadataFetched: s.metadataFetched,
                   topCenterPill: s.seasonCount > 1
                       ? '${s.seasonCount} temp.'
                       : null,

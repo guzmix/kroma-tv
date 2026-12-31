@@ -489,6 +489,7 @@ class KromaController extends Notifier<KromaAppState> {
   static const Duration _defaultDeferredLoadDelay = Duration(milliseconds: 16);
   static const Duration defaultPrewarmInitialDelay =
       Duration(milliseconds: 4000);
+  static const Duration defaultPostSplashPrewarmDelay = Duration(seconds: 8);
   static const Duration defaultDailyEpgDelay = Duration(seconds: 25);
   static const Duration defaultTvNavQuietWindow = Duration(milliseconds: 2500);
   static const Duration defaultGroupKeyboardDebounce =
@@ -504,6 +505,8 @@ class KromaController extends Notifier<KromaAppState> {
   Duration debugDeferredLoadDelay = _defaultDeferredLoadDelay;
   @visibleForTesting
   Duration? debugPrewarmInitialDelayOverride;
+  @visibleForTesting
+  Duration? debugPostSplashPrewarmDelayOverride;
   @visibleForTesting
   Duration? debugPrewarmStepDelayOverride;
   @visibleForTesting
@@ -572,6 +575,9 @@ class KromaController extends Notifier<KromaAppState> {
   Timer? _homePrewarmTimer;
   Completer<void>? _homePrewarmWaitCompleter;
   Completer<void>? _fullscreenPlaybackResumeCompleter;
+  Completer<void>? _startupGateResumeCompleter;
+  bool _isStartupGateActive = false;
+  int _prewarmGeneration = 0;
   bool _epgRefreshDeferredDuringPlayback = false;
   bool _dailyEpgDeferredDuringPlayback = false;
   DateTime? _deferredDailyEpgNowLocal;
@@ -981,7 +987,36 @@ class KromaController extends Notifier<KromaAppState> {
     }
   }
 
+  void _completeStartupGateResumeWaiter() {
+    final pending = _startupGateResumeCompleter;
+    _startupGateResumeCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
+
+  /// Coordinates staggered heavy background prewarm (`moviesFull`/`seriesFull`)
+  /// with [KromaStartupGate] so full-catalog scans never contend with the splash
+  /// preload or the user's initial Home navigation right after unlocking.
+  void setStartupGateActive(bool active) {
+    if (_isDisposed || _isStartupGateActive == active) return;
+    _isStartupGateActive = active;
+    if (active) {
+      _homePrewarmTimer?.cancel();
+      _homePrewarmTimer = null;
+      return;
+    }
+    _completeStartupGateResumeWaiter();
+    if (state.hasPlaylists) {
+      final postSplashDelay = debugPostSplashPrewarmDelayOverride ??
+          debugPrewarmInitialDelayOverride ??
+          defaultPostSplashPrewarmDelay;
+      _scheduleHomeBackgroundPrewarm(delayOverride: postSplashDelay);
+    }
+  }
+
   void _cancelHomePrewarm() {
+    _prewarmGeneration++;
     _homePrewarmTimer?.cancel();
     _homePrewarmTimer = null;
     final pending = _homePrewarmWaitCompleter;
@@ -989,6 +1024,7 @@ class KromaController extends Notifier<KromaAppState> {
     if (pending != null && !pending.isCompleted) {
       pending.complete();
     }
+    _completeStartupGateResumeWaiter();
     _completeFullscreenPlaybackResumeWaiter();
   }
 
@@ -996,15 +1032,17 @@ class KromaController extends Notifier<KromaAppState> {
   /// (30h EPG window), Movies, and Series are ready before switching tabs,
   /// without contending with first-frame startup, SQLite Live TV navigation,
   /// or video decoding.
-  void _scheduleHomeBackgroundPrewarm() {
+  void _scheduleHomeBackgroundPrewarm({Duration? delayOverride}) {
     _cancelHomePrewarm();
-    if (_isDisposed || !state.hasPlaylists) return;
+    if (_isDisposed || !state.hasPlaylists || _isStartupGateActive) return;
     final expectedToken = _reloadToken;
-    final initialDelay =
-        debugPrewarmInitialDelayOverride ?? defaultPrewarmInitialDelay;
+    final expectedGen = _prewarmGeneration;
+    final initialDelay = delayOverride ??
+        debugPrewarmInitialDelayOverride ??
+        defaultPrewarmInitialDelay;
     _homePrewarmTimer = Timer(initialDelay, () {
       _homePrewarmTimer = null;
-      unawaited(_runStaggeredBackgroundPrewarm(expectedToken));
+      unawaited(_runStaggeredBackgroundPrewarm(expectedToken, expectedGen));
     });
   }
 
@@ -1012,9 +1050,15 @@ class KromaController extends Notifier<KromaAppState> {
   void scheduleHomeBackgroundPrewarmForTesting() =>
       _scheduleHomeBackgroundPrewarm();
 
-  Future<void> _runStaggeredBackgroundPrewarm(int expectedToken) async {
+  Future<void> _runStaggeredBackgroundPrewarm(
+    int expectedToken,
+    int expectedGen,
+  ) async {
     bool canContinue() =>
-        !_isDisposed && expectedToken == _reloadToken && state.hasPlaylists;
+        !_isDisposed &&
+        expectedToken == _reloadToken &&
+        expectedGen == _prewarmGeneration &&
+        state.hasPlaylists;
 
     if (!canContinue()) return;
 
@@ -1038,6 +1082,17 @@ class KromaController extends Notifier<KromaAppState> {
       return canContinue();
     }
 
+    Future<bool> waitWhileStartupGateActive() async {
+      while (canContinue() && _isStartupGateActive) {
+        final existing = _startupGateResumeCompleter;
+        final completer = (existing != null && !existing.isCompleted)
+            ? existing
+            : (_startupGateResumeCompleter = Completer<void>());
+        await completer.future;
+      }
+      return canContinue();
+    }
+
     Future<bool> waitWhileFullscreenPlayback() async {
       while (canContinue() && _isFullscreenPlaybackActive) {
         final existing = _fullscreenPlaybackResumeCompleter;
@@ -1051,6 +1106,10 @@ class KromaController extends Notifier<KromaAppState> {
 
     Future<bool> waitUntilIdle() async {
       while (canContinue()) {
+        if (_isStartupGateActive) {
+          if (!await waitWhileStartupGateActive()) return false;
+          continue;
+        }
         if (_isFullscreenPlaybackActive) {
           if (!await waitWhileFullscreenPlayback()) return false;
           continue;

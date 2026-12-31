@@ -92,6 +92,7 @@ class _TestKromaController extends KromaController {
   final _ControllablePlatformPlayer fakePlatform;
   int moviesCalls = 0;
   int seriesCalls = 0;
+  int epgWindowCalls = 0;
   int engineReadyCalls = 0;
 
   _TestKromaController(this.initial, this.fakePlatform);
@@ -131,6 +132,11 @@ class _TestKromaController extends KromaController {
     bool liteOnly = false,
   }) async {
     seriesCalls++;
+  }
+
+  @override
+  Future<void> ensureEpgWindowLoaded() async {
+    epgWindowCalls++;
   }
 }
 
@@ -867,6 +873,7 @@ void main() {
         // KromaStartupGate ejecutó cada precarga una sola vez.
         expect(ctrl.moviesCalls, 1);
         expect(ctrl.seriesCalls, 1);
+        expect(ctrl.epgWindowCalls, 1);
         expect(ctrl.engineReadyCalls, 1);
         expect(liveMovies.ensureCalls, 1);
         expect(liveMovies.lastAwaitEnrichment, isTrue);
@@ -875,7 +882,7 @@ void main() {
         // ensureLoaded porque el caché fullWeek y las noticias ya venían frescas.
         expect(sports.ensureCalls, 1);
         expect(sports.lastFullWeek, isTrue);
-        expect(sports.lastAwaitFresh, isFalse);
+        expect(sports.lastAwaitFresh, isTrue);
         expect(news.ensureCalls, 1);
       },
     );

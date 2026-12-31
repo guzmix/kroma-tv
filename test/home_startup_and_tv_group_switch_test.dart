@@ -232,6 +232,9 @@ class _MutableStateController extends KromaController {
   }) async {}
 
   @override
+  Future<void> ensureEpgWindowLoaded() async {}
+
+  @override
   Future<void> ensurePlayerEngineReady() async {}
 }
 
@@ -773,8 +776,13 @@ void main() {
 
   group('2. KromaStartupGate: sin bloqueo en red externa + precarga de portadas de Inicio', () {
     testWidgets(
-      'usa awaitFresh: false en Deportes, acota feeds externos lentos sin agotar maxWait y precarga Hero + portadas de raíles visibles con límite Android TV',
+      'usa awaitFresh: true en Deportes, acota feeds externos lentos sin agotar maxWait y precarga Hero + portadas de raíles visibles con claves exactas en Android TV',
       (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
         final hangingSports = Completer<void>();
         final hangingNews = Completer<void>();
         final hangingLiveMovies = Completer<void>();
@@ -839,6 +847,7 @@ void main() {
           name: 'M+ Estrenos HD',
           normalizedName: 'm estrenos',
           groupName: 'Cine',
+          logoUrl: 'https://img.example.com/ch_logo_50.png',
           streamUrl: 'https://iptv.example.com/live/50.ts',
         );
         final nowUtc = DateTime.now().toUtc();
@@ -876,6 +885,8 @@ void main() {
                 urlOrPath: 'https://iptv.example.com/list.m3u',
               ),
             ],
+            visibleChannels: [liveMovieChannel],
+            recentChannels: [liveMovieChannel],
             movieHomeData: VodHomeData(
               continueWatching: continueMovies,
               topMovies: topMovies,
@@ -911,7 +922,7 @@ void main() {
           onEnsure: (_) => hangingLiveMovies.future,
         );
 
-        final precached = <({String url, int? maxWidth})>[];
+        final precached = <StartupPrecacheTarget>[];
 
         await tester.pumpWidget(
           ProviderScope(
@@ -926,8 +937,8 @@ void main() {
                 maxWait: const Duration(seconds: 12),
                 debugExternalFeedTimeout: const Duration(milliseconds: 200),
                 debugIsAndroidTvOverride: true,
-                debugPrecacheImageOverride: (url, {maxWidth}) async {
-                  precached.add((url: url, maxWidth: maxWidth));
+                debugPrecacheTargetOverride: (provider, target) async {
+                  precached.add(target);
                 },
                 child: const Scaffold(body: Center(child: Text('HOME_READY'))),
               ),
@@ -938,7 +949,7 @@ void main() {
 
         expect(sports.ensureCalls, 1);
         expect(sports.lastFullWeek, isTrue);
-        expect(sports.lastAwaitFresh, isFalse);
+        expect(sports.lastAwaitFresh, isTrue);
 
         // Antes de los 200ms de timeout externo sigue en splash.
         await tester.pump(const Duration(milliseconds: 100));
@@ -951,24 +962,33 @@ void main() {
 
         expect(find.text('HOME_READY'), findsOneWidget);
 
-        // Precargó dentro del límite prudente de RAM en Android TV (<= 10 URLs).
-        expect(precached.length, greaterThanOrEqualTo(6));
-        expect(precached.length, lessThanOrEqualTo(10));
+        // Precargó dentro del límite ampliado de RAM en Android TV (<= 18 URLs).
+        expect(precached.length, greaterThanOrEqualTo(10));
+        expect(precached.length, lessThanOrEqualTo(18));
 
         final urls = precached.map((p) => p.url).toList();
-        // Incluye fondo del Hero + portadas de los raíles visibles de Inicio.
-        expect(urls.any((u) => u.contains('live_bg') || u.contains('movie_bg') || u.contains('series_bg')), isTrue);
+        // Incluye fondo del Hero, preferredLandscapeArt para Live Movies,
+        // logos de canales y portadas VOD.
+        expect(urls.any((u) => u.contains('live_bg')), isTrue);
+        expect(urls.any((u) => u.contains('live_p')), isFalse);
         expect(urls.any((u) => u.contains('continue_bg')), isTrue);
-        expect(urls.any((u) => u.contains('live_p')), isTrue);
+        expect(urls.any((u) => u.contains('ch_logo_50')), isTrue);
         expect(urls.any((u) => u.contains('movie_p')), isTrue);
         expect(urls.any((u) => u.contains('series_p')), isTrue);
 
-        // En Android TV todas las imágenes llevan maxWidth acotado.
+        // En Android TV todas las imágenes llevan memCacheWidth acotado y
+        // las portadas VOD coinciden con VodPosterCard (220 RAM + 220 disco).
         for (final entry in precached) {
-          expect(entry.maxWidth, isNotNull);
-          expect(entry.maxWidth!, lessThanOrEqualTo(960));
-          if (entry.url.contains('_p')) {
-            expect(entry.maxWidth!, lessThanOrEqualTo(260));
+          expect(entry.memCacheWidth, isNotNull);
+          expect(entry.memCacheWidth!, lessThanOrEqualTo(1280));
+          if (entry.url.contains('movie_p') || entry.url.contains('series_p')) {
+            expect(entry.memCacheWidth, 220);
+            expect(entry.maxWidthDiskCache, 220);
+          }
+          if (entry.url.contains('ch_logo_50')) {
+            expect(entry.memCacheWidth, 160);
+            expect(entry.memCacheHeight, 120);
+            expect(entry.maxWidthDiskCache, 160);
           }
         }
       },
