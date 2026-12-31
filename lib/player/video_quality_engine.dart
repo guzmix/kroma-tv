@@ -43,9 +43,47 @@ class TvPipelinePlan {
 /// Core stream-aware GPU video quality enhancement engine backed by libmpv.
 class VideoQualityEngine {
   final ShaderManager _shaders;
+  final Expando<Map<String, String>> _appliedPropertiesByPlayer =
+      Expando<Map<String, String>>('kroma_video_quality_applied_props');
 
   VideoQualityEngine({ShaderManager? shaders})
       : _shaders = shaders ?? ShaderManager.instance;
+
+  /// Clears cached libmpv property values for [player] so subsequent
+  /// configuration/profile calls re-apply every property.
+  void resetAppliedProperties(Player player) {
+    _appliedPropertiesByPlayer[player]?.clear();
+  }
+
+  Map<String, String> _appliedPropsFor(Player player) {
+    var map = _appliedPropertiesByPlayer[player];
+    if (map == null) {
+      map = <String, String>{};
+      _appliedPropertiesByPlayer[player] = map;
+    }
+    return map;
+  }
+
+  Future<void> _setPropertyIfChanged(
+    Player player,
+    String key,
+    String value, {
+    Future<void> Function(String key, String value)? propertySetterOverride,
+  }) async {
+    final applied = _appliedPropsFor(player);
+    if (applied[key] == value) return;
+    if (propertySetterOverride != null) {
+      await propertySetterOverride(key, value);
+      applied[key] = value;
+      return;
+    }
+    final platform = player.platform;
+    if (platform is! NativePlayer) return;
+    final ok = await _safeSet(platform, key, value);
+    if (ok) {
+      applied[key] = value;
+    }
+  }
 
   /// One-time high-quality baseline tuning applied when the libmpv Player boots.
   Future<void> configurePlayerBaseline(
@@ -57,12 +95,12 @@ class VideoQualityEngine {
     if (propertySetterOverride == null && platform is! NativePlayer) return;
     final isDesktop = isDesktopOverride ?? PlatformCapabilities.isDesktop;
 
-    Future<void> setProp(String key, String value) {
-      if (propertySetterOverride != null) {
-        return propertySetterOverride(key, value);
-      }
-      return _safeSet(platform as NativePlayer, key, value);
-    }
+    Future<void> setProp(String key, String value) => _setPropertyIfChanged(
+          player,
+          key,
+          value,
+          propertySetterOverride: propertySetterOverride,
+        );
 
     if (isDesktop && propertySetterOverride == null) {
       await _shaders.ensureInitialized();
@@ -102,12 +140,17 @@ class VideoQualityEngine {
       await setProp('hdr-compute-peak', 'no');
       await setProp('glsl-shaders', '');
       await setProp('framedrop', 'vo');
+      await setProp('opengl-pbo', 'yes');
+      await setProp('vd-lavc-dr', 'yes');
+      await setProp('hr-seek-framedrop', 'yes');
+      await setProp('video-latency-hacks', 'no');
       await setProp('vd-lavc-fast', 'yes');
       await setProp('vd-lavc-threads', '0');
       await setProp('audio-buffer', '0.4');
-      await setProp('demuxer-readahead-secs', '6');
+      await setProp('demuxer-readahead-secs', '12');
+      await setProp('cache-secs', '12');
       await setProp('cache-pause-initial', 'yes');
-      await setProp('cache-pause-wait', '1.5');
+      await setProp('cache-pause-wait', '1.0');
     }
 
     // IPTV live-stream fast zapping & automatic network recovery
@@ -115,7 +158,7 @@ class VideoQualityEngine {
     await setProp('cache', 'yes');
     await setProp(
       'demuxer-max-bytes',
-      isDesktop ? '48MiB' : '20MiB',
+      isDesktop ? '48MiB' : '24MiB',
     );
     await setProp(
       'demuxer-max-back-bytes',
@@ -571,10 +614,13 @@ class VideoQualityEngine {
   Future<AppliedPipelineReport> applyProfile(
     Player player,
     VideoQualityProfile requestedProfile,
-    StreamMetrics metrics,
-  ) async {
+    StreamMetrics metrics, {
+    bool? isDesktopOverride,
+    bool? directSurfaceOverride,
+    Future<void> Function(String key, String value)? propertySetterOverride,
+  }) async {
     final platform = player.platform;
-    if (platform is! NativePlayer) {
+    if (propertySetterOverride == null && platform is! NativePlayer) {
       return AppliedPipelineReport(
         activeShaderNames: const [],
         autoDecisionSummary: 'Motor nativo no disponible',
@@ -582,9 +628,17 @@ class VideoQualityEngine {
       );
     }
 
-    final isDesktop = PlatformCapabilities.isDesktop;
-    final directSurface = PlatformCapabilities.isAndroid &&
-        PlatformCapabilities.androidDirectSurfaceMode;
+    Future<void> setProp(String key, String value) => _setPropertyIfChanged(
+          player,
+          key,
+          value,
+          propertySetterOverride: propertySetterOverride,
+        );
+
+    final isDesktop = isDesktopOverride ?? PlatformCapabilities.isDesktop;
+    final directSurface = directSurfaceOverride ??
+        (PlatformCapabilities.isAndroid &&
+            PlatformCapabilities.androidDirectSurfaceMode);
     final (resolved, reason) = resolveAdaptiveProfile(
       requestedProfile,
       metrics,
@@ -600,7 +654,7 @@ class VideoQualityEngine {
       );
       if (!plan.enhancementActive) {
         for (final entry in plan.properties.entries) {
-          await _safeSet(platform, entry.key, entry.value);
+          await setProp(entry.key, entry.value);
         }
         return AppliedPipelineReport(
           activeShaderNames: [plan.activeModeLabel],
@@ -623,9 +677,9 @@ class VideoQualityEngine {
           }
         }
         for (final entry in plan.properties.entries) {
-          await _safeSet(platform, entry.key, entry.value);
+          await setProp(entry.key, entry.value);
         }
-        await _safeSet(platform, 'glsl-shaders', _shaders.joinForMpv(shaderPaths));
+        await setProp('glsl-shaders', _shaders.joinForMpv(shaderPaths));
         return AppliedPipelineReport(
           activeShaderNames: plan.shaderLabels,
           autoDecisionSummary: reason,
@@ -637,7 +691,7 @@ class VideoQualityEngine {
         AppLog.swallowed('lib/player/video_quality_engine.dart: swallowed error', e, st);
         final safe = _safeTvPlan('Original (seguro)');
         for (final entry in safe.properties.entries) {
-          await _safeSet(platform, entry.key, entry.value);
+          await setProp(entry.key, entry.value);
         }
         return AppliedPipelineReport(
           activeShaderNames: [safe.activeModeLabel],
@@ -652,16 +706,16 @@ class VideoQualityEngine {
     }
 
     if (resolved.preset == VideoQualityPreset.original) {
-      await _safeSet(platform, 'glsl-shaders', '');
-      await _safeSet(platform, 'deband', 'no');
-      await _safeSet(platform, 'deinterlace', 'no');
-      await _safeSet(platform, 'interpolation', 'no');
-      await _safeSet(platform, 'video-sync', 'audio');
-      await _safeSet(platform, 'scale', 'ewa_lanczossharp');
-      await _safeSet(platform, 'cscale', 'ewa_lanczos');
-      await _safeSet(platform, 'dscale', 'mitchell');
-      await _safeSet(platform, 'dither', 'auto');
-      await _safeSet(platform, 'tone-mapping', 'clip');
+      await setProp('glsl-shaders', '');
+      await setProp('deband', 'no');
+      await setProp('deinterlace', 'no');
+      await setProp('interpolation', 'no');
+      await setProp('video-sync', 'audio');
+      await setProp('scale', 'ewa_lanczossharp');
+      await setProp('cscale', 'ewa_lanczos');
+      await setProp('dscale', 'mitchell');
+      await setProp('dither', 'auto');
+      await setProp('tone-mapping', 'clip');
       return AppliedPipelineReport(
         activeShaderNames: const ['Original (Sin Shaders)'],
         autoDecisionSummary: reason,
@@ -672,10 +726,10 @@ class VideoQualityEngine {
     }
 
     // 1. Core scaler & anti-ringing settings
-    if (PlatformCapabilities.isDesktop) {
-      await _safeSet(platform, 'scale', 'ewa_lanczossharp');
-      await _safeSet(platform, 'cscale', 'ewa_lanczos');
-      await _safeSet(platform, 'dscale', 'mitchell');
+    if (isDesktop) {
+      await setProp('scale', 'ewa_lanczossharp');
+      await setProp('cscale', 'ewa_lanczos');
+      await setProp('dscale', 'mitchell');
     }
 
     // 2. Real-time Debanding (removes ugly color gradients & dark compression steps)
@@ -684,45 +738,45 @@ class VideoQualityEngine {
       final iterations = s > 0.65 ? 3 : (s > 0.30 ? 2 : 1);
       final threshold = (24 + s * 40).round(); // 24 .. 64
       final range = (12 + s * 10).round(); // 12 .. 22
-      await _safeSet(platform, 'deband', 'yes');
-      await _safeSet(platform, 'deband-iterations', '$iterations');
-      await _safeSet(platform, 'deband-threshold', '$threshold');
-      await _safeSet(platform, 'deband-range', '$range');
-      await _safeSet(platform, 'deband-grain', '0');
+      await setProp('deband', 'yes');
+      await setProp('deband-iterations', '$iterations');
+      await setProp('deband-threshold', '$threshold');
+      await setProp('deband-range', '$range');
+      await setProp('deband-grain', '0');
     } else {
-      await _safeSet(platform, 'deband', 'no');
+      await setProp('deband', 'no');
     }
 
     // 3. Motion-adaptive Deinterlacing (turns 1080i/576i sports into true 50fps progressive)
     switch (resolved.deinterlaceMode) {
       case DeinterlaceMode.force:
-        await _safeSet(platform, 'deinterlace', 'yes');
+        await setProp('deinterlace', 'yes');
       case DeinterlaceMode.auto:
-        await _safeSet(platform, 'deinterlace', 'auto');
+        await setProp('deinterlace', 'auto');
       case DeinterlaceMode.off:
-        await _safeSet(platform, 'deinterlace', 'no');
+        await setProp('deinterlace', 'no');
     }
 
     // 4. Anti-Judder Temporal Interpolation (smooths 50fps European IPTV on 60Hz PC monitors)
     if (resolved.antiJudderInterpolation) {
-      await _safeSet(platform, 'video-sync', 'display-resample');
-      await _safeSet(platform, 'interpolation', 'yes');
-      await _safeSet(platform, 'tscale', 'oversample');
+      await setProp('video-sync', 'display-resample');
+      await setProp('interpolation', 'yes');
+      await setProp('tscale', 'oversample');
     } else {
-      await _safeSet(platform, 'interpolation', 'no');
-      await _safeSet(platform, 'video-sync', 'audio');
+      await setProp('interpolation', 'no');
+      await setProp('video-sync', 'audio');
     }
 
     // 5. HDR -> SDR Tone-Mapping
     switch (resolved.hdrToneMapping) {
       case HdrToneMapping.bt2446a:
-        await _safeSet(platform, 'tone-mapping', 'bt.2446a');
+        await setProp('tone-mapping', 'bt.2446a');
       case HdrToneMapping.spline:
-        await _safeSet(platform, 'tone-mapping', 'spline');
+        await setProp('tone-mapping', 'spline');
       case HdrToneMapping.hable:
-        await _safeSet(platform, 'tone-mapping', 'hable');
+        await setProp('tone-mapping', 'hable');
       case HdrToneMapping.off:
-        await _safeSet(platform, 'tone-mapping', 'clip');
+        await setProp('tone-mapping', 'clip');
     }
 
     // 6. Ordered GLSL Shader Chain
@@ -810,7 +864,7 @@ class VideoQualityEngine {
       shaderPaths.add(splitPath);
     }
 
-    await _safeSet(platform, 'glsl-shaders', _shaders.joinForMpv(shaderPaths));
+    await setProp('glsl-shaders', _shaders.joinForMpv(shaderPaths));
 
     if (resolved.debandEnabled && resolved.debandStrength > 0.01) {
       shaderLabels.add('Deband');
@@ -887,14 +941,16 @@ class VideoQualityEngine {
     );
   }
 
-  Future<void> _safeSet(NativePlayer p, String key, String value) async {
+  Future<bool> _safeSet(NativePlayer p, String key, String value) async {
     try {
       await p.setProperty(key, value);
+      return true;
     } catch (e) {
       // Expected: individual libmpv properties vary across builds/devices.
       AppLog.debug(
         'lib/player/video_quality_engine.dart: ignored incompatible property ($e)',
       );
+      return false;
     }
   }
 
